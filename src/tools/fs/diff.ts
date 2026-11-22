@@ -27,7 +27,7 @@ function diffOps(a: string[], b: string[]): Op[] {
 
   const ops: Op[] = []
   for (let i = 0; i < start; i += 1) ops.push({ kind: ' ', line: a[i]! })
-  ops.push(...middleOps(a.slice(start, endA), b.slice(start, endB)))
+  for (const op of middleOps(a.slice(start, endA), b.slice(start, endB))) ops.push(op)
   for (let i = endA; i < a.length; i += 1) ops.push({ kind: ' ', line: a[i]! })
   return ops
 }
@@ -35,10 +35,8 @@ function diffOps(a: string[], b: string[]): Op[] {
 function middleOps(a: string[], b: string[]): Op[] {
   const n = a.length
   const m = b.length
-  const replaceAll = (): Op[] => [
-    ...a.map((line): Op => ({ kind: '-', line })),
-    ...b.map((line): Op => ({ kind: '+', line })),
-  ]
+  const replaceAll = (): Op[] =>
+    a.map((line): Op => ({ kind: '-', line })).concat(b.map((line): Op => ({ kind: '+', line })))
   if (n === 0 || m === 0 || n * m > MAX_LCS_CELLS) return replaceAll()
 
   const width = m + 1

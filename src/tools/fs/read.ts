@@ -74,10 +74,12 @@ export function createReadTool(env: FsEnv): Tool {
         )
       }
 
-      env.tracker.record(ctx.sessionId, path, bytes)
       const decoded = decodeText(bytes)
       const lines = splitLines(decoded.text)
-      if (lines.length === 0) return ok(`[${shown} is empty.]`)
+      if (lines.length === 0) {
+        env.tracker.record(ctx.sessionId, path, bytes)
+        return ok(`[${shown} is empty.]`)
+      }
       if (args.offset > lines.length) {
         return fail(
           `offset ${args.offset} is past the end of ${shown}, which has ${lines.length} lines. ` +
@@ -85,6 +87,7 @@ export function createReadTool(env: FsEnv): Tool {
         )
       }
 
+      env.tracker.record(ctx.sessionId, path, bytes)
       const out: string[] = []
       let chars = 0
       let next = args.offset

@@ -88,17 +88,18 @@ function lineOf(text: string, offset: number): number {
 
 function reindent(text: string, from: string, to: string): string {
   if (from === to) return text
+  // Space-indented input for a tab-indented file: convert deeper levels to tabs too.
+  const unit = /^ +$/.test(from) && /^\t+$/.test(to) ? from.length / to.length : 0
   return text
     .split('\n')
     .map((line) => {
       if (line.trim() === '' || !line.startsWith(from)) return line
-      const indent = /^[ \t]*/.exec(line)![0]
-      if (from === '') return to + line
-      const depth = indent.length / from.length
-      if (Number.isInteger(depth) && indent === from.repeat(depth)) {
-        return to.repeat(depth) + line.slice(indent.length)
+      const rest = line.slice(from.length)
+      const extra = /^ */.exec(rest)![0].length
+      if (Number.isInteger(unit) && unit > 0 && extra > 0 && extra % unit === 0) {
+        return to + '\t'.repeat(extra / unit) + rest.slice(extra)
       }
-      return to + line.slice(from.length)
+      return to + rest
     })
     .join('\n')
 }
@@ -167,9 +168,12 @@ export function planEdit(
   newString: string,
   replaceAll: boolean,
 ): EditPlan {
-  const replacement = usesCrlf(text) ? toCrlf(newString) : newString
+  const crlf = usesCrlf(text)
+  const replacement = crlf ? toCrlf(newString) : newString
+  // In a CRLF file a bare LF in old_string would match half of a line ending.
+  const needle = crlf ? toCrlf(oldString) : oldString
 
-  const exact = findAll(text, oldString)
+  const exact = findAll(text, needle)
   if (exact.length > 1 && !replaceAll) {
     const lines = exact.slice(0, 8).map((offset) => lineOf(text, offset))
     return {
@@ -184,7 +188,7 @@ export function planEdit(
   if (exact.length > 0) {
     return {
       ok: true,
-      text: text.split(oldString).join(replacement),
+      text: text.split(needle).join(replacement),
       replacements: exact.length,
     }
   }

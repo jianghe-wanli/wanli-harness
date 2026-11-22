@@ -164,9 +164,51 @@ describe('write', () => {
     expect(result.content).toMatch(/nothing written/)
   })
 
+  it('keeps a byte order mark supplied for a new file', async () => {
+    await box.run('write', { path: 'bom.txt', content: '\uFEFFhi\n' })
+    expect([...readFileSync(join(box.project, 'bom.txt')).subarray(0, 3)]).toEqual([
+      0xef, 0xbb, 0xbf,
+    ])
+  })
+
+  it('reports success for a change of very many lines', async () => {
+    const big = Array.from({ length: 150_000 }, (_, i) => `line ${i}`).join('\n')
+    box.file('big.txt', 'old\n')
+    await box.run('read', { path: 'big.txt' })
+    const result = await box.run('write', { path: 'big.txt', content: big })
+    expect(result.isError).toBeUndefined()
+  })
+
+  it('does not let two concurrent writes both pass the freshness check', async () => {
+    box.file('a.txt', 'start\n')
+    await box.run('read', { path: 'a.txt' }, 's1')
+    await box.run('read', { path: 'a.txt' }, 's2')
+    const results = await Promise.all([
+      box.run('write', { path: 'a.txt', content: 'one\n' }, 's1'),
+      box.run('write', { path: 'a.txt', content: 'two\n' }, 's2'),
+    ])
+    expect(results.filter((result) => result.isError === true)).toHaveLength(1)
+    expect(readFileSync(join(box.project, 'a.txt'), 'utf8')).toBe('one\n')
+  })
+
+  it('still requires a read after a read that failed past the end of the file', async () => {
+    box.file('a.txt', 'one\n')
+    expect((await box.run('read', { path: 'a.txt', offset: 9 })).isError).toBe(true)
+    const result = await box.run('write', { path: 'a.txt', content: 'x\n' })
+    expect(result.isError).toBe(true)
+  })
+
   describe('permission preview', () => {
-    it('is a unified diff against the current content', () => {
+    it('does not include content the session has not read', () => {
+      box.file('a.txt', 'secret\n')
+      const [request] = box.requests('write', { path: 'a.txt', content: 'x\n' })
+      expect(request).toMatchObject({ kind: 'write', tool: 'write' })
+      expect(JSON.stringify(request)).not.toContain('secret')
+    })
+
+    it('is a unified diff against the current content', async () => {
       box.file('a.txt', 'one\ntwo\nthree\n')
+      await box.run('read', { path: 'a.txt' })
       const [request] = box.requests('write', { path: 'a.txt', content: 'one\n2\nthree\n' })
       expect(request).toMatchObject({ kind: 'write', tool: 'write' })
       expect(request).toHaveProperty(

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createSandbox, type Sandbox } from './testkit.ts'
@@ -170,6 +170,23 @@ describe.each(engines)('grep with $engine', ({ rgPath, available }) => {
     expect(result.isError).toBe(true)
     expect(result.content).toMatch(/nope does not exist/)
   })
+})
+
+describe.skipIf(process.getuid?.() === 0)('grep on an unreadable file', () => {
+  it.each(engines.filter((engine) => engine.available))(
+    'is an error with $engine',
+    async ({ rgPath }) => {
+      const box = createSandbox({ rgPath })
+      try {
+        chmodSync(box.file('locked.txt', 'alpha\n'), 0o000)
+        const result = await box.run('grep', { pattern: 'alpha', path: 'locked.txt' })
+        expect(result.isError).toBe(true)
+        expect(result.content).toContain('locked.txt')
+      } finally {
+        box.cleanup()
+      }
+    },
+  )
 })
 
 describe('grep arguments', () => {

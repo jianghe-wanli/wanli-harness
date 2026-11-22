@@ -29,3 +29,19 @@ export async function writeFileAtomic(path: string, bytes: Uint8Array): Promise<
     throw error
   }
 }
+
+const locks = new Map<string, Promise<unknown>>()
+
+/** Runs `fn` after every earlier call for the same path has settled. */
+export function withPathLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+  const run = (locks.get(path) ?? Promise.resolve()).then(fn, fn)
+  const settled = run.then(
+    () => {},
+    () => {},
+  )
+  locks.set(path, settled)
+  void settled.then(() => {
+    if (locks.get(path) === settled) locks.delete(path)
+  })
+  return run
+}

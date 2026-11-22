@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { ToolInputError } from '../../core/errors.ts'
 import { asObject, defineTool, optionalBoolean, requireString } from '../../core/tool.ts'
 import type { Tool } from '../../core/types.ts'
-import { writeFileAtomic } from './atomic.ts'
+import { withPathLock, writeFileAtomic } from './atomic.ts'
 import {
   describeFsError,
   fail,
@@ -87,7 +87,7 @@ export function createEditTool(env: FsEnv): Tool {
         const stats = statSync(path, { throwIfNoEntry: false })
         if (stats !== undefined && stats.isFile() && stats.size <= MAX_PREVIEW_BYTES) {
           const bytes = readFileSync(path)
-          if (!isBinary(bytes)) {
+          if (!isBinary(bytes) && env.tracker.check(ctx.sessionId, path, bytes) === 'fresh') {
             const before = decodeText(bytes).text
             const planned = plan(before, shown, args)
             if (planned.ok) {
@@ -100,57 +100,65 @@ export function createEditTool(env: FsEnv): Tool {
       }
       return [{ kind: 'write', tool: 'edit', path, ...(preview !== undefined ? { preview } : {}) }]
     },
-    async execute(args, ctx) {
+    execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
-      let bytes: Buffer
-      try {
-        const stats = await stat(path)
-        if (stats.isDirectory()) return fail(describeFsError({ code: 'EISDIR' }, shown))
-        if (!stats.isFile()) return fail(`${shown} is not a regular file and cannot be edited.`)
-        if (stats.size > MAX_FILE_BYTES) {
-          return fail(`${shown} is too large to edit (${stats.size} bytes). Use bash (sed, perl).`)
+      return withPathLock(path, async () => {
+        let bytes: Buffer
+        try {
+          const stats = await stat(path)
+          if (stats.isDirectory()) return fail(describeFsError({ code: 'EISDIR' }, shown))
+          if (!stats.isFile()) return fail(`${shown} is not a regular file and cannot be edited.`)
+          if (stats.size > MAX_FILE_BYTES) {
+            return fail(
+              `${shown} is too large to edit (${stats.size} bytes). Use bash (sed, perl).`,
+            )
+          }
+          bytes = await readFile(path)
+        } catch (error) {
+          if (isNotFound(error)) {
+            return fail(
+              `${shown} does not exist. Use write to create it, or glob to find the file.`,
+            )
+          }
+          return fail(describeFsError(error, shown))
         }
-        bytes = await readFile(path)
-      } catch (error) {
-        if (isNotFound(error)) {
-          return fail(`${shown} does not exist. Use write to create it, or glob to find the file.`)
+        if (isBinary(bytes)) return fail(`${shown} is a binary file and cannot be edited as text.`)
+
+        const freshness = env.tracker.check(ctx.sessionId, path, bytes)
+        if (freshness !== 'fresh') return fail(freshnessError(freshness, shown, 'edit'))
+
+        const decoded = decodeText(bytes)
+        if (!decoded.validUtf8) {
+          return fail(
+            `${shown} is not valid UTF-8, so editing it as text would corrupt it. ` +
+              `Use bash to change it.`,
+          )
         }
-        return fail(describeFsError(error, shown))
-      }
-      if (isBinary(bytes)) return fail(`${shown} is a binary file and cannot be edited as text.`)
 
-      const freshness = env.tracker.check(ctx.sessionId, path, bytes)
-      if (freshness !== 'fresh') return fail(freshnessError(freshness, shown, 'edit'))
+        const planned = plan(decoded.text, shown, args)
+        if (!planned.ok) return fail(planned.message)
+        if (planned.text === decoded.text) {
+          return fail(`The edit would not change ${shown}. Check old_string and new_string.`)
+        }
 
-      const decoded = decodeText(bytes)
-      if (!decoded.validUtf8) {
-        return fail(
-          `${shown} is not valid UTF-8, so editing it as text would corrupt it. ` +
-            `Use bash to change it.`,
+        const next = encodeText(planned.text, decoded.bom)
+        try {
+          await writeFileAtomic(path, next)
+        } catch (error) {
+          return fail(describeFsError(error, shown))
+        }
+        env.tracker.record(ctx.sessionId, path, next)
+
+        const diff = truncateDiff(diffOf(shown, decoded.text, planned.text, 2), RESULT_DIFF_LINES)
+        const note =
+          planned.fuzzy === undefined
+            ? ''
+            : `\nNote: old_string did not match exactly; it matched one place after ignoring ` +
+              `differences up to ${planned.fuzzy}. Check that the diff is what you intended.`
+        return ok(
+          `Edited ${shown} (${plural(planned.replacements, 'replacement')}).${note}\n${diff}`,
         )
-      }
-
-      const planned = plan(decoded.text, shown, args)
-      if (!planned.ok) return fail(planned.message)
-      if (planned.text === decoded.text) {
-        return fail(`The edit would not change ${shown}. Check old_string and new_string.`)
-      }
-
-      const next = encodeText(planned.text, decoded.bom)
-      try {
-        await writeFileAtomic(path, next)
-      } catch (error) {
-        return fail(describeFsError(error, shown))
-      }
-      env.tracker.record(ctx.sessionId, path, next)
-
-      const diff = truncateDiff(diffOf(shown, decoded.text, planned.text, 2), RESULT_DIFF_LINES)
-      const note =
-        planned.fuzzy === undefined
-          ? ''
-          : `\nNote: old_string did not match exactly; it matched one place after ignoring ` +
-            `differences up to ${planned.fuzzy}. Check that the diff is what you intended.`
-      return ok(`Edited ${shown} (${plural(planned.replacements, 'replacement')}).${note}\n${diff}`)
+      })
     },
   })
 }

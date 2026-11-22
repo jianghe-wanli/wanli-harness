@@ -228,9 +228,31 @@ describe('edit', () => {
     ])
   })
 
+  it('does not double the carriage return when old_string starts with a line feed', async () => {
+    await seeded('a.txt', 'a\r\nb\r\nc\r\n')
+    await edit('a.txt', '\nb', '\nB')
+    expect(text('a.txt')).toBe('a\r\nB\r\nc\r\n')
+  })
+
+  it('keeps relative indentation when re-indenting a nested block', async () => {
+    await seeded('a.py', 'def f():\n    if x:\n        go()\n        done()\n')
+    await edit('a.py', '    go()\n    done()\n', '    if y:\n        go()\n    done()\n')
+    expect(text('a.py')).toBe(
+      'def f():\n    if x:\n        if y:\n            go()\n        done()\n',
+    )
+  })
+
   describe('permission preview', () => {
-    it('is the diff the edit would produce', () => {
+    it('does not include content the session has not read', () => {
+      box.file('a.txt', 'secret two\n')
+      const [request] = box.requests('edit', { path: 'a.txt', old_string: 'two', new_string: '2' })
+      expect(request).toMatchObject({ kind: 'write', tool: 'edit' })
+      expect(request).not.toHaveProperty('preview')
+    })
+
+    it('is the diff the edit would produce', async () => {
       box.file('a.txt', 'one\ntwo\nthree\n')
+      await box.run('read', { path: 'a.txt' })
       const [request] = box.requests('edit', { path: 'a.txt', old_string: 'two', new_string: '2' })
       expect(request).toMatchObject({ kind: 'write', tool: 'edit' })
       expect(request).toHaveProperty(

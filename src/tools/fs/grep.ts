@@ -244,7 +244,8 @@ async function searchWithJs(input: SearchInput): Promise<Search> {
         return true
       }
       bytes = await readFile(path)
-    } catch {
+    } catch (error) {
+      if (input.rootIsFile) throw error
       return true
     }
     if (isBinary(bytes)) return true
@@ -453,7 +454,12 @@ export function createGrepTool(env: FsEnv): Tool {
       if (search === undefined) {
         rgPath = undefined
         engine = 'JavaScript'
-        search = await searchWithJs(input)
+        try {
+          search = await searchWithJs(input)
+        } catch (error) {
+          if (ctx.signal.aborted) throw error
+          return fail(describeFsError(error, shown))
+        }
       }
       if (search.error !== undefined) {
         return fail(

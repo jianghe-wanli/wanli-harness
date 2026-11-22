@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { asObject, defineTool, requireString } from '../../core/tool.ts'
 import type { Tool } from '../../core/types.ts'
-import { writeFileAtomic } from './atomic.ts'
+import { withPathLock, writeFileAtomic } from './atomic.ts'
 import {
   describeFsError,
   fail,
@@ -26,7 +26,7 @@ interface WriteArgs {
 
 /** Bytes to store for `content`, keeping the BOM and CRLF style of the file it replaces. */
 function encodeLike(content: string, previous: Uint8Array | undefined): Buffer {
-  if (previous === undefined || isBinary(previous)) return encodeText(content, false)
+  if (previous === undefined || isBinary(previous)) return Buffer.from(content, 'utf8')
   const old = decodeText(previous)
   return encodeText(usesCrlf(old.text) ? toCrlf(content) : content, old.bom)
 }
@@ -77,50 +77,61 @@ export function createWriteTool(env: FsEnv): Tool {
         if (stats === undefined) preview = previewFor(shown, args.content, undefined)
         else if (!stats.isFile() || stats.size > MAX_PREVIEW_BYTES) {
           preview = `Replace ${shown} (${stats.size} bytes); no diff preview available.`
-        } else preview = previewFor(shown, args.content, readFileSync(path))
+        } else {
+          const bytes = readFileSync(path)
+          // Content the session has not read must not reach the log through a preview.
+          preview =
+            env.tracker.check(ctx.sessionId, path, bytes) === 'fresh'
+              ? previewFor(shown, args.content, bytes)
+              : `Replace ${shown} (${stats.size} bytes); no diff preview because the file was not read or has changed.`
+        }
       } catch {
         preview = `Write ${shown}; the current content could not be read for a diff.`
       }
       return [{ kind: 'write', tool: 'write', path, preview }]
     },
-    async execute(args, ctx) {
+    execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
-      let previous: Buffer | undefined
-      try {
-        const stats = await stat(path)
-        if (stats.isDirectory()) {
-          return fail(`${shown} is a directory. Pass the path of a file inside it.`)
+      return withPathLock(path, async () => {
+        let previous: Buffer | undefined
+        try {
+          const stats = await stat(path)
+          if (stats.isDirectory()) {
+            return fail(`${shown} is a directory. Pass the path of a file inside it.`)
+          }
+          if (!stats.isFile()) return fail(`${shown} is not a regular file and cannot be written.`)
+          if (stats.size > MAX_FILE_BYTES) {
+            return fail(
+              `${shown} is too large to overwrite safely (${stats.size} bytes). Use bash.`,
+            )
+          }
+          previous = await readFile(path)
+        } catch (error) {
+          if (!isNotFound(error)) return fail(describeFsError(error, shown))
         }
-        if (!stats.isFile()) return fail(`${shown} is not a regular file and cannot be written.`)
-        if (stats.size > MAX_FILE_BYTES) {
-          return fail(`${shown} is too large to overwrite safely (${stats.size} bytes). Use bash.`)
+
+        if (previous !== undefined) {
+          const freshness = env.tracker.check(ctx.sessionId, path, previous)
+          if (freshness !== 'fresh') return fail(freshnessError(freshness, shown, 'write'))
         }
-        previous = await readFile(path)
-      } catch (error) {
-        if (!isNotFound(error)) return fail(describeFsError(error, shown))
-      }
 
-      if (previous !== undefined) {
-        const freshness = env.tracker.check(ctx.sessionId, path, previous)
-        if (freshness !== 'fresh') return fail(freshnessError(freshness, shown, 'write'))
-      }
+        const bytes = encodeLike(args.content, previous)
+        if (previous !== undefined && previous.equals(bytes)) {
+          return ok(`${shown} already has this content; nothing written.`)
+        }
+        try {
+          await writeFileAtomic(path, bytes)
+        } catch (error) {
+          return fail(describeFsError(error, shown))
+        }
+        env.tracker.record(ctx.sessionId, path, bytes)
 
-      const bytes = encodeLike(args.content, previous)
-      if (previous !== undefined && previous.equals(bytes)) {
-        return ok(`${shown} already has this content; nothing written.`)
-      }
-      try {
-        await writeFileAtomic(path, bytes)
-      } catch (error) {
-        return fail(describeFsError(error, shown))
-      }
-      env.tracker.record(ctx.sessionId, path, bytes)
-
-      const lineCount = plural(splitLines(args.content).length, 'line')
-      if (previous === undefined) return ok(`Created ${shown} (${lineCount}).`)
-      if (isBinary(previous)) return ok(`Replaced ${shown} (${lineCount}).`)
-      const stats = diffStats(decodeText(previous).text, decodeText(bytes).text)
-      return ok(`Updated ${shown} (${lineCount}; +${stats.added} -${stats.removed}).`)
+        const lineCount = plural(splitLines(args.content).length, 'line')
+        if (previous === undefined) return ok(`Created ${shown} (${lineCount}).`)
+        if (isBinary(previous)) return ok(`Replaced ${shown} (${lineCount}).`)
+        const stats = diffStats(decodeText(previous).text, decodeText(bytes).text)
+        return ok(`Updated ${shown} (${lineCount}; +${stats.added} -${stats.removed}).`)
+      })
     },
   })
 }
