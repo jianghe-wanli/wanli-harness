@@ -7,7 +7,7 @@ import { COMPACTION_SUMMARY_PREFIX, projectMessages } from '../core/projection.t
 import { estimateTokens } from '../core/tokens.ts'
 import type { Message, Session, SessionEvent } from '../core/types.ts'
 import { MemorySession, ScriptedLLM } from '../testing/fakes.ts'
-import { createCompactor, createSessionStore } from './index.ts'
+import { createCompactor, createSessionStore, rebuildSummaryRequests } from './index.ts'
 
 const config = { thresholdRatio: 0.8, keepRecentTokens: 100 }
 
@@ -383,5 +383,215 @@ describe('compact', () => {
     } finally {
       await rm(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe('intermediate summaries', () => {
+  const parts = (session: Session) =>
+    session.events().filter((event) => event.type === 'compaction_part')
+
+  it('logs the summary of every segment but the last as a compaction_part event', async () => {
+    const session = new MemorySession()
+    await seed(session, 6)
+    const llm = new ScriptedLLM(
+      Array.from({ length: 20 }, (_, index) => ({ text: `SUMMARY ${index + 1}` })),
+      2000,
+    )
+
+    const event = await createCompactor({ config }).compact({ session, llm })
+
+    const count = llm.requests.length
+    expect(count).toBeGreaterThan(2)
+    if (event?.type !== 'compaction') throw new Error('expected a compaction event')
+    expect(parts(session).map((part) => part.summary)).toEqual(
+      Array.from({ length: count - 1 }, (_, index) => `SUMMARY ${index + 1}`),
+    )
+    let last = 0
+    for (const part of parts(session)) {
+      if (part.type !== 'compaction_part') continue
+      const covered = session.events().find((each) => each.seq === part.throughSeq)
+      expect(covered?.type).toBe('message')
+      expect(part.throughSeq).toBeGreaterThan(last)
+      expect(part.throughSeq).toBeLessThan(event.firstKeptSeq)
+      // The request that follows a part starts right after the messages the part covers.
+      const next = llm.requests[parts(session).indexOf(part) + 1]?.messages[1]?.content ?? ''
+      expect(next).toContain(`<previous_summary>\n${part.summary}\n</previous_summary>`)
+      last = part.throughSeq
+    }
+    expect(session.events().filter((each) => each.type === 'compaction')).toEqual([event])
+    expect(session.events().at(-1)).toBe(event)
+  })
+
+  it('marks the usage of summary requests with the compaction source', async () => {
+    const session = new MemorySession()
+    await seed(session, 6)
+    const before = session.events().length
+    const llm = new ScriptedLLM(
+      Array.from({ length: 20 }, () => ({ text: 'SUMMARY' })),
+      2000,
+    )
+
+    await createCompactor({ config }).compact({ session, llm })
+
+    const usage = session
+      .events()
+      .slice(before)
+      .filter((event) => event.type === 'usage')
+    expect(usage).toHaveLength(llm.requests.length)
+    for (const event of usage) {
+      expect(event).toMatchObject({ source: 'compaction', model: llm.model })
+    }
+    for (const event of session.events().slice(0, before)) {
+      expect(event).not.toHaveProperty('source')
+    }
+  })
+
+  it('does not change what the model sees', async () => {
+    const session = new MemorySession()
+    await seed(session, 6)
+    const llm = new ScriptedLLM(
+      Array.from({ length: 20 }, (_, index) => ({ text: `SUMMARY ${index + 1}` })),
+      2000,
+    )
+    const boom = { error: new Error('boom') }
+    const failing = new ScriptedLLM([{ text: 'PARTIAL' }, boom], 2000)
+    const before = session.messages()
+
+    await expect(createCompactor({ config }).compact({ session, llm: failing })).rejects.toThrow(
+      'boom',
+    )
+    expect(parts(session)).toHaveLength(1)
+    expect(session.messages()).toEqual(before)
+
+    await createCompactor({ config }).compact({ session, llm })
+    expect(parts(session).length).toBeGreaterThan(1)
+    const withoutParts = session.events().filter((event) => event.type !== 'compaction_part')
+    expect(session.messages()).toEqual(projectMessages(withoutParts))
+    expect(session.messages().some((message) => message.content.includes('PARTIAL'))).toBe(false)
+    expectWellFormed(session.messages())
+  })
+
+  it('continues from the intermediate summary of a run that stopped half-way', async () => {
+    const session = new MemorySession()
+    await seed(session, 6)
+    const failing = new ScriptedLLM([{ text: 'PARTIAL' }, { error: new Error('boom') }], 2000)
+    await expect(createCompactor({ config }).compact({ session, llm: failing })).rejects.toThrow()
+    const part = parts(session)[0]
+    if (part?.type !== 'compaction_part') throw new Error('expected a compaction_part event')
+
+    const llm = new ScriptedLLM(
+      Array.from({ length: 20 }, (_, index) => ({ text: `SUMMARY ${index + 1}` })),
+      2000,
+    )
+    await createCompactor({ config }).compact({ session, llm })
+
+    // The second run asks again for what failed, not for what the part already covers.
+    expect(llm.requests[0]?.messages).toEqual(failing.requests[1]?.messages)
+    expect(requestText(llm, 0)).toContain('<previous_summary>\nPARTIAL\n')
+    const everything = llm.requests.map((_, index) => requestText(llm, index)).join('\n')
+    expect(everything).not.toContain('ask-1')
+    expect(everything.split('answer-5')).toHaveLength(2)
+  })
+
+  it('ignores an intermediate summary that an old run left beyond the new cut', async () => {
+    const session = new MemorySession()
+    await seed(session, 3)
+    const kept = (await add(session, { role: 'user', content: 'short and recent' })).seq
+    await session.append({ type: 'compaction_part', summary: 'TOO FAR', throughSeq: kept })
+    const llm = new ScriptedLLM([{ text: 'SUMMARY' }])
+
+    const event = await createCompactor({ config }).compact({ session, llm })
+
+    if (event?.type !== 'compaction') throw new Error('expected a compaction event')
+    expect(event.firstKeptSeq).toBe(kept)
+    expect(requestText(llm, 0)).not.toContain('TOO FAR')
+    expect(requestText(llm, 0)).toContain('ask-1')
+  })
+})
+
+describe('rebuilding summary requests from the log', () => {
+  it('rebuilds every request of segmented, degraded and repeated compactions from a reopened file', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wanli-compaction-'))
+    try {
+      const store = createSessionStore({ sessionsDir: join(root, 'sessions') })
+      const session = await store.create({ cwd: root })
+      const compactor = createCompactor({ config })
+      const overflow = { error: new ContextOverflowError() }
+      const sent: Message[][] = []
+      const run = async (llm: ScriptedLLM): Promise<void> => {
+        await compactor.compact({ session, llm }).catch((error: unknown) => {
+          if (!(error instanceof Error) || error.message !== 'boom') throw error
+        })
+        sent.push(...llm.requests.map((request) => request.messages))
+      }
+
+      await seed(session, 6)
+      // Segments, with the second segment refused twice as too long before it fits.
+      await run(
+        new ScriptedLLM(
+          [
+            { text: 'S1' },
+            overflow,
+            overflow,
+            ...Array.from({ length: 30 }, (_, i) => ({
+              text: `S${i + 2}`,
+              finishReason: 'length' as const,
+            })),
+          ],
+          2000,
+        ),
+      )
+      await seed(session, 5, 7)
+      // A run that dies after its first segment, in another context window.
+      await run(new ScriptedLLM([{ text: 'HALF' }, { error: new Error('boom') }], 2400))
+      // The request that failed left nothing in the log; the next run asks afresh.
+      sent.pop()
+      await seed(session, 1, 12)
+      // The run that picks the half-done one up, and a later one in a single request.
+      await run(
+        new ScriptedLLM(
+          Array.from({ length: 30 }, (_, index) => ({ text: `T${index + 1}` })),
+          2000,
+        ),
+      )
+      await seed(session, 3, 13)
+      await run(new ScriptedLLM([overflow, { text: 'FINAL' }]))
+      await session.close()
+
+      const reopened = await store.open(session.meta.id)
+      const rebuilt = rebuildSummaryRequests(reopened.events())
+
+      expect(rebuilt.map((request) => request.messages)).toEqual(sent)
+      expect(sent.length).toBeGreaterThan(8)
+      expect(rebuilt.filter((request) => request.overflowed)).toHaveLength(3)
+      expect(new Set(rebuilt.map((request) => request.level)).size).toBeGreaterThan(2)
+      // One event per summary that was produced; refused requests belong to the event that followed.
+      const summaries = reopened
+        .events()
+        .filter((event) => event.type === 'compaction' || event.type === 'compaction_part')
+      expect(new Set(rebuilt.map((request) => request.seq))).toEqual(
+        new Set(summaries.map((event) => event.seq)),
+      )
+      expect(reopened.events().filter((event) => event.type === 'compaction')).toHaveLength(3)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves out summaries logged without a usable request record', async () => {
+    const session = new MemorySession()
+    await seed(session, 3)
+    await session.append({ type: 'compaction', summary: 'OLD', firstKeptSeq: 8, tokensBefore: 1 })
+    const broken = { type: 'compaction_part', summary: 'X', throughSeq: 9, request: { level: -1 } }
+    await session.append(broken as never)
+    const dangling = {
+      type: 'compaction_part',
+      summary: 'Y',
+      throughSeq: 9,
+      request: { previousSeq: 2, cutSeq: 12, level: 0, overflows: 0, contextWindow: 1000 },
+    }
+    await session.append(dangling as never)
+
+    expect(rebuildSummaryRequests(session.events())).toEqual([])
   })
 })
