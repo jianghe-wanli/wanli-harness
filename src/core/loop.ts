@@ -80,6 +80,11 @@ export async function runTurn(
     return { reason, text, steps, usage }
   }
 
+  const budgetSpent = (): boolean => {
+    const budget = deps.limits.maxTurnTokens
+    return budget > 0 && usage.inputTokens + usage.outputTokens >= budget
+  }
+
   const compact = async (): Promise<boolean> => {
     const event = await deps.compactor.compact({ session, llm: deps.llm, signal })
     if (event === undefined) return false
@@ -134,6 +139,7 @@ export async function runTurn(
       if (text.trim() !== '') return finish('done')
       // Neither an answer nor a tool call: some models put the call in their reasoning instead.
       if (remindedOfEmptyReply) return finish('empty')
+      if (budgetSpent()) return finish('token_budget')
       remindedOfEmptyReply = true
       await session.append({
         type: 'message',
@@ -166,10 +172,7 @@ export async function runTurn(
     }
 
     if (signal.aborted) return finish('aborted')
-    const budget = deps.limits.maxTurnTokens
-    if (budget > 0 && usage.inputTokens + usage.outputTokens >= budget) {
-      return finish('token_budget')
-    }
+    if (budgetSpent()) return finish('token_budget')
   }
   return finish('max_steps')
 

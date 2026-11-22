@@ -368,6 +368,14 @@ describe('runTurn', () => {
     expect(await run('go')).toMatchObject({ reason: 'token_budget', steps: 1 })
   })
 
+  it('does not spend more on a reminder once the token budget is gone', async () => {
+    const { run, session } = setup([{}, { text: 'never' }], {
+      limits: { ...DEFAULT_CONFIG.limits, maxTurnTokens: 15 },
+    })
+    expect(await run('go')).toMatchObject({ reason: 'token_budget', steps: 1 })
+    expect(session.messages().map((message) => message.role)).toEqual(['user', 'assistant'])
+  })
+
   it('answers every pending tool call when aborted mid-turn', async () => {
     const controller = new AbortController()
     const aborting = defineTool<object>({
