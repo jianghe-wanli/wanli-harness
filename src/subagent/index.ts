@@ -1,7 +1,25 @@
 import type { SubagentsConfig } from '../core/config.ts'
-import { defineTool } from '../core/tool.ts'
-import type { LoopDeps } from '../core/loop.ts'
-import type { ContextLoader, SessionStore, Tool } from '../core/types.ts'
+import { errorMessage, ToolInputError } from '../core/errors.ts'
+import { runTurn, type LoopDeps } from '../core/loop.ts'
+import { addUsage, emptyUsage } from '../core/tokens.ts'
+import { asObject, defineTool, optionalString, requireString, ToolRegistry } from '../core/tool.ts'
+import type {
+  ContextLoader,
+  ModelSpend,
+  Session,
+  SessionStore,
+  Tool,
+  ToolContext,
+  ToolResult,
+} from '../core/types.ts'
+import {
+  EXPLORE_TOOLS,
+  stopExplanation,
+  subagentInstructions,
+  TASK_TOOL_NAME,
+  taskDescription,
+  type AgentKind,
+} from './prompt.ts'
 
 export interface TaskToolOptions {
   config: SubagentsConfig
@@ -18,18 +36,201 @@ export interface TaskToolOptions {
   createContext(): ContextLoader
 }
 
+interface TaskArgs {
+  description: string
+  prompt: string
+  agent: AgentKind
+}
+
+const MAX_ERROR_CHARS = 1_000
+/** Room kept for the lines around a clipped report. */
+const CLIP_NOTE_CHARS = 120
+
 /** The `task` tool: runs a subtask in a session of its own. See docs/architecture.md#subagent. */
 export function createTaskTool(options: TaskToolOptions): Tool {
-  void options
-  // Stub until the module is implemented.
-  return defineTool<Record<string, never>>({
+  // The task tool is left out by name as well, so a subagent cannot start another whatever the caller passed.
+  const generalTools = pickTools(options.deps.tools, (name) => name !== TASK_TOOL_NAME)
+  const exploreTools = pickTools(options.deps.tools, (name) => EXPLORE_TOOLS.includes(name))
+  const exploreNames = exploreTools.specs().map((spec) => spec.name)
+  const agents: AgentKind[] = exploreNames.length > 0 ? ['general', 'explore'] : ['general']
+
+  return defineTool<TaskArgs>({
     spec: {
-      name: 'task',
-      description: 'Not available yet.',
-      parameters: { type: 'object', properties: {} },
+      name: TASK_TOOL_NAME,
+      description: taskDescription({ agents, exploreTools: exploreNames }),
+      parameters: {
+        type: 'object',
+        properties: {
+          description: {
+            type: 'string',
+            description: 'What the subtask is, in 3 to 5 words. Shown to the user.',
+          },
+          prompt: {
+            type: 'string',
+            description:
+              'The complete task for the subagent, with all the context it needs and what to report back.',
+          },
+          agent: {
+            type: 'string',
+            enum: agents,
+            description: 'Which agent runs the task. Defaults to `general`.',
+          },
+        },
+        required: ['description', 'prompt'],
+        additionalProperties: false,
+      },
     },
-    parse: () => ({}),
+
+    parse(raw) {
+      const args = asObject(raw)
+      const description = requireString(args, 'description').trim()
+      if (description === '') throw new ToolInputError('"description" must not be empty.')
+      const prompt = requireString(args, 'prompt')
+      if (prompt.trim() === '') {
+        throw new ToolInputError('"prompt" must not be empty: write the complete task in it.')
+      }
+      const agent = optionalString(args, 'agent') ?? 'general'
+      if (!agents.some((known) => known === agent)) {
+        throw new ToolInputError(
+          `"agent" must be one of: ${agents.join(', ')}. Got ${JSON.stringify(agent.slice(0, 40))}.`,
+        )
+      }
+      return { description, prompt, agent: agent as AgentKind }
+    },
+
+    // The task itself touches nothing; every tool call of the subagent is authorised on its own.
     permissions: () => [],
-    execute: async () => ({ content: 'The task tool is not implemented yet.', isError: true }),
+
+    async execute(args, ctx) {
+      const tools = args.agent === 'explore' ? exploreTools : generalTools
+      const limit = options.maxToolResultChars
+
+      let session: Session
+      try {
+        session = await options.sessions.create({ cwd: ctx.cwd, parentId: ctx.sessionId })
+      } catch (error) {
+        return {
+          content: `The subagent could not be started: ${clip(errorMessage(error), MAX_ERROR_CHARS)}\nNothing was done. Do the task yourself.`,
+          isError: true,
+        }
+      }
+
+      let result: ToolResult
+      try {
+        result = await run(session, tools, args, ctx)
+      } catch (error) {
+        const interrupted = ctx.signal.aborted
+        result = stopped(
+          session,
+          interrupted
+            ? stopExplanation('aborted', options.config)
+            : `it failed with an error: ${clip(errorMessage(error), MAX_ERROR_CHARS)}\nIf the error is temporary, run the task again; otherwise do the work yourself.`,
+          lastAssistantText(session),
+          limit,
+        )
+      }
+
+      const spent = spentIn(session)
+      if (spent.length > 0) result.spent = spent
+      try {
+        await session.close()
+      } catch (error) {
+        result.content += `\n\n[The subagent session ${session.meta.id} could not be closed: ${clip(errorMessage(error), MAX_ERROR_CHARS)}]`
+      }
+      return result
+    },
   })
+
+  async function run(
+    session: Session,
+    tools: ToolRegistry,
+    args: TaskArgs,
+    ctx: ToolContext,
+  ): Promise<ToolResult> {
+    const context = options.createContext()
+    const limits = {
+      maxSteps: options.config.maxSteps,
+      maxTurnTokens: options.config.maxTurnTokens,
+      maxToolResultChars: options.maxToolResultChars,
+    }
+    const base = await context.systemPrompt({
+      cwd: ctx.cwd,
+      tools: tools.specs(),
+      model: options.deps.llm.model,
+    })
+    const instructions = subagentInstructions({ agent: args.agent, maxSteps: limits.maxSteps })
+    await session.append({
+      type: 'message',
+      message: { role: 'system', content: `${base}\n\n${instructions}` },
+    })
+
+    const turn = await runTurn({ ...options.deps, tools, context, limits }, session, args.prompt, {
+      signal: ctx.signal,
+      ...(ctx.emit !== undefined ? { onEvent: ctx.emit } : {}),
+    })
+    if (turn.reason === 'done') {
+      return { content: clip(turn.text, options.maxToolResultChars) }
+    }
+    return stopped(
+      session,
+      stopExplanation(turn.reason, limits),
+      turn.text.trim() !== '' ? turn.text : lastAssistantText(session),
+      options.maxToolResultChars,
+    )
+  }
+}
+
+function pickTools(source: ToolRegistry, keep: (name: string) => boolean): ToolRegistry {
+  const picked = new ToolRegistry()
+  for (const spec of source.specs()) {
+    const tool = source.get(spec.name)
+    if (tool !== undefined && keep(spec.name)) picked.register(tool)
+  }
+  return picked
+}
+
+function stopped(session: Session, why: string, partial: string, limit: number): ToolResult {
+  const head = `The subagent did not finish: ${why}\nSubagent session: ${session.meta.id}`
+  if (partial.trim() === '') {
+    return { content: `${head}\nIt had not written any text.`, isError: true }
+  }
+  const intro = '\n\nIts last message, which is not a finished report:\n'
+  const room = Math.max(0, limit - head.length - intro.length)
+  return { content: `${head}${intro}${clip(partial, room)}`, isError: true }
+}
+
+/** Text of the latest assistant message that has any, read from the log so compaction cannot hide it. */
+function lastAssistantText(session: Session): string {
+  const events = session.events()
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type !== 'message' || event.message.role !== 'assistant') continue
+    if (event.message.content.trim() !== '') return event.message.content
+  }
+  return ''
+}
+
+/** Every model request logged in the session, compaction included, summed per model. */
+function spentIn(session: Session): ModelSpend[] {
+  const byModel = new Map<string, ModelSpend>()
+  for (const event of session.events()) {
+    if (event.type !== 'usage') continue
+    const spend = byModel.get(event.model)
+    if (spend === undefined) {
+      byModel.set(event.model, { model: event.model, usage: addUsage(emptyUsage(), event.usage) })
+    } else {
+      spend.usage = addUsage(spend.usage, event.usage)
+    }
+  }
+  return [...byModel.values()]
+}
+
+/** Keeps the start and the end of a text longer than `max` and says how much is missing. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text
+  const room = Math.max(0, max - CLIP_NOTE_CHARS)
+  const head = text.slice(0, Math.floor(room * 0.7))
+  const tail = text.slice(text.length - Math.floor(room * 0.3))
+  const omitted = text.length - head.length - tail.length
+  return `${head}\n\n[... ${omitted} characters left out because the text is too long ...]\n\n${tail}`
 }
