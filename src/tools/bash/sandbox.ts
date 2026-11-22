@@ -1,0 +1,280 @@
+import { execFile } from 'node:child_process'
+import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs'
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import type { SandboxConfig } from '../../core/config.ts'
+import { errorMessage } from '../../core/errors.ts'
+
+export interface SandboxLayout {
+  sandbox: SandboxConfig
+  projectRoot: string
+  /** Harness home; never writable from inside the sandbox. */
+  home: string
+  /** Host directory with spilled outputs, exposed read-only. */
+  spillDir?: string
+}
+
+export type BwrapArgs = { ok: true; args: string[] } | { ok: false; reason: string }
+
+type Mount =
+  | { path: string; rank: 0; kind: 'bind' }
+  | { path: string; rank: 1; kind: 'dev' | 'proc' | 'tmpfs' }
+  | { path: string; rank: 2; kind: 'ro-bind' | 'mask' }
+
+/** Resolves symlinks in the part of `path` that exists; the rest is kept as written. */
+export function resolveExisting(path: string): string {
+  const absolute = resolve(path)
+  const missing: string[] = []
+  let current = absolute
+  for (;;) {
+    try {
+      return join(realpathSync(current), ...missing)
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return absolute
+      missing.unshift(basename(current))
+      current = parent
+    }
+  }
+}
+
+function isInside(path: string, root: string): boolean {
+  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
+}
+
+function depth(path: string): number {
+  return path.split(sep).filter((part) => part !== '').length
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+const RUN_MEDIA = ['/run/media', '/run/mount']
+
+/**
+ * Builds the bubblewrap arguments (everything before `--`) for one command.
+ *
+ * The host filesystem is mounted read-only; writable roots, the private
+ * `/tmp`, and the read-only carve-outs are layered on top, shallowest path
+ * first, so a deeper mount always wins and a read-only carve-out beats a
+ * writable root at the same path.
+ */
+export function buildBwrapArgs(layout: SandboxLayout, cwd: string): BwrapArgs {
+  const { sandbox } = layout
+  const mounts: Mount[] = [
+    { path: '/dev', rank: 1, kind: 'dev' },
+    { path: '/proc', rank: 1, kind: 'proc' },
+    { path: '/tmp', rank: 1, kind: 'tmpfs' },
+  ]
+
+  if (sandbox.mode === 'workspace-write') {
+    const projectRoot = resolveExisting(layout.projectRoot)
+    const writable = [projectRoot]
+    for (const root of sandbox.writableRoots) {
+      if (typeof root !== 'string' || !isAbsolute(root)) {
+        return {
+          ok: false,
+          reason: `sandbox.writableRoots entry "${root}" is not an absolute path`,
+        }
+      }
+      const real = resolveExisting(root)
+      // A root that does not exist cannot be bound; leaving it out only tightens the sandbox.
+      if (isDirectory(real) && !writable.includes(real)) writable.push(real)
+    }
+    for (const root of writable) mounts.push({ path: root, rank: 0, kind: 'bind' })
+
+    const targets = [join(projectRoot, '.wanli'), resolve(layout.home)]
+    for (const target of targets) {
+      // A deeper writable mount would win over the read-only carve-out above it.
+      const inside = writable.find((root) => isInside(root, resolveExisting(target)))
+      if (inside !== undefined) {
+        return {
+          ok: false,
+          reason: `writable directory ${inside} lies inside ${target}, which must stay read-only; move the project or remove it from sandbox.writableRoots`,
+        }
+      }
+    }
+    for (const target of targets) {
+      const guarded = guard(target, writable)
+      if (!guarded.ok) return guarded
+      if (guarded.mount !== undefined) mounts.push(guarded.mount)
+    }
+  }
+
+  // Sockets of host daemons (Docker, D-Bus, ...) live under /run and would reach around --unshare-net.
+  if (!sandbox.network && isDirectory('/run')) mounts.push({ path: '/run', rank: 1, kind: 'tmpfs' })
+
+  // The empty mounts would otherwise hide a project or working directory that lives under them.
+  const emptied = mounts.filter((mount) => mount.kind === 'tmpfs').map((mount) => mount.path)
+  const visible = mounts.filter((mount) => mount.kind === 'bind').map((mount) => mount.path)
+  const dirs = [resolveExisting(layout.projectRoot), resolveExisting(cwd)]
+  if (emptied.includes('/run')) {
+    // Re-exposing a runtime directory would bring its sockets back; only removable-media mount points are safe.
+    const exposed = [...visible, ...dirs].find(
+      (dir) => isInside(dir, '/run') && !RUN_MEDIA.some((ok) => dir !== ok && isInside(dir, ok)),
+    )
+    if (exposed !== undefined) {
+      return {
+        ok: false,
+        reason: `${exposed} lies under /run, which holds host service sockets and is hidden while sandbox.network is false; work from a directory outside /run`,
+      }
+    }
+  }
+  for (const dir of dirs) {
+    const hidden = emptied.some((root) => dir !== root && isInside(dir, root))
+    if (hidden && !visible.some((root) => isInside(dir, root)) && isDirectory(dir)) {
+      mounts.push({ path: dir, rank: 2, kind: 'ro-bind' })
+      visible.push(dir)
+    }
+  }
+
+  if (layout.spillDir !== undefined && isDirectory(layout.spillDir)) {
+    mounts.push({ path: resolveExisting(layout.spillDir), rank: 2, kind: 'ro-bind' })
+  }
+
+  mounts.sort((a, b) => depth(a.path) - depth(b.path) || a.rank - b.rank)
+
+  const args = ['--die-with-parent', '--unshare-pid', '--unshare-ipc', '--unshare-uts']
+  if (!sandbox.network) args.push('--unshare-net')
+  args.push('--ro-bind', '/', '/')
+  for (const mount of mounts) {
+    switch (mount.kind) {
+      case 'bind':
+      case 'ro-bind':
+        args.push(`--${mount.kind}`, mount.path, mount.path)
+        break
+      case 'mask':
+        args.push('--tmpfs', mount.path, '--remount-ro', mount.path)
+        break
+      default:
+        args.push(`--${mount.kind}`, mount.path)
+    }
+  }
+  args.push('--chdir', cwd)
+  return { ok: true, args }
+}
+
+/**
+ * Decides how to keep `target` read-only. Nothing is needed outside the
+ * writable roots. Inside them an existing path is re-bound read-only and a
+ * missing one is covered by an empty read-only mount, so a command cannot
+ * create it either.
+ */
+function guard(
+  target: string,
+  writable: string[],
+): { ok: true; mount?: Mount } | { ok: false; reason: string } {
+  const parent = resolveExisting(dirname(target))
+  const entry = parent === target ? target : join(parent, basename(target))
+  const real = resolveExisting(entry)
+  const exposed = (path: string): boolean => writable.some((root) => isInside(path, root))
+  if (!exposed(entry) && !exposed(real)) return { ok: true }
+
+  let isSymlink = false
+  let exists = true
+  try {
+    isSymlink = lstatSync(entry).isSymbolicLink()
+  } catch {
+    exists = false
+  }
+  if (isSymlink) {
+    // A symlink inside a writable directory can be replaced by the command,
+    // which would make the protected name point somewhere writable.
+    return {
+      ok: false,
+      reason: `${entry} is a symbolic link inside a writable directory, so it cannot be kept read-only; replace it with a real directory`,
+    }
+  }
+  return { ok: true, mount: { path: entry, rank: 2, kind: exists ? 'ro-bind' : 'mask' } }
+}
+
+/** Finds an executable by name on `pathVar`, falling back to the usual system directories. */
+export function findExecutable(name: string, pathVar: string | undefined): string | undefined {
+  const dirs = [...(pathVar ?? '').split(delimiter), '/usr/bin', '/bin', '/usr/local/bin']
+  for (const dir of dirs) {
+    if (dir === '' || !isAbsolute(dir)) continue
+    const candidate = join(dir, name)
+    if (isExecutable(candidate)) return candidate
+  }
+  return undefined
+}
+
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+export type Probe = { ok: true; bwrap: string } | { ok: false; reason: string }
+
+export interface ProbeInput {
+  layout: SandboxLayout
+  env: Record<string, string>
+  platform: NodeJS.Platform
+  /** Explicit bubblewrap binary; looked up on the harness `PATH` when omitted. */
+  bwrapPath?: string
+  timeoutMs?: number
+}
+
+const USERNS_HINT =
+  'Unprivileged user namespaces may be disabled: on Ubuntu 24.04+ run ' +
+  '`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, on other kernels ' +
+  '`sudo sysctl -w kernel.unprivileged_userns_clone=1`; inside a container, allow user namespaces.'
+
+const OFF_HINT =
+  'To run commands unconfined instead, set `sandbox.mode: off` in the user config (~/.wanli/config.yaml).'
+
+/** Starts a real, empty command under the exact mounts a call would get. */
+export async function probeSandbox(input: ProbeInput): Promise<Probe> {
+  if (input.platform !== 'linux') {
+    return {
+      ok: false,
+      reason: `the bubblewrap sandbox needs Linux and this host is ${input.platform}. ${OFF_HINT}`,
+    }
+  }
+  const bwrap =
+    input.bwrapPath === undefined
+      ? findExecutable('bwrap', process.env.PATH)
+      : isExecutable(input.bwrapPath)
+        ? input.bwrapPath
+        : undefined
+  if (bwrap === undefined) {
+    return {
+      ok: false,
+      reason: `bubblewrap (bwrap) is not installed. Install it (e.g. \`sudo apt-get install bubblewrap\`). ${OFF_HINT}`,
+    }
+  }
+  if (!isDirectory(input.layout.projectRoot)) {
+    return { ok: false, reason: `project root ${input.layout.projectRoot} is not a directory` }
+  }
+  const built = buildBwrapArgs(input.layout, resolveExisting(input.layout.projectRoot))
+  if (!built.ok) return built
+
+  const failure = await new Promise<string | undefined>((done) => {
+    execFile(
+      bwrap,
+      [...built.args, '--', 'bash', '-c', 'exit 0'],
+      { env: input.env, timeout: input.timeoutMs ?? 10_000, killSignal: 'SIGKILL' },
+      (error, _stdout, stderr) => {
+        if (error === null) return done(undefined)
+        const detail = String(stderr).trim().slice(0, 500)
+        done(detail !== '' ? detail : errorMessage(error))
+      },
+    )
+  })
+  if (failure === undefined) return { ok: true, bwrap }
+  const hint = /namespace|uid map|not permitted|permission denied/i.test(failure)
+    ? `${USERNS_HINT} `
+    : ''
+  return {
+    ok: false,
+    reason: `bubblewrap could not start a sandbox (${failure}). ${hint}${OFF_HINT}`,
+  }
+}

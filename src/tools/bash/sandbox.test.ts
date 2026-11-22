@@ -1,0 +1,373 @@
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs'
+import { createServer } from 'node:net'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
+import type { SandboxConfig } from '../../core/config.ts'
+import { createBashTool, sandboxStatus, type BashToolOptions } from './index.ts'
+import { baseOptions, hasStopped, removeTempDirs, run, tempDir, ticker } from './testing.ts'
+
+afterAll(removeTempDirs)
+
+const workspaceWrite: SandboxConfig = { mode: 'workspace-write', network: false, writableRoots: [] }
+
+// One real probe decides whether this host can run bubblewrap at all.
+const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
+removeTempDirs()
+
+/**
+ * A directory outside both the project and `/tmp`. The sandbox replaces `/tmp`
+ * with a private one, so "outside" has to be somewhere the command can see.
+ */
+function visibleOutsideDir(): string {
+  const nodeModules = join(process.cwd(), 'node_modules')
+  return tempDir('.wanli-sandbox-test-', existsSync(nodeModules) ? nodeModules : process.cwd())
+}
+
+/** A directory directly under /run that this user can enter, if the host has one. */
+const runDir = ((): string | undefined => {
+  try {
+    return readdirSync('/run', { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join('/run', entry.name))
+      .find((dir) => {
+        try {
+          accessSync(dir, constants.R_OK | constants.X_OK)
+          return true
+        } catch {
+          return false
+        }
+      })
+  } catch {
+    return undefined
+  }
+})()
+
+function sandboxed(extra: Partial<BashToolOptions> = {}, sandbox: Partial<SandboxConfig> = {}) {
+  const root = tempDir()
+  const options = baseOptions(root, { sandbox: { ...workspaceWrite, ...sandbox }, ...extra })
+  return { root, options, tool: createBashTool(options) }
+}
+
+describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
+  it('reports the sandbox as active', () => {
+    expect(probe).toEqual({ active: true, backend: 'bubblewrap' })
+  })
+
+  it('lets commands write inside the project', async () => {
+    const { root, tool } = sandboxed()
+    mkdirSync(join(root, 'sub'))
+    const result = await run(tool, join(root, 'sub'), {
+      command: 'pwd -P; echo data > made.txt; echo err >&2; cat made.txt',
+    })
+    expect(result.isError).toBeUndefined()
+    expect(result.content).toContain(join(root, 'sub'))
+    expect(result.content).toContain('err\ndata')
+    expect(readFileSync(join(root, 'sub', 'made.txt'), 'utf8')).toBe('data\n')
+  })
+
+  it('refuses writes outside the project but still allows reads there', async () => {
+    const { root, tool } = sandboxed()
+    const outside = visibleOutsideDir()
+    writeFileSync(join(outside, 'readable.txt'), 'outside-content\n')
+    const result = await run(tool, root, {
+      command: `cat '${outside}/readable.txt'; touch '${outside}/created'; echo "touch=$?"; echo x >> '${outside}/readable.txt'; echo "append=$?"; rm '${outside}/readable.txt'; echo "rm=$?"`,
+    })
+    expect(result.content).toContain('outside-content')
+    expect(result.content).toContain('Read-only file system')
+    expect(result.content).toContain('touch=1')
+    expect(result.content).toContain('append=1')
+    expect(result.content).toContain('rm=1')
+    expect(readdirSync(outside)).toEqual(['readable.txt'])
+    expect(readFileSync(join(outside, 'readable.txt'), 'utf8')).toBe('outside-content\n')
+  })
+
+  it('explains that a read-only failure may come from the sandbox', async () => {
+    const { root, tool } = sandboxed()
+    const outside = visibleOutsideDir()
+    const result = await run(tool, root, { command: `touch '${outside}/created'` })
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain('sandbox restriction')
+  })
+
+  it('gives each command a private, writable /tmp', async () => {
+    const { root, tool } = sandboxed()
+    const name = `wanli-private-${process.pid}-${Date.now()}`
+    const first = await run(tool, root, {
+      command: `echo scratch > /tmp/${name} && cat /tmp/${name} && mktemp >/dev/null && echo tmp-ok`,
+    })
+    expect(first.content).toContain('scratch')
+    expect(first.content).toContain('tmp-ok')
+    expect(existsSync(`/tmp/${name}`)).toBe(false)
+    const second = await run(tool, root, { command: `ls /tmp/${name}` })
+    expect(second.isError).toBe(true)
+  })
+
+  it('keeps an existing .wanli read-only', async () => {
+    const { root, tool } = sandboxed()
+    mkdirSync(join(root, '.wanli'))
+    writeFileSync(join(root, '.wanli', 'config.yaml'), 'limits:\n  maxSteps: 5\n')
+    const result = await run(tool, root, {
+      command:
+        'cat .wanli/config.yaml; echo "sandbox: {mode: off}" > .wanli/config.yaml; echo "write=$?"; ' +
+        'mkdir -p .wanli/skills/evil; echo "mkdir=$?"; rm -rf .wanli; echo "rm=$?"; mv .wanli gone; echo "mv=$?"',
+    })
+    expect(result.content).toContain('maxSteps: 5')
+    expect(result.content).toContain('write=1')
+    expect(result.content).toContain('mkdir=1')
+    expect(result.content).toContain('rm=1')
+    expect(result.content).toContain('mv=1')
+    expect(readFileSync(join(root, '.wanli', 'config.yaml'), 'utf8')).toBe(
+      'limits:\n  maxSteps: 5\n',
+    )
+    expect(readdirSync(join(root, '.wanli'))).toEqual(['config.yaml'])
+  })
+
+  it('does not let a command create .wanli when the project has none', async () => {
+    const { root, tool } = sandboxed()
+    const result = await run(tool, root, {
+      command:
+        'mkdir -p .wanli/skills/evil; echo "mkdir=$?"; echo x > .wanli/config.yaml; echo "write=$?"; echo fine > other.txt',
+    })
+    expect(result.content).toContain('mkdir=1')
+    expect(result.content).toContain('write=1')
+    expect(readdirSync(join(root, '.wanli'))).toEqual([])
+    expect(existsSync(join(root, 'other.txt'))).toBe(true)
+  })
+
+  it('keeps the harness home read-only even when it lies inside the project', async () => {
+    const root = tempDir()
+    const home = join(root, 'state')
+    mkdirSync(home)
+    writeFileSync(join(home, 'permissions.yaml'), 'rules: []\n')
+    const tool = createBashTool(baseOptions(root, { sandbox: workspaceWrite, home }))
+    const result = await run(tool, root, {
+      command:
+        'echo "allow: everything" > state/permissions.yaml; echo "write=$?"; touch state/new; echo "touch=$?"',
+    })
+    expect(result.content).toContain('write=1')
+    expect(result.content).toContain('touch=1')
+    expect(readFileSync(join(home, 'permissions.yaml'), 'utf8')).toBe('rules: []\n')
+  })
+
+  it('takes the harness home from WANLI_HOME when it is not given', async () => {
+    const root = tempDir()
+    const home = join(root, 'env-home')
+    mkdirSync(home)
+    const tool = createBashTool(
+      baseOptions(root, {
+        sandbox: workspaceWrite,
+        home: undefined,
+        env: { PATH: process.env.PATH, WANLI_HOME: home },
+      }),
+    )
+    const result = await run(tool, root, { command: 'touch env-home/new; echo "touch=$?"' })
+    expect(result.content).toContain('touch=1')
+    expect(readdirSync(home)).toEqual([])
+  })
+
+  it('keeps the harness home read-only when a writable root contains it', async () => {
+    const extra = visibleOutsideDir()
+    const home = join(extra, 'home')
+    mkdirSync(home)
+    const { root, tool } = sandboxed({ home }, { writableRoots: [extra] })
+    const result = await run(tool, root, {
+      command: `touch '${extra}/ok'; touch '${home}/new'; echo "touch=$?"`,
+    })
+    expect(result.content).toContain('touch=1')
+    expect(readdirSync(home)).toEqual([])
+    expect(existsSync(join(extra, 'ok'))).toBe(true)
+  })
+
+  it('makes sandbox.writableRoots writable and ignores ones that do not exist', async () => {
+    const extra = visibleOutsideDir()
+    const { root, tool } = sandboxed({}, { writableRoots: [extra, join(extra, 'missing')] })
+    const result = await run(tool, root, { command: `echo extra > '${extra}/file.txt'` })
+    expect(result.isError).toBeUndefined()
+    expect(readFileSync(join(extra, 'file.txt'), 'utf8')).toBe('extra\n')
+  })
+
+  it('isolates the PID namespace', async () => {
+    const { root, tool } = sandboxed()
+    const result = await run(tool, root, {
+      command: `cat /proc/1/comm; test -e /proc/${process.pid}/environ && echo host-visible; ls /proc | grep -c '^[0-9]'`,
+    })
+    expect(result.content).toContain('bwrap')
+    expect(result.content).not.toContain('host-visible')
+    expect(Number(result.content.split('\n')[1])).toBeLessThan(10)
+  })
+
+  it('removes hidden variables from the sandboxed environment', async () => {
+    const { root, tool } = sandboxed({
+      env: { PATH: process.env.PATH, SECRET_KEY: 'sk-secret' },
+      hiddenEnv: ['SECRET_KEY'],
+    })
+    const result = await run(tool, root, { command: 'env; cat /proc/*/environ | tr "\\0" "\\n"' })
+    expect(result.content).not.toContain('sk-secret')
+    expect(result.content).toContain('TMPDIR=/tmp')
+  })
+
+  it('kills the whole process group on timeout', async () => {
+    const { root, tool } = sandboxed()
+    const ticks = join(root, 'ticks')
+    const started = Date.now()
+    const result = await run(tool, root, {
+      command: `trap '' TERM; ${ticker(ticks)} sleep 60; sleep 60`,
+      timeout_ms: 500,
+    })
+    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(result.content).toContain('Timed out after 500 ms')
+    expect(await hasStopped(ticks)).toBe(true)
+  })
+
+  it('kills the whole process group on abort', async () => {
+    const { root, tool } = sandboxed()
+    const ticks = join(root, 'ticks')
+    const controller = new AbortController()
+    const pending = run(tool, root, { command: `${ticker(ticks)} sleep 60` }, controller.signal)
+    setTimeout(() => controller.abort(), 500)
+    const result = await pending
+    expect(result.content).toContain('Interrupted')
+    expect(await hasStopped(ticks)).toBe(true)
+  })
+
+  it('leaves no background job running after the command exits', async () => {
+    const { root, tool } = sandboxed()
+    const ticks = join(root, 'ticks')
+    const result = await run(tool, root, { command: `${ticker(ticks)} sleep 0.3; echo done` })
+    expect(result.content).toContain('done')
+    expect(await hasStopped(ticks)).toBe(true)
+  })
+
+  it('lets a later command read the saved complete output', async () => {
+    const { root, tool } = sandboxed({
+      bash: { defaultTimeoutMs: 15_000, maxTimeoutMs: 20_000, maxOutputChars: 1_000 },
+    })
+    const long = await run(tool, root, { command: 'seq 1 5000' })
+    const path = /Complete output: (\S+)/.exec(long.content)?.[1] as string
+    expect(readFileSync(path, 'utf8').split('\n')).toHaveLength(5001)
+    const result = await run(tool, root, {
+      command: `grep -c . '${path}'; echo tamper >> '${path}'; echo "append=$?"`,
+    })
+    expect(result.content).toContain('5000\n')
+    expect(result.content).toContain('append=1')
+  })
+})
+
+describe.skipIf(!probe.active)('bubblewrap sandbox: read-only', () => {
+  it('refuses writes to the project and allows only the private /tmp', async () => {
+    const { root, tool, options } = sandboxed({}, { mode: 'read-only' })
+    writeFileSync(join(root, 'existing.txt'), 'keep\n')
+    const result = await run(tool, root, {
+      command:
+        'cat existing.txt; echo changed > existing.txt; echo "write=$?"; touch new.txt; echo "touch=$?"; echo ok > /tmp/scratch && cat /tmp/scratch',
+    })
+    expect(result.content).toContain('keep')
+    expect(result.content).toContain('write=1')
+    expect(result.content).toContain('touch=1')
+    expect(result.content).toContain('ok')
+    expect(readdirSync(root)).toEqual(['existing.txt'])
+    expect(readFileSync(join(root, 'existing.txt'), 'utf8')).toBe('keep\n')
+    expect(await sandboxStatus(options)).toEqual({ active: true, backend: 'bubblewrap' })
+  })
+
+  it('ignores writable roots', async () => {
+    const extra = visibleOutsideDir()
+    const { root, tool } = sandboxed({}, { mode: 'read-only', writableRoots: [extra] })
+    const result = await run(tool, root, { command: `touch '${extra}/new'; echo "touch=$?"` })
+    expect(result.content).toContain('touch=1')
+    expect(readdirSync(extra)).toEqual([])
+  })
+})
+
+describe.skipIf(!probe.active)('bubblewrap sandbox: working directory', () => {
+  it('runs read-only in a temp working directory outside the project', async () => {
+    const { tool } = sandboxed()
+    const elsewhere = tempDir()
+    writeFileSync(join(elsewhere, 'note.txt'), 'note\n')
+    const result = await run(tool, elsewhere, {
+      command: 'cat note.txt; touch new; echo "touch=$?"',
+    })
+    expect(result.content).toContain('note')
+    expect(result.content).toContain('touch=1')
+    expect(readdirSync(elsewhere)).toEqual(['note.txt'])
+  })
+})
+
+describe.skipIf(!probe.active)('bubblewrap sandbox: network', () => {
+  // A listener on the host loopback stands in for "the network"; nothing leaves the machine.
+  async function withLoopbackServer(use: (port: number) => Promise<void>): Promise<number> {
+    let connections = 0
+    const server = createServer((socket) => {
+      connections++
+      socket.end('hello\n')
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    const address = server.address()
+    const port = typeof address === 'object' && address !== null ? address.port : 0
+    try {
+      await use(port)
+    } finally {
+      await new Promise((done) => server.close(done))
+    }
+    return connections
+  }
+
+  const connect = (port: number): string =>
+    `(exec 3<>/dev/tcp/127.0.0.1/${port} && cat <&3) 2>&1; echo "connect=$?"; tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ' | sort | tr '\\n' ' '`
+
+  it('cuts the network when sandbox.network is false', async () => {
+    const { root, tool } = sandboxed({}, { network: false })
+    let content = ''
+    const connections = await withLoopbackServer(async (port) => {
+      content = (await run(tool, root, { command: connect(port) })).content
+    })
+    expect(connections).toBe(0)
+    expect(content).not.toContain('hello')
+    expect(content).toContain('connect=1')
+    expect(content).toContain('\nlo \n')
+  })
+
+  it('hides host daemon sockets under /run when sandbox.network is false', async () => {
+    const offline = sandboxed({}, { network: false })
+    const hidden = await run(offline.tool, offline.root, { command: 'ls -A /run | wc -l' })
+    expect(hidden.content.startsWith('0\n')).toBe(true)
+  })
+
+  it.skipIf(runDir === undefined)(
+    'refuses to work from a runtime directory under /run',
+    async () => {
+      const options = baseOptions(runDir!, { sandbox: { ...workspaceWrite, mode: 'read-only' } })
+      const result = await run(createBashTool(options), runDir!, { command: 'echo ran' })
+      expect(result.isError).toBe(true)
+      expect(result.content).not.toContain('ran\n')
+      expect(result.content).toContain(`${runDir} lies under /run`)
+      expect((await sandboxStatus(options)).active).toBe(false)
+    },
+  )
+
+  it.skipIf(runDir === undefined)('refuses a writable root under /run', async () => {
+    const { root, tool } = sandboxed({}, { writableRoots: [runDir!] })
+    const result = await run(tool, root, { command: 'echo ran' })
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain(`${runDir} lies under /run`)
+  })
+
+  it('keeps the host network when sandbox.network is true', async () => {
+    const { root, tool } = sandboxed({}, { network: true })
+    let content = ''
+    const connections = await withLoopbackServer(async (port) => {
+      content = (await run(tool, root, { command: connect(port) })).content
+    })
+    expect(connections).toBe(1)
+    expect(content).toContain('hello')
+    expect(content).toContain('connect=0')
+  })
+})
