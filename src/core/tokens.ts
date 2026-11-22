@@ -1,0 +1,35 @@
+import type { Message, Usage } from './types.ts'
+
+const CHARS_PER_TOKEN = 4
+const MESSAGE_OVERHEAD_TOKENS = 4
+
+/** Rough, provider-independent estimate. Use real `Usage` when available. */
+export function estimateTextTokens(text: string): number {
+  return Math.ceil(text.length / CHARS_PER_TOKEN)
+}
+
+export function estimateMessageTokens(message: Message): number {
+  let chars = message.content.length
+  if (message.role === 'assistant') {
+    for (const call of message.toolCalls ?? []) chars += call.name.length + call.arguments.length
+  }
+  return Math.ceil(chars / CHARS_PER_TOKEN) + MESSAGE_OVERHEAD_TOKENS
+}
+
+export function estimateTokens(messages: readonly Message[]): number {
+  let total = 0
+  for (const message of messages) total += estimateMessageTokens(message)
+  return total
+}
+
+export function emptyUsage(): Usage {
+  return { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 }
+}
+
+export function addUsage(a: Usage, b: Usage): Usage {
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cachedInputTokens: (a.cachedInputTokens ?? 0) + (b.cachedInputTokens ?? 0),
+  }
+}

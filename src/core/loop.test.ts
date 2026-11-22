@@ -1,0 +1,278 @@
+import { describe, expect, it } from 'vitest'
+import {
+  MemorySession,
+  ScriptedLLM,
+  StaticPermissions,
+  noCompaction,
+  noContext,
+  staticApprover,
+  type ScriptedStep,
+} from '../testing/fakes.ts'
+import { DEFAULT_CONFIG } from './config.ts'
+import { ContextOverflowError } from './errors.ts'
+import { runTurn, type LoopDeps } from './loop.ts'
+import { ToolRegistry, asObject, defineTool, requireString } from './tool.ts'
+import type { AgentEvent, Compactor, Message, ToolCall } from './types.ts'
+
+const echo = defineTool<{ text: string }>({
+  spec: {
+    name: 'echo',
+    description: 'Echoes text.',
+    parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+  },
+  parse: (raw) => ({ text: requireString(asObject(raw), 'text') }),
+  permissions: (args) => [{ kind: 'read', tool: 'echo', path: `/workspace/${args.text}` }],
+  execute: async (args) => ({ content: `echo:${args.text}` }),
+})
+
+function call(id: string, name: string, args: unknown): ToolCall {
+  return { id, name, arguments: typeof args === 'string' ? args : JSON.stringify(args) }
+}
+
+function setup(steps: ScriptedStep[], overrides: Partial<LoopDeps> = {}) {
+  const llm = new ScriptedLLM(steps)
+  const session = new MemorySession()
+  const events: AgentEvent[] = []
+  const deps: LoopDeps = {
+    llm,
+    tools: new ToolRegistry([echo]),
+    permissions: new StaticPermissions('allow'),
+    approver: staticApprover({ decision: 'allow' }),
+    context: noContext,
+    compactor: noCompaction,
+    limits: { ...DEFAULT_CONFIG.limits },
+    ...overrides,
+  }
+  const run = (input: string, signal?: AbortSignal) =>
+    runTurn(deps, session, input, { signal, onEvent: (event) => events.push(event) })
+  return { llm, session, events, deps, run }
+}
+
+function toolMessages(messages: Message[]) {
+  return messages.filter((message) => message.role === 'tool')
+}
+
+describe('runTurn', () => {
+  it('ends when the model answers without tool calls', async () => {
+    const { run, session, events } = setup([{ text: 'hello' }])
+    const result = await run('hi')
+
+    expect(result).toMatchObject({ reason: 'done', text: 'hello', steps: 1 })
+    expect(session.messages().map((message) => message.role)).toEqual(['user', 'assistant'])
+    expect(events.map((event) => event.type)).toEqual([
+      'text_delta',
+      'assistant_message',
+      'turn_end',
+    ])
+  })
+
+  it('executes tool calls and feeds results back to the model', async () => {
+    const { run, llm, session } = setup([
+      { toolCalls: [call('c1', 'echo', { text: 'a' }), call('c2', 'echo', { text: 'b' })] },
+      { text: 'done' },
+    ])
+    const result = await run('go')
+
+    expect(result).toMatchObject({ reason: 'done', steps: 2 })
+    expect(result.usage).toMatchObject({ inputTokens: 20, outputTokens: 10 })
+    expect(toolMessages(llm.requests[1]!.messages)).toEqual([
+      { role: 'tool', toolCallId: 'c1', name: 'echo', content: 'echo:a' },
+      { role: 'tool', toolCallId: 'c2', name: 'echo', content: 'echo:b' },
+    ])
+    expect(session.events().filter((event) => event.type === 'usage')).toHaveLength(2)
+  })
+
+  it('reports unknown tools and invalid arguments as tool errors', async () => {
+    const { run, session } = setup([
+      {
+        toolCalls: [
+          call('c1', 'nope', {}),
+          call('c2', 'echo', '{not json'),
+          call('c3', 'echo', { text: 1 }),
+        ],
+      },
+      { text: 'ok' },
+    ])
+    await run('go')
+
+    const results = toolMessages(session.messages())
+    expect(results).toHaveLength(3)
+    expect(results.every((message) => message.role === 'tool' && message.isError)).toBe(true)
+    expect(results[0]!.content).toContain('Unknown tool "nope"')
+    expect(results[2]!.content).toContain('"text" must be a string')
+  })
+
+  it('does not execute a denied call and logs the verdict', async () => {
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }],
+      {
+        permissions: new StaticPermissions('deny'),
+      },
+    )
+    await run('go')
+
+    expect(toolMessages(session.messages())[0]).toMatchObject({
+      isError: true,
+      content: 'Permission denied: static deny',
+    })
+    expect(session.events().some((event) => event.type === 'permission')).toBe(true)
+  })
+
+  it('asks the approver, remembers the answer and relays feedback', async () => {
+    const permissions = new StaticPermissions('ask')
+    const approver = staticApprover({ decision: 'deny', remember: 'session', feedback: 'not now' })
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }],
+      {
+        permissions,
+        approver,
+      },
+    )
+    await run('go')
+
+    expect(approver.asked).toHaveLength(1)
+    expect(permissions.remembered).toMatchObject([{ decision: 'deny', scope: 'session' }])
+    expect(toolMessages(session.messages())[0]!.content).toBe(
+      'Permission denied by the user. User feedback: not now',
+    )
+  })
+
+  it('runs the call when the approver allows it', async () => {
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }],
+      {
+        permissions: new StaticPermissions('ask'),
+      },
+    )
+    await run('go')
+    expect(toolMessages(session.messages())[0]!.content).toBe('echo:a')
+  })
+
+  it('turns a throwing tool into an error result', async () => {
+    const boom = defineTool<object>({
+      spec: { name: 'boom', description: 'Throws.', parameters: { type: 'object' } },
+      parse: () => ({}),
+      permissions: () => [],
+      execute: async () => {
+        throw new Error('kaput')
+      },
+    })
+    const { run, session } = setup([{ toolCalls: [call('c1', 'boom', {})] }, { text: 'ok' }], {
+      tools: new ToolRegistry([boom]),
+    })
+    await run('go')
+    expect(toolMessages(session.messages())[0]).toMatchObject({
+      isError: true,
+      content: 'Tool "boom" failed: kaput',
+    })
+  })
+
+  it('appends nested context notes to the tool result', async () => {
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }],
+      {
+        context: { ...noContext, onPathAccess: async (path) => `note for ${path}` },
+      },
+    )
+    await run('go')
+    expect(toolMessages(session.messages())[0]!.content).toBe('echo:a\n\nnote for /workspace/a')
+  })
+
+  it('caps oversized tool results', async () => {
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'x'.repeat(500) })] }, { text: 'ok' }],
+      { limits: { ...DEFAULT_CONFIG.limits, maxToolResultChars: 100 } },
+    )
+    await run('go')
+    const content = toolMessages(session.messages())[0]!.content
+    expect(content).toContain('characters truncated')
+    expect(content.length).toBeLessThan(200)
+  })
+
+  it('stops at maxSteps', async () => {
+    const loopForever = () => ({ toolCalls: [call('c', 'echo', { text: 'a' })] })
+    const { run } = setup([loopForever, loopForever, loopForever], {
+      limits: { ...DEFAULT_CONFIG.limits, maxSteps: 2 },
+    })
+    expect(await run('go')).toMatchObject({ reason: 'max_steps', steps: 2 })
+  })
+
+  it('stops when the turn token budget is spent', async () => {
+    const { run } = setup([{ toolCalls: [call('c', 'echo', { text: 'a' })] }, { text: 'never' }], {
+      limits: { ...DEFAULT_CONFIG.limits, maxTurnTokens: 15 },
+    })
+    expect(await run('go')).toMatchObject({ reason: 'token_budget', steps: 1 })
+  })
+
+  it('answers every pending tool call when aborted mid-turn', async () => {
+    const controller = new AbortController()
+    const aborting = defineTool<object>({
+      spec: { name: 'abort', description: 'Aborts.', parameters: { type: 'object' } },
+      parse: () => ({}),
+      permissions: () => [],
+      execute: async () => {
+        controller.abort()
+        return { content: 'aborted here' }
+      },
+    })
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'abort', {}), call('c2', 'echo', { text: 'a' })] }],
+      { tools: new ToolRegistry([aborting, echo]) },
+    )
+    const result = await run('go', controller.signal)
+
+    expect(result.reason).toBe('aborted')
+    const results = toolMessages(session.messages())
+    expect(results.map((message) => message.role === 'tool' && message.toolCallId)).toEqual([
+      'c1',
+      'c2',
+    ])
+    expect(results[1]).toMatchObject({ isError: true })
+  })
+
+  it('compacts before the request when the compactor asks for it', async () => {
+    let compactions = 0
+    const compactor: Compactor = {
+      shouldCompact: () => compactions === 0,
+      compact: async ({ session }) => {
+        compactions += 1
+        return session.append({
+          type: 'compaction',
+          summary: 'earlier work',
+          firstKeptSeq: 1,
+          tokensBefore: 1,
+        })
+      },
+    }
+    const { run, events, llm } = setup([{ text: 'ok' }], { compactor })
+    await run('go')
+
+    expect(compactions).toBe(1)
+    expect(events.some((event) => event.type === 'compaction')).toBe(true)
+    expect(llm.requests[0]!.messages[0]!.content).toContain('earlier work')
+  })
+
+  it('compacts and retries once on context overflow', async () => {
+    let compactions = 0
+    const compactor: Compactor = {
+      shouldCompact: () => false,
+      compact: async ({ session }) => {
+        compactions += 1
+        return session.append({
+          type: 'compaction',
+          summary: 's',
+          firstKeptSeq: 1,
+          tokensBefore: 1,
+        })
+      },
+    }
+    const { run } = setup([{ error: new ContextOverflowError() }, { text: 'ok' }], { compactor })
+    expect(await run('go')).toMatchObject({ reason: 'done', text: 'ok' })
+    expect(compactions).toBe(1)
+  })
+
+  it('rethrows context overflow when nothing can be compacted', async () => {
+    const { run } = setup([{ error: new ContextOverflowError() }])
+    await expect(run('go')).rejects.toBeInstanceOf(ContextOverflowError)
+  })
+})
