@@ -138,6 +138,7 @@ export async function runTurn(
       if (response.finishReason === 'length') return finish('length')
       if (text.trim() !== '') return finish('done')
       // Neither an answer nor a tool call: some models put the call in their reasoning instead.
+      text = ''
       if (remindedOfEmptyReply) return finish('empty')
       if (budgetSpent()) return finish('token_budget')
       remindedOfEmptyReply = true
