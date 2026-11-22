@@ -178,6 +178,24 @@ describe('request', () => {
     ])
   })
 
+  it('leaves the reasoning out of an assistant message that has nothing else', async () => {
+    const messages: Message[] = [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '', reasoning: 'I will call a tool.' },
+      { role: 'user', content: 'continue' },
+      { role: 'assistant', content: 'done', reasoning: 'Finished.' },
+    ]
+    const { provider, calls } = setup([textStream()])
+    await provider.chat({ messages })
+
+    expect(calls[0]!.body.messages).toEqual([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: '' },
+      { role: 'user', content: 'continue' },
+      { role: 'assistant', content: 'done', reasoning_content: 'Finished.' },
+    ])
+  })
+
   it('keeps a query string on the base URL after the route', async () => {
     const { provider, calls } = setup([textStream()], {
       config: { ...config, baseUrl: 'https://llm.test/openai/?api-version=2024-10-21' },

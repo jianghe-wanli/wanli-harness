@@ -1,33 +1,49 @@
 import type { App } from '../app.ts'
-import { errorMessage } from '../core/errors.ts'
-import type { Session, SessionEvent, Usage } from '../core/types.ts'
-import { addUsage, emptyUsage } from '../core/tokens.ts'
+import { undoTarget } from '../core/undo.ts'
+import type { Session } from '../core/types.ts'
 import { createInteractiveApprover } from './approval.ts'
 import { EXIT_INTERRUPTED, EXIT_OK } from './headless.ts'
 import { LineReader } from './lines.ts'
+import { mcpStatusLines } from './mcp.ts'
 import { Printer } from './printer.ts'
-import { createRenderer } from './render.ts'
-import { formatUsage, messageCount, openApp, sessionFromOptions, type Runtime } from './runtime.ts'
-import { printBanner, probeSandbox, sandboxSummary, type SandboxReport } from './startup.ts'
-import { colorEnabled, createStyle, oneLine } from './style.ts'
+import { createRenderer, createSubagentTracker, taskLabel } from './render.ts'
+import { messageCount, openApp, sessionFromOptions, type Runtime } from './runtime.ts'
+import {
+  closeQuietly,
+  describeError,
+  printBanner,
+  probeSandbox,
+  sandboxSummary,
+  type SandboxReport,
+} from './startup.ts'
+import { colorEnabled, createStyle, oneLine, visible } from './style.ts'
+import {
+  contextUsage,
+  lastSeq,
+  summarizeUsage,
+  usageEvents,
+  usageText,
+  formatCost,
+  formatUsage,
+  usageDetail,
+} from './usage.ts'
 
 const COMMANDS_HELP = [
   '/help          show this help',
   '/new           start a new session (forgets "this session" approvals)',
   '/resume [id]   list earlier sessions of this directory, or resume one by number or id',
   '/compact       summarise older history now to free context',
-  '/status        model, directory, permission mode, sandbox, session and token use',
+  '/undo          put the files back as they were before the last turn (repeat to go further back)',
+  '/status        model, directory, permission mode, sandbox, session, token use and cost',
+  '/mcp           MCP servers: state, number of tools, why one failed',
   '/exit          quit (also Ctrl-D, or Ctrl-C twice when idle)',
   'Ctrl-C         interrupt the running turn',
 ]
 
 const RESUME_LIST_LIMIT = 10
 
-function usageEvents(session: Session): Array<Extract<SessionEvent, { type: 'usage' }>> {
-  return session
-    .events()
-    .filter((event): event is Extract<SessionEvent, { type: 'usage' }> => event.type === 'usage')
-}
+/** Restored files listed by `/undo` before the rest is only counted. */
+const UNDO_LIST_LIMIT = 20
 
 export async function runInteractive(runtime: Runtime): Promise<number> {
   const out = new Printer(runtime.stdout)
@@ -64,11 +80,22 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     onInterrupt: interrupt,
   })
   const unsubscribe = runtime.onInterrupt(interrupt)
-  const approver = createInteractiveApprover({ reader, out, style })
+  const subagents = createSubagentTracker()
+  const approver = createInteractiveApprover({
+    reader,
+    out,
+    style,
+    origin: () => {
+      const task = subagents.current()
+      return task === undefined ? undefined : taskLabel(task)
+    },
+    columns: () => (runtime.stdout as { columns?: number }).columns,
+  })
 
-  let app: App
+  let app: App | undefined
   let status: SandboxReport
   let session: Session | undefined
+  const warn = (warning: string): void => out.line(style.yellow(`! ${warning}`))
 
   const announceSession = (resumed: Session): void => {
     out.line(style.dim(`resumed session ${resumed.meta.id} (${messageCount(resumed)} messages)`))
@@ -89,19 +116,39 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
       await work(current.signal)
     } catch (error) {
       if (current.signal.aborted) out.line(style.yellow('[interrupted]'))
-      else out.line(style.red(`error: ${oneLine(errorMessage(error), 600)}`))
+      else out.line(style.red(`error: ${describeError(error, session)}`))
     } finally {
       controller = undefined
     }
   }
 
-  const turn = (input: string): Promise<void> =>
+  const turn = (input: string, app: App): Promise<void> =>
     busy(async (signal) => {
-      session ??= await app.newSession()
+      const current = (session ??= await app.newSession())
       if (signal.aborted) throw new Error('interrupted')
       const render = createRenderer({ out, style, showText: true, transient: style.enabled })
-      const result = await app.run(session, input, { signal, onEvent: render })
-      out.line(style.dim(`${formatUsage(result.usage)} · ${result.steps} step(s)`))
+      const before = lastSeq(current)
+      const { pricing } = app.config
+      // Read from the log, not the turn result: it also has the summary requests of a compaction.
+      const used = (): string =>
+        usageText(summarizeUsage(usageEvents(current, before), pricing, app.llm.model), pricing)
+      let steps: number
+      try {
+        const result = await app.run(current, input, {
+          signal,
+          onEvent: (event) => {
+            subagents.observe(event)
+            render(event)
+          },
+        })
+        steps = result.steps
+      } catch (error) {
+        if (usageEvents(current, before).length > 0) out.line(style.dim(used()))
+        throw error
+      } finally {
+        subagents.reset()
+      }
+      out.line(style.dim(`${used()} · ${steps} step(s)`))
     })
 
   // A new App gives the next session a clean permission engine, so "always
@@ -110,14 +157,67 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     pick: (next: App) => Promise<Session | undefined>,
   ): Promise<void> => {
     const next = await openApp(runtime, approver)
-    const picked = await pick(next)
+    let picked: Session | undefined
+    try {
+      picked = await pick(next)
+    } catch (error) {
+      await closeQuietly('the app', () => next.close(), warn)
+      throw error
+    }
+    const oldSession = session
+    const oldApp = app
     app = next
     session = picked
-    status = await probeSandbox(app)
+    // The old session is closed only now: had opening the next one failed, it would still be in use.
+    await closeQuietly('the previous session', oldSession?.close.bind(oldSession), warn)
+    await closeQuietly('the previous app', oldApp?.close.bind(oldApp), warn)
+    status = await probeSandbox(next)
   }
 
-  const resume = async (arg: string): Promise<void> => {
-    const recent = (await app.sessions.list(runtime.cwd)).slice(0, RESUME_LIST_LIMIT)
+  const undo = async (app: App): Promise<void> => {
+    if (controller !== undefined) {
+      out.line('/undo is not available while a turn is running. Interrupt it with Ctrl-C first.')
+      return
+    }
+    if (session === undefined) {
+      out.line('Nothing to undo: no session yet.')
+      return
+    }
+    const hadTarget = undoTarget(session.events()) !== undefined
+    const result = await app.undo(session)
+    if (result === undefined) {
+      out.line(
+        !app.config.checkpoints.enabled
+          ? 'Nothing to undo: checkpoints are turned off (checkpoints.enabled), so no file state was recorded.'
+          : hadTarget
+            ? 'Nothing was undone: the files of that turn could not be restored (no checkpoint store).'
+            : 'Nothing to undo: no turn of this session is left to take back.',
+      )
+      return
+    }
+    const { files } = result
+    if (files.length === 0) {
+      out.line('Undid the last turn: no file differed from how it was before that turn.')
+    } else {
+      out.line(
+        `Undid the last turn: ${files.length} file${files.length === 1 ? '' : 's'} put back.`,
+      )
+      for (const file of files.slice(0, UNDO_LIST_LIMIT)) {
+        out.line(`  ${visible(oneLine(file, 200))}`)
+      }
+      if (files.length > UNDO_LIST_LIMIT) {
+        out.line(
+          style.dim(`  … and ${files.length - UNDO_LIST_LIMIT} more (${files.length} in total)`),
+        )
+      }
+    }
+    out.line(style.dim('Only files were restored; the conversation is unchanged.'))
+  }
+
+  const resume = async (arg: string, app: App): Promise<void> => {
+    const recent = (await app.sessions.list(runtime.cwd))
+      .filter((meta) => meta.kind !== 'subagent')
+      .slice(0, RESUME_LIST_LIMIT)
     if (arg === '') {
       if (recent.length === 0) {
         out.line('No earlier sessions in this directory.')
@@ -136,7 +236,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     if (session !== undefined) announceSession(session)
   }
 
-  const showStatus = (): void => {
+  const showStatus = (app: App): void => {
     out.line(`  model    ${oneLine(app.llm.model, 100)}`)
     out.line(`  cwd      ${runtime.cwd}`)
     out.line(`  mode     ${app.config.permissions.mode}`)
@@ -147,24 +247,33 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     }
     out.line(`  session  ${session.meta.id} (${messageCount(session)} messages)`)
     const usages = usageEvents(session)
-    const last = usages.at(-1)
-    if (last === undefined) return
+    if (usages.length === 0) return
     const window = app.llm.contextWindow
+    const last = contextUsage(usages)
+    const lastSeen = last?.seq ?? 0
     const compactedSince = session
       .events()
-      .some((event) => event.type === 'compaction' && event.seq > last.seq)
+      .some((event) => event.type === 'compaction' && event.seq > lastSeen)
     if (compactedSince) {
       out.line('  context  compacted; measured again on the next request')
-    } else {
+    } else if (last !== undefined) {
       const percent = window > 0 ? ` (${Math.round((last.usage.inputTokens / window) * 100)}%)` : ''
       out.line(`  context  ${last.usage.inputTokens} of ${window} tokens${percent}`)
     }
-    const total = usages.reduce<Usage>((sum, event) => addUsage(sum, event.usage), emptyUsage())
-    out.line(`  tokens   ${formatUsage(total)} this session`)
+    const { pricing } = app.config
+    const summary = summarizeUsage(usages, pricing, app.llm.model)
+    out.line(`  tokens   ${formatUsage(summary.total)} this session${usageDetail(summary)}`)
+    const cost = summary.cost === undefined ? undefined : formatCost(summary.cost, pricing)
+    if (cost !== undefined) {
+      const others = summary.otherModels.map((model) => oneLine(model, 60)).join(', ')
+      out.line(
+        `  cost     ${cost}${others === '' ? '' : ` (approximate: priced at the configured rates, part of the usage is from ${others})`}`,
+      )
+    }
   }
 
   /** Returns true when the command asks to exit. */
-  const command = async (name: string, arg: string): Promise<boolean> => {
+  const command = async (name: string, arg: string, app: App): Promise<boolean> => {
     switch (name) {
       case '/exit':
       case '/quit':
@@ -173,14 +282,20 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         for (const line of COMMANDS_HELP) out.line(`  ${line}`)
         return false
       case '/status':
-        showStatus()
+        showStatus(app)
         return false
       case '/new':
         await switchSession(async () => undefined)
         out.line(style.dim('new session: starts with your next message'))
         return false
       case '/resume':
-        await resume(arg)
+        await resume(arg, app)
+        return false
+      case '/undo':
+        await undo(app)
+        return false
+      case '/mcp':
+        for (const line of mcpStatusLines(app, style)) out.line(line)
         return false
       case '/compact': {
         const current = session
@@ -217,13 +332,13 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
 
       const match = /^(\/[a-z]+)(?:\s+(.*))?$/.exec(input)
       if (match === null) {
-        await turn(input)
+        await turn(input, app)
         continue
       }
       try {
-        if (await command(match[1] as string, (match[2] ?? '').trim())) break
+        if (await command(match[1] as string, (match[2] ?? '').trim(), app)) break
       } catch (error) {
-        out.line(style.red(`error: ${oneLine(errorMessage(error), 600)}`))
+        out.line(style.red(`error: ${describeError(error, session)}`))
       }
     }
     out.freshLine()
@@ -231,5 +346,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
   } finally {
     unsubscribe()
     reader.close()
+    await closeQuietly('the session', session?.close.bind(session), warn)
+    await closeQuietly('the app', app?.close.bind(app), warn)
   }
 }

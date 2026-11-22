@@ -154,6 +154,7 @@ describe('append', () => {
     const session = await store.create({ cwd: root })
     const other = await store.open(session.meta.id)
     await other.append(user('from the other handle'))
+    await other.close()
 
     await expect(session.append(user('stale'))).rejects.toMatchObject({ code: 'session_conflict' })
     expect((await store.open(session.meta.id)).events()).toEqual(other.events())
@@ -198,6 +199,7 @@ describe('open', () => {
     const session = await store.create({ cwd: root })
     await session.append(user('one'))
     await appendFile(fileOf(session), '{"type":"message","message":{"role":"user","con')
+    await session.close()
 
     const reopened = await store.open(session.meta.id)
     expect(reopened.events()).toEqual(session.events())
@@ -247,6 +249,19 @@ describe('open', () => {
         message: expect.stringContaining('line 2'),
       })
     }
+  })
+
+  it('keeps the subagent mark of a session across reopening and in the list', async () => {
+    const store = createSessionStore({ sessionsDir })
+    const child = await store.create({ cwd: root, parentId: 'parent', kind: 'subagent' })
+    const plain = await store.create({ cwd: root })
+    await child.close()
+
+    const reopened = await createSessionStore({ sessionsDir }).open(child.meta.id)
+    expect(reopened.meta).toMatchObject({ parentId: 'parent', kind: 'subagent' })
+    const listed = await store.list(root)
+    expect(listed.find((meta) => meta.id === child.meta.id)?.kind).toBe('subagent')
+    expect(listed.find((meta) => meta.id === plain.meta.id)).not.toHaveProperty('kind')
   })
 
   it('rejects a file without a complete header', async () => {
@@ -359,5 +374,112 @@ describe('fork', () => {
       code: 'invalid_fork_point',
     })
     await expect(store.fork('missing')).rejects.toMatchObject({ code: 'session_not_found' })
+  })
+})
+
+describe('logs of other versions', () => {
+  const header = (id: string): string =>
+    JSON.stringify({
+      format: 'wanli-session',
+      version: SESSION_FORMAT_VERSION,
+      meta: { id, cwd: '/work', createdAt: '2026-01-01T00:00:00.000Z' },
+    })
+  const ts = '2026-01-01T00:00:01.000Z'
+
+  async function write(id: string, events: object[]): Promise<void> {
+    const store = createSessionStore({ sessionsDir })
+    await (await store.create({ cwd: root })).close()
+    const body = events.map((event, index) => JSON.stringify({ ...event, seq: index + 1, ts }))
+    await writeFile(join(sessionsDir, `${id}.jsonl`), [header(id), ...body].join('\n') + '\n')
+  }
+
+  it('opens and continues a log written before locks and intermediate summaries existed', async () => {
+    await write('round-one', [
+      { type: 'message', message: { role: 'system', content: 'sys' } },
+      { type: 'message', message: { role: 'user', content: 'one' } },
+      { type: 'usage', usage: { inputTokens: 3, outputTokens: 1 }, model: 'm' },
+      {
+        type: 'permission',
+        request: { kind: 'read', tool: 'read', path: '/x' },
+        verdict: { decision: 'deny', reason: 'no' },
+      },
+      { type: 'message', message: { role: 'assistant', content: 'done' } },
+      { type: 'compaction', summary: 'S', firstKeptSeq: 5, tokensBefore: 10 },
+    ])
+    const store = createSessionStore({ sessionsDir })
+
+    const session = await store.open('round-one')
+
+    expect(session.events()).toHaveLength(6)
+    expect(session.events()[2]).not.toHaveProperty('source')
+    expect(session.messages().map((message) => message.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+    ])
+    expect((await session.append(user('two'))).seq).toBe(7)
+    await session.close()
+    expect((await store.open('round-one')).events()).toEqual(session.events())
+    expect((await store.fork('round-one', 5)).events()).toEqual(session.events().slice(0, 5))
+  })
+
+  it('reads the event types added since, and they never reach the model by themselves', async () => {
+    await write('round-two', [
+      { type: 'checkpoint', id: 'tree-1', turnStart: true },
+      { type: 'message', message: { role: 'user', content: 'one' } },
+      { type: 'usage', usage: { inputTokens: 3, outputTokens: 1 }, model: 'm', source: 'subagent' },
+      { type: 'compaction_part', summary: 'PART', throughSeq: 2 },
+      { type: 'restore', checkpointSeq: 1, files: ['a.ts'], before: 'tree-2' },
+    ])
+    const store = createSessionStore({ sessionsDir })
+
+    const session = await store.open('round-two')
+
+    expect(session.events().map((event) => event.type)).toEqual([
+      'checkpoint',
+      'message',
+      'usage',
+      'compaction_part',
+      'restore',
+    ])
+    expect(session.messages()).toEqual([{ role: 'user', content: 'one' }])
+    expect((await session.append({ type: 'checkpoint', id: 'tree-3' })).seq).toBe(6)
+    await session.close()
+    expect((await store.open('round-two')).events()).toEqual(session.events())
+  })
+
+  // The rule since the first version: a reader refuses an event type it does not know, and
+  // new event types do not raise the format version. So a build older than an event type
+  // cannot open a log that holds one, while `list` (header only) still shows the session.
+  it('refuses an event type it does not know, naming the line, yet still lists the session', async () => {
+    await write('from-the-future', [
+      { type: 'message', message: { role: 'user', content: 'one' } },
+      { type: 'hologram', data: 1 },
+    ])
+    const store = createSessionStore({ sessionsDir })
+
+    await expect(store.open('from-the-future')).rejects.toMatchObject({
+      code: 'session_corrupt',
+      message: expect.stringMatching(/line 3.*unknown event type "hologram"/),
+    })
+    expect((await store.list('/work')).map((meta) => meta.id)).toEqual(['from-the-future'])
+  })
+
+  it('refuses malformed events of the newer types', async () => {
+    const bad = [
+      { type: 'compaction_part', summary: 'S' },
+      { type: 'compaction_part', throughSeq: 1 },
+      { type: 'checkpoint' },
+      { type: 'restore', checkpointSeq: 1, files: [1] },
+      { type: 'restore', files: [] },
+    ]
+    const store = createSessionStore({ sessionsDir })
+    for (const [index, event] of bad.entries()) {
+      await write(`bad-${index}`, [event])
+      await expect(store.open(`bad-${index}`)).rejects.toMatchObject({
+        code: 'session_corrupt',
+        message: expect.stringContaining('line 2'),
+      })
+    }
   })
 })

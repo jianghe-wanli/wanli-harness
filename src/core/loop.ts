@@ -6,6 +6,7 @@ import type {
   AgentEvent,
   Approver,
   ChatResponse,
+  Checkpointer,
   Compactor,
   ContextLoader,
   LLMProvider,
@@ -28,6 +29,8 @@ export interface LoopDeps {
   context: ContextLoader
   compactor: Compactor
   limits: LimitsConfig
+  /** When given, the workspace files are recorded before the turn and before each batch of tool calls. */
+  checkpointer?: Checkpointer
 }
 
 export interface RunOptions {
@@ -40,6 +43,10 @@ const LOST =
   'No result: the session stopped before this tool call finished. It may or may not have taken effect; check before repeating it.'
 const CUT_OFF =
   'Not run: the response hit the output limit, so the arguments of this tool call may be incomplete. Call the tool again with a shorter payload, for example by writing a large file in several steps.'
+
+/** Sent once per turn when the model returns neither text nor a tool call. */
+export const EMPTY_REPLY_REMINDER =
+  'Your last reply had no text and no tool call. Continue the task: call a tool through the tool-calling interface, or give your final answer as text.'
 
 /**
  * Runs one user turn: append the input, then alternate model requests and
@@ -69,10 +76,16 @@ export async function runTurn(
   let lastUsage: Usage | undefined
   let steps = 0
   let text = ''
+  let remindedOfEmptyReply = false
 
   const finish = (reason: TurnEndReason): TurnResult => {
     emit({ type: 'turn_end', reason })
     return { reason, text, steps, usage }
+  }
+
+  const budgetSpent = (): boolean => {
+    const budget = deps.limits.maxTurnTokens
+    return budget > 0 && usage.inputTokens + usage.outputTokens >= budget
   }
 
   const compact = async (): Promise<boolean> => {
@@ -92,7 +105,18 @@ export async function runTurn(
       ),
     )
 
+  let lastCheckpoint: string | undefined
+  const checkpoint = async (turnStart: boolean): Promise<void> => {
+    if (deps.checkpointer === undefined) return
+    // Checkpoints are a convenience: a turn must not fail because one could not be taken.
+    const id = await deps.checkpointer.save().catch(() => undefined)
+    if (id === undefined || (!turnStart && id === lastCheckpoint)) return
+    lastCheckpoint = id
+    await session.append({ type: 'checkpoint', id, ...(turnStart ? { turnStart: true } : {}) })
+  }
+
   await answerUnansweredCalls(session)
+  await checkpoint(true)
   await session.append({ type: 'message', message: { role: 'user', content: input } })
 
   while (steps < deps.limits.maxSteps) {
@@ -125,11 +149,23 @@ export async function runTurn(
 
     const calls = response.message.toolCalls ?? []
     if (calls.length === 0) {
-      return finish(response.finishReason === 'length' ? 'length' : 'done')
+      if (response.finishReason === 'length') return finish('length')
+      if (text.trim() !== '') return finish('done')
+      // Neither an answer nor a tool call: some models put the call in their reasoning instead.
+      text = ''
+      if (remindedOfEmptyReply) return finish('empty')
+      if (budgetSpent()) return finish('token_budget')
+      remindedOfEmptyReply = true
+      await session.append({
+        type: 'message',
+        message: { role: 'user', content: EMPTY_REPLY_REMINDER },
+      })
+      continue
     }
 
     // The output limit may have cut the arguments short; running them could do something unintended.
     const cutOff = response.finishReason === 'length'
+    if (!cutOff && !signal.aborted) await checkpoint(false)
     for (const call of calls) {
       emit({ type: 'tool_start', call })
       const startedAt = Date.now()
@@ -148,14 +184,15 @@ export async function runTurn(
           ...(result.isError ? { isError: true } : {}),
         },
       })
+      for (const spend of result.spent ?? []) {
+        usage = addUsage(usage, spend.usage)
+        await session.append({ ...spend, type: 'usage', source: 'subagent' })
+      }
       emit({ type: 'tool_end', call, result, durationMs: Date.now() - startedAt })
     }
 
     if (signal.aborted) return finish('aborted')
-    const budget = deps.limits.maxTurnTokens
-    if (budget > 0 && usage.inputTokens + usage.outputTokens >= budget) {
-      return finish('token_budget')
-    }
+    if (budgetSpent()) return finish('token_budget')
   }
   return finish('max_steps')
 
@@ -194,6 +231,7 @@ export async function runTurn(
           ...toolContext,
           decide: (request) => deps.permissions.evaluate(request, approved).decision,
           granted: requests,
+          emit: (event) => emit({ type: 'subagent', call, event }),
         }),
         maxChars,
       )
@@ -204,7 +242,7 @@ export async function runTurn(
 
     const notes: string[] = []
     for (const request of requests) {
-      if (request.kind === 'exec') continue
+      if (!('path' in request)) continue
       try {
         const note = await deps.context.onPathAccess(request.path)
         if (note !== undefined && note !== '') notes.push(note)
@@ -251,7 +289,7 @@ export async function runTurn(
  * A process killed mid-turn leaves tool calls without results in the log, and
  * providers reject such a history. Closes them before the next turn starts.
  */
-async function answerUnansweredCalls(session: Session): Promise<void> {
+export async function answerUnansweredCalls(session: Session): Promise<void> {
   const messages = session.messages()
   const last = messages.findLastIndex((message) => message.role === 'assistant')
   const assistant = messages[last]

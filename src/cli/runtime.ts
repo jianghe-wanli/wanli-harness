@@ -1,7 +1,7 @@
 import type { App, AppOptions } from '../app.ts'
 import { HarnessError } from '../core/errors.ts'
 import type { ConfigOverrides } from '../core/config.ts'
-import type { Approver, Session, Usage } from '../core/types.ts'
+import type { Approver, Session } from '../core/types.ts'
 import type { CliOptions } from './args.ts'
 import type { Env, TtyLike } from './style.ts'
 
@@ -34,6 +34,7 @@ export function openApp(runtime: Runtime, approver: Approver): Promise<App> {
     approver,
     env: runtime.env,
     overrides: configOverrides(runtime.options),
+    version: runtime.version,
   })
 }
 
@@ -42,7 +43,7 @@ export async function sessionFromOptions(app: App, runtime: Runtime): Promise<Se
   const { options, cwd } = runtime
   if (options.resume !== undefined) return app.sessions.open(options.resume)
   if (!options.continue) return undefined
-  const [latest] = await app.sessions.list(cwd)
+  const latest = (await app.sessions.list(cwd)).find((meta) => meta.kind !== 'subagent')
   if (latest === undefined) {
     throw new HarnessError('session_not_found', `--continue: no earlier session in ${cwd}`)
   }
@@ -51,9 +52,4 @@ export async function sessionFromOptions(app: App, runtime: Runtime): Promise<Se
 
 export function messageCount(session: Session): number {
   return session.events().filter((event) => event.type === 'message').length
-}
-
-export function formatUsage(usage: Usage): string {
-  const cached = usage.cachedInputTokens ?? 0
-  return `${usage.inputTokens} in${cached > 0 ? ` (${cached} cached)` : ''}, ${usage.outputTokens} out`
 }

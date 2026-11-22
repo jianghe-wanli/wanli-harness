@@ -143,6 +143,13 @@ describe('headless mode (-p)', () => {
     expect(t.out()).toBe('')
   })
 
+  it('exits 1 when the model answers with nothing', async () => {
+    const t = cli({ steps: [{}, {}] })
+    expect(await t.run(['-p', 'go'])).toBe(1)
+    expect(t.err()).toContain('neither an answer nor a tool call')
+    expect(t.out()).toBe('')
+  })
+
   it('exits 1 and says why when the turn stops at a limit', async () => {
     const t = cli({
       config: (config) => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  FakeCheckpointer,
   MemorySession,
   ScriptedLLM,
   StaticPermissions,
@@ -10,7 +11,7 @@ import {
 } from '../testing/fakes.ts'
 import { DEFAULT_CONFIG } from './config.ts'
 import { ContextOverflowError } from './errors.ts'
-import { runTurn, type LoopDeps } from './loop.ts'
+import { EMPTY_REPLY_REMINDER, runTurn, type LoopDeps } from './loop.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from './tool.ts'
 import type { AgentEvent, Compactor, Message, PermissionVerdict, Tool, ToolCall } from './types.ts'
 
@@ -236,6 +237,36 @@ describe('runTurn', () => {
     }
   })
 
+  it('reminds the model once when it returns neither text nor a tool call', async () => {
+    const { run, session, llm } = setup([{}, { text: 'the answer' }])
+    const result = await run('go')
+
+    expect(result).toMatchObject({ reason: 'done', text: 'the answer', steps: 2 })
+    expect(session.messages().map((message) => message.role)).toEqual([
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+    ])
+    expect(llm.requests[1]!.messages.at(-1)).toEqual({
+      role: 'user',
+      content: EMPTY_REPLY_REMINDER,
+    })
+  })
+
+  it('ends the turn as empty when the reminder gets no answer either', async () => {
+    const { run, events } = setup([{}, { text: '  \n' }])
+    const result = await run('go')
+
+    expect(result).toMatchObject({ reason: 'empty', text: '', steps: 2 })
+    expect(events.at(-1)).toEqual({ type: 'turn_end', reason: 'empty' })
+  })
+
+  it('reminds only once per turn, also when tool calls come in between', async () => {
+    const { run } = setup([{}, { toolCalls: [call('c1', 'echo', { text: 'x' })] }, {}])
+    expect(await run('go')).toMatchObject({ reason: 'empty', steps: 3 })
+  })
+
   it('tells a tool which requests were authorised for the call', async () => {
     let granted: unknown
     const probe: Tool = {
@@ -283,7 +314,7 @@ describe('runTurn', () => {
         tools: new ToolRegistry([probe]),
         permissions: {
           evaluate: (request, approved) => {
-            if (request.kind === 'exec') return { decision: 'deny', reason: 'no' }
+            if (!('path' in request)) return { decision: 'deny', reason: 'no' }
             if (request.path !== '/workspace/found')
               return verdicts[request.path] as PermissionVerdict
             seen.push(approved)
@@ -314,7 +345,7 @@ describe('runTurn', () => {
     const { run } = setup([{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }], {
       tools: new ToolRegistry([probe]),
       permissions: new StaticPermissions((request) =>
-        request.kind !== 'exec' && request.path === '/workspace/found'
+        'path' in request && request.path === '/workspace/found'
           ? { decision: 'deny', reason: 'found' }
           : { decision: 'allow', reason: 'rest' },
       ),
@@ -336,6 +367,14 @@ describe('runTurn', () => {
       limits: { ...DEFAULT_CONFIG.limits, maxTurnTokens: 15 },
     })
     expect(await run('go')).toMatchObject({ reason: 'token_budget', steps: 1 })
+  })
+
+  it('does not spend more on a reminder once the token budget is gone', async () => {
+    const { run, session } = setup([{}, { text: 'never' }], {
+      limits: { ...DEFAULT_CONFIG.limits, maxTurnTokens: 15 },
+    })
+    expect(await run('go')).toMatchObject({ reason: 'token_budget', steps: 1 })
+    expect(session.messages().map((message) => message.role)).toEqual(['user', 'assistant'])
   })
 
   it('answers every pending tool call when aborted mid-turn', async () => {
@@ -452,5 +491,93 @@ describe('runTurn', () => {
   it('rethrows context overflow when nothing can be compacted', async () => {
     const { run } = setup([{ error: new ContextOverflowError() }])
     await expect(run('go')).rejects.toBeInstanceOf(ContextOverflowError)
+  })
+})
+
+describe('runTurn checkpoints', () => {
+  const types = (session: MemorySession) => session.events().map((event) => event.type)
+
+  it('records the files before the turn and before each batch of tool calls', async () => {
+    const { run, session } = setup(
+      [
+        { toolCalls: [call('c1', 'echo', { text: 'a' })] },
+        { toolCalls: [call('c2', 'echo', { text: 'b' })] },
+        { text: 'done' },
+      ],
+      { checkpointer: new FakeCheckpointer(['k1', 'k1', 'k2']) },
+    )
+    await run('go')
+
+    expect(session.events().filter((event) => event.type === 'checkpoint')).toMatchObject([
+      { id: 'k1', turnStart: true },
+      { id: 'k2' },
+    ])
+    expect(types(session).slice(0, 2)).toEqual(['checkpoint', 'message'])
+    expect(session.messages().map((message) => message.role)).toEqual([
+      'user',
+      'assistant',
+      'tool',
+      'assistant',
+      'tool',
+      'assistant',
+    ])
+  })
+
+  it('runs the turn when no checkpoint can be taken', async () => {
+    const failing = {
+      save: async () => Promise.reject(new Error('disk full')),
+      restore: async () => [],
+    }
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'done' }],
+      { checkpointer: failing },
+    )
+
+    expect(await run('go')).toMatchObject({ reason: 'done' })
+    expect(types(session)).not.toContain('checkpoint')
+  })
+})
+
+describe('runTurn nested runs', () => {
+  const nested = defineTool<Record<string, never>>({
+    spec: { name: 'nested', description: 'Runs a nested agent.', parameters: { type: 'object' } },
+    parse: () => ({}),
+    permissions: () => [],
+    execute: async (_args, ctx) => {
+      ctx.emit?.({ type: 'text_delta', text: 'inner' })
+      return {
+        content: 'report',
+        spent: [{ usage: { inputTokens: 100, outputTokens: 20 }, model: 'inner-model' }],
+      }
+    },
+  })
+
+  it('wraps events of a nested run and counts what it spent', async () => {
+    const nestedCall = call('c1', 'nested', {})
+    const { run, session, events } = setup([{ toolCalls: [nestedCall] }, { text: 'done' }], {
+      tools: new ToolRegistry([nested]),
+    })
+    const result = await run('go')
+
+    expect(events).toContainEqual({
+      type: 'subagent',
+      call: nestedCall,
+      event: { type: 'text_delta', text: 'inner' },
+    })
+    expect(result.usage).toMatchObject({ inputTokens: 120, outputTokens: 30 })
+    expect(session.events().filter((event) => event.type === 'usage')).toMatchObject([
+      { model: 'scripted-model' },
+      { model: 'inner-model', source: 'subagent', usage: { inputTokens: 100 } },
+      { model: 'scripted-model' },
+    ])
+  })
+
+  it('ends the turn when a nested run exhausts the token budget', async () => {
+    const { run } = setup([{ toolCalls: [call('c1', 'nested', {})] }, { text: 'done' }], {
+      tools: new ToolRegistry([nested]),
+      limits: { ...DEFAULT_CONFIG.limits, maxTurnTokens: 100 },
+    })
+
+    expect(await run('go')).toMatchObject({ reason: 'token_budget', steps: 1 })
   })
 })

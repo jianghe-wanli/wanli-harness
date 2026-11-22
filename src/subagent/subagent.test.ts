@@ -1,0 +1,671 @@
+import { describe, expect, it } from 'vitest'
+import { HarnessError, ProviderError, ToolInputError } from '../core/errors.ts'
+import { runTurn, type LoopDeps } from '../core/loop.ts'
+import { defineTool, ToolRegistry } from '../core/tool.ts'
+import type {
+  AgentEvent,
+  Compactor,
+  ContextLoader,
+  PermissionRequest,
+  Session,
+  SessionStore,
+  Tool,
+  ToolCall,
+  ToolContext,
+  ToolResult,
+} from '../core/types.ts'
+import {
+  MemorySession,
+  noCompaction,
+  noContext,
+  ScriptedLLM,
+  staticApprover,
+  StaticPermissions,
+  type ScriptedStep,
+} from '../testing/fakes.ts'
+import { createTaskTool, type TaskToolOptions } from './index.ts'
+
+class MemoryStore implements SessionStore {
+  readonly created: MemorySession[] = []
+  failCreate: unknown
+
+  async create(input: { cwd: string; parentId?: string; kind?: 'subagent' }): Promise<Session> {
+    if (this.failCreate !== undefined) throw this.failCreate
+    const session = new MemorySession({ id: `child-${this.created.length + 1}`, ...input })
+    this.created.push(session)
+    return session
+  }
+  async open(): Promise<Session> {
+    throw new HarnessError('session_not_found', 'not found')
+  }
+  async list() {
+    return []
+  }
+  async fork(): Promise<Session> {
+    throw new Error('not used')
+  }
+}
+
+function fakeTool(
+  name: string,
+  options: {
+    requests?: (ctx: ToolContext) => PermissionRequest[]
+    execute?: (ctx: ToolContext) => Promise<ToolResult>
+  } = {},
+): Tool & { contexts: ToolContext[] } {
+  const contexts: ToolContext[] = []
+  return {
+    contexts,
+    ...defineTool<unknown>({
+      spec: { name, description: `fake ${name}`, parameters: { type: 'object' } },
+      parse: (raw) => raw,
+      permissions: (_args, ctx) => options.requests?.(ctx) ?? [],
+      async execute(_args, ctx) {
+        contexts.push(ctx)
+        return (await options.execute?.(ctx)) ?? { content: `${name} ran` }
+      },
+    }),
+  }
+}
+
+const call = (name: string, args: unknown = {}, id = `call-${name}`): ToolCall => ({
+  id,
+  name,
+  arguments: JSON.stringify(args),
+})
+
+interface Harness {
+  tool: Tool
+  llm: ScriptedLLM
+  store: MemoryStore
+  permissions: StaticPermissions
+  approver: ReturnType<typeof staticApprover>
+  events: AgentEvent[]
+  contexts: ContextLoader[]
+  ctx: ToolContext
+  run(args: unknown, ctx?: Partial<ToolContext>): Promise<ToolResult>
+}
+
+function harness(
+  steps: ScriptedStep[],
+  overrides: {
+    tools?: Tool[]
+    config?: Partial<TaskToolOptions['config']>
+    maxToolResultChars?: number
+    permissions?: StaticPermissions
+    compactor?: Compactor
+    context?: () => ContextLoader
+  } = {},
+): Harness {
+  const llm = new ScriptedLLM(steps)
+  const store = new MemoryStore()
+  const permissions = overrides.permissions ?? new StaticPermissions('allow')
+  const approver = staticApprover({ decision: 'allow' })
+  const events: AgentEvent[] = []
+  const contexts: ContextLoader[] = []
+  const tools = overrides.tools ?? ['read', 'grep', 'glob', 'write', 'bash'].map((n) => fakeTool(n))
+  const tool = createTaskTool({
+    config: { enabled: true, maxSteps: 5, maxTurnTokens: 0, ...overrides.config },
+    deps: {
+      llm,
+      tools: new ToolRegistry(tools),
+      permissions,
+      approver,
+      compactor: overrides.compactor ?? noCompaction,
+    },
+    maxToolResultChars: overrides.maxToolResultChars ?? 10_000,
+    sessions: store,
+    createContext() {
+      const context = overrides.context?.() ?? { ...noContext }
+      contexts.push(context)
+      return context
+    },
+  })
+  const ctx: ToolContext = {
+    cwd: '/work/project',
+    sessionId: 'parent-session',
+    signal: new AbortController().signal,
+    emit: (event) => events.push(event),
+  }
+  return {
+    tool,
+    llm,
+    store,
+    permissions,
+    approver,
+    events,
+    contexts,
+    ctx,
+    run: (args, extra = {}) => tool.execute(tool.parse(args), { ...ctx, ...extra }),
+  }
+}
+
+const TASK = { description: 'Find the parser', prompt: 'Find where config files are parsed.' }
+const toolNames = (llm: ScriptedLLM, request = 0): string[] =>
+  (llm.requests[request]?.tools ?? []).map((spec) => spec.name)
+
+describe('task tool arguments', () => {
+  const { tool } = harness([])
+
+  it('defaults to the general agent', () => {
+    expect(tool.parse(TASK)).toEqual({ ...TASK, agent: 'general' })
+    expect(tool.parse({ ...TASK, agent: 'explore' })).toMatchObject({ agent: 'explore' })
+  })
+
+  it.each([
+    ['a non-object', 'text'],
+    ['a missing prompt', { description: 'x' }],
+    ['a missing description', { prompt: 'x' }],
+    ['a blank prompt', { description: 'x', prompt: '  ' }],
+    ['a blank description', { description: ' ', prompt: 'x' }],
+    ['a non-string prompt', { description: 'x', prompt: 5 }],
+    ['an unknown agent', { ...TASK, agent: 'root' }],
+    ['a non-string agent', { ...TASK, agent: ['explore'] }],
+  ])('rejects %s', (_name, raw) => {
+    expect(() => tool.parse(raw)).toThrow(ToolInputError)
+  })
+
+  it('names the valid agents when the agent is unknown', () => {
+    expect(() => tool.parse({ ...TASK, agent: 'planner' })).toThrow(/general, explore/)
+  })
+
+  it('asks for no permission of its own', () => {
+    expect(tool.permissions(tool.parse(TASK), harness([]).ctx)).toEqual([])
+  })
+
+  it('is called task and tells the model when to use it', () => {
+    expect(tool.spec.name).toBe('task')
+    expect(tool.spec.description).toMatch(/Do not use it for/)
+    expect(tool.spec.description).toMatch(/sees nothing of this conversation/)
+    expect(tool.spec.parameters).toMatchObject({ required: ['description', 'prompt'] })
+  })
+})
+
+describe('tools of a subagent', () => {
+  it('gives the general agent every tool it was built with', async () => {
+    const h = harness([{ text: 'report' }])
+    await h.run(TASK)
+    expect(toolNames(h.llm)).toEqual(['read', 'grep', 'glob', 'write', 'bash'])
+  })
+
+  it('gives the explore agent only read, grep and glob', async () => {
+    const write = fakeTool('write')
+    const tools = [
+      write,
+      ...['bash', 'glob', 'mcp__srv__read', 'read', 'grep'].map((n) => fakeTool(n)),
+    ]
+    const h = harness([{ toolCalls: [call('write'), call('read')] }, { text: 'report' }], { tools })
+    const result = await h.run({ ...TASK, agent: 'explore' })
+
+    expect(toolNames(h.llm).sort()).toEqual(['glob', 'grep', 'read'])
+    expect(write.contexts).toHaveLength(0)
+    const answers = h.store.created[0]!.messages().filter((message) => message.role === 'tool')
+    expect(answers[0]).toMatchObject({ name: 'write', isError: true })
+    expect(answers[0]?.content).toMatch(/Unknown tool/)
+    expect(answers[1]).toMatchObject({ name: 'read', content: 'read ran' })
+    expect(result).toMatchObject({ content: 'report' })
+    expect(h.store.created[0]!.messages()[0]?.content).toMatch(/only read and search/)
+  })
+
+  it('never hands the task tool to a subagent, even when it is among the tools given', async () => {
+    const inner = fakeTool('task')
+    for (const agent of ['general', 'explore']) {
+      const h = harness([{ toolCalls: [call('task', TASK)] }, { text: 'report' }], {
+        tools: [fakeTool('read'), inner],
+      })
+      await h.run({ ...TASK, agent })
+      expect(toolNames(h.llm)).toEqual(['read'])
+      expect(h.store.created).toHaveLength(1)
+    }
+    expect(inner.contexts).toHaveLength(0)
+  })
+
+  it('does not offer the explore agent when none of its tools exist', () => {
+    const { tool } = harness([], { tools: [fakeTool('bash')] })
+    expect(() => tool.parse({ ...TASK, agent: 'explore' })).toThrow(ToolInputError)
+    expect(tool.spec.description).not.toMatch(/explore/)
+    expect(tool.parse(TASK)).toMatchObject({ agent: 'general' })
+  })
+})
+
+describe('the subagent session', () => {
+  it('is a child of the calling session, holds everything the model saw, and is closed', async () => {
+    const h = harness([{ text: 'The parser is in src/config.ts.' }], {
+      context: () => ({
+        ...noContext,
+        systemPrompt: async (input) =>
+          `base prompt for ${input.cwd} with ${input.tools.map((t) => t.name).join(',')} on ${input.model}`,
+      }),
+    })
+    const result = await h.run({ ...TASK, agent: 'explore' })
+
+    expect(result).toEqual({
+      content: 'The parser is in src/config.ts.',
+      spent: [
+        {
+          model: 'scripted-model',
+          usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 0 },
+        },
+      ],
+    })
+    const child = h.store.created[0]!
+    expect(child.meta).toMatchObject({
+      cwd: '/work/project',
+      parentId: 'parent-session',
+      kind: 'subagent',
+    })
+    expect(child.closed).toBe(true)
+
+    const sent = h.llm.requests[0]!.messages
+    expect(sent).toEqual(child.messages().slice(0, sent.length))
+    expect(sent.map((message) => message.role)).toEqual(['system', 'user'])
+    expect(sent[0]?.content).toMatch(
+      /^base prompt for \/work\/project with read,grep,glob on scripted-model\n\n# Subagent\n/,
+    )
+    expect(sent[0]?.content).toMatch(/Nobody answers questions/)
+    expect(sent[0]?.content).toMatch(/last message is the report/)
+    expect(sent[0]?.content).toMatch(/paths of the files/)
+    expect(sent[0]?.content).toMatch(/at most 5 model requests/)
+    expect(sent[1]?.content).toBe(TASK.prompt)
+  })
+
+  it('uses a fresh context loader and session for every call', async () => {
+    const h = harness([{ text: 'one' }, { text: 'two' }])
+    await h.run(TASK)
+    await h.run(TASK)
+    expect(h.contexts).toHaveLength(2)
+    expect(h.contexts[0]).not.toBe(h.contexts[1])
+    expect(h.store.created.map((session) => session.meta.id)).toEqual(['child-1', 'child-2'])
+    expect(h.llm.requests[1]!.messages).toHaveLength(2)
+  })
+
+  it('runs the tools of the subagent in the child session with its own context loader', async () => {
+    const read = fakeTool('read', {
+      requests: (ctx) => [{ kind: 'read', tool: 'read', path: `${ctx.cwd}/a.ts` }],
+    })
+    const h = harness([{ toolCalls: [call('read')] }, { text: 'done' }], {
+      tools: [read],
+      context: () => ({ ...noContext, onPathAccess: async (path) => `nested rules for ${path}` }),
+    })
+    await h.run(TASK)
+
+    expect(read.contexts[0]).toMatchObject({ sessionId: 'child-1', cwd: '/work/project' })
+    const answer = h.store.created[0]!.messages().find((message) => message.role === 'tool')
+    expect(answer?.content).toBe('read ran\n\nnested rules for /work/project/a.ts')
+  })
+})
+
+describe('permissions of a subagent', () => {
+  const request = (ctx: ToolContext): PermissionRequest[] => [
+    { kind: 'exec', tool: 'bash', command: 'rm -rf build', cwd: ctx.cwd },
+  ]
+
+  it('sends each tool call through the same engine and approver as the main agent', async () => {
+    const bash = fakeTool('bash', { requests: request })
+    const h = harness([{ toolCalls: [call('bash')] }, { text: 'done' }], {
+      tools: [bash],
+      permissions: new StaticPermissions('ask'),
+    })
+    await h.run(TASK)
+
+    expect(h.permissions.evaluated).toContainEqual(
+      expect.objectContaining({ kind: 'exec', command: 'rm -rf build' }),
+    )
+    expect(h.approver.asked).toHaveLength(1)
+    expect(bash.contexts).toHaveLength(1)
+    expect(h.events).toContainEqual(expect.objectContaining({ type: 'permission' }))
+  })
+
+  it('does not run a denied tool call and lets the subagent report it', async () => {
+    const bash = fakeTool('bash', { requests: request })
+    const h = harness([{ toolCalls: [call('bash')] }, { text: 'bash was denied' }], {
+      tools: [bash],
+      permissions: new StaticPermissions('deny'),
+    })
+    const result = await h.run(TASK)
+
+    expect(bash.contexts).toHaveLength(0)
+    expect(h.approver.asked).toHaveLength(0)
+    expect(result).toMatchObject({ content: 'bash was denied' })
+    const child = h.store.created[0]!
+    expect(child.events().some((event) => event.type === 'permission')).toBe(true)
+  })
+})
+
+describe('how a subagent run ends', () => {
+  const twoSteps = { toolCalls: [call('read')] }
+
+  it('reports running out of steps with the partial text and the session id', async () => {
+    const h = harness(
+      [{ text: 'Looking at src/a.ts first.', toolCalls: [call('read')] }, twoSteps],
+      { config: { maxSteps: 2 } },
+    )
+    const result = await h.run(TASK)
+
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/did not finish: it used all 2 of its model requests/)
+    expect(result.content).toMatch(/session child-1\b/)
+    expect(result.content).toMatch(/Looking at src\/a\.ts first\./)
+    expect(h.store.created[0]!.closed).toBe(true)
+  })
+
+  it('says so when a stopped subagent wrote nothing', async () => {
+    const h = harness([twoSteps], { config: { maxSteps: 1 } })
+    const result = await h.run(TASK)
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/had not written any text/)
+    expect(result.content).toMatch(/child-1/)
+  })
+
+  it('reports a spent token budget', async () => {
+    const h = harness([{ text: 'halfway', toolCalls: [call('read')] }], {
+      config: { maxTurnTokens: 12 },
+    })
+    const result = await h.run(TASK)
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/token budget ran out/)
+    expect(result.content).toMatch(/halfway/)
+    expect(result.content).toMatch(/child-1/)
+  })
+
+  it('reports a final message cut off by the output limit', async () => {
+    const h = harness([{ text: 'The answer is', finishReason: 'length' }])
+    const result = await h.run(TASK)
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/output limit/)
+    expect(result.content).toMatch(/The answer is/)
+    expect(result.content).toMatch(/child-1/)
+  })
+
+  it('reports a model that keeps returning nothing', async () => {
+    const h = harness([{ text: 'I will look.', toolCalls: [call('read')] }, {}, {}])
+    const result = await h.run(TASK)
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/neither text nor a tool call/)
+    expect(result.content).toMatch(/I will look\./)
+    expect(result.content).toMatch(/child-1/)
+    expect(h.store.created[0]!.closed).toBe(true)
+  })
+
+  it('turns a provider failure into an error result that keeps the usage so far', async () => {
+    const h = harness([
+      { text: 'Checked src/a.ts.', toolCalls: [call('read')] },
+      { error: new ProviderError('upstream returned 502', { status: 502 }) },
+    ])
+    const result = await h.run(TASK)
+
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/failed with an error: upstream returned 502/)
+    expect(result.content).toMatch(/Checked src\/a\.ts\./)
+    expect(result.content).toMatch(/child-1/)
+    expect(result.spent).toEqual([
+      {
+        model: 'scripted-model',
+        usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 0 },
+      },
+    ])
+    expect(h.store.created[0]!.closed).toBe(true)
+  })
+
+  it('returns an error result when the system prompt cannot be built, and closes the session', async () => {
+    const h = harness([], {
+      context: () => ({
+        ...noContext,
+        systemPrompt: async () => {
+          throw new Error('context files unreadable')
+        },
+      }),
+    })
+    const result = await h.run(TASK)
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/context files unreadable/)
+    expect(result.spent).toBeUndefined()
+    expect(h.llm.requests).toHaveLength(0)
+    expect(h.store.created[0]!.closed).toBe(true)
+  })
+
+  it('returns an error result when the session cannot be created', async () => {
+    const h = harness([{ text: 'unused' }])
+    h.store.failCreate = new HarnessError('session_io', 'disk full')
+    const result = await h.run(TASK)
+    expect(result).toEqual({
+      content: expect.stringMatching(/could not be started: disk full/),
+      isError: true,
+    })
+    expect(h.llm.requests).toHaveLength(0)
+  })
+
+  it('still returns the report when closing the session fails, and says so', async () => {
+    const h = harness([{ text: 'report' }])
+    const create = h.store.create.bind(h.store)
+    h.store.create = async (input) => {
+      const session = await create(input)
+      session.close = async () => {
+        throw new Error('unlock failed')
+      }
+      return session
+    }
+    const result = await h.run(TASK)
+    expect(result.isError).toBeUndefined()
+    expect(result.content).toMatch(/^report\n/)
+    expect(result.content).toMatch(/child-1 could not be closed: unlock failed/)
+  })
+
+  it('keeps an oversized report within the tool result limit', async () => {
+    const h = harness([{ text: `START${'x'.repeat(5_000)}END` }], { maxToolResultChars: 1_000 })
+    const result = await h.run(TASK)
+    expect(result.isError).toBeUndefined()
+    expect(result.content.length).toBeLessThanOrEqual(1_000)
+    expect(result.content).toMatch(/^START/)
+    expect(result.content).toMatch(/END$/)
+    expect(result.content).toMatch(/characters left out/)
+  })
+
+  it('keeps an oversized partial text within the limit and still names the session', async () => {
+    const h = harness([{ text: 'y'.repeat(5_000), finishReason: 'length' }], {
+      maxToolResultChars: 1_000,
+    })
+    const result = await h.run(TASK)
+    expect(result.content.length).toBeLessThanOrEqual(1_000)
+    expect(result.content).toMatch(/session child-1\b/)
+  })
+})
+
+describe('a very small tool result limit', () => {
+  it.each([64, 256, 400])(
+    'keeps the session id and the reason within %i characters',
+    async (max) => {
+      const h = harness([{ text: 'z'.repeat(3_000), toolCalls: [call('read')] }], {
+        config: { maxSteps: 1 },
+        maxToolResultChars: max,
+      })
+      const result = await h.run(TASK)
+      expect(result.isError).toBe(true)
+      expect(result.content).toMatch(/^The subagent \(session child-1\) did not finish/)
+      if (max >= 256) expect(result.content.length).toBeLessThanOrEqual(max)
+    },
+  )
+
+  it('cuts an oversized report to the limit', async () => {
+    const h = harness([{ text: 'r'.repeat(500) }], { maxToolResultChars: 64 })
+    const result = await h.run(TASK)
+    expect(result.content).toBe('r'.repeat(64))
+  })
+})
+
+describe('aborting', () => {
+  it('passes the signal to the tools of the subagent and reports the interruption', async () => {
+    const controller = new AbortController()
+    const read = fakeTool('read', {
+      async execute(ctx) {
+        controller.abort()
+        return { content: `aborted=${ctx.signal.aborted}` }
+      },
+    })
+    const h = harness(
+      [{ text: 'Reading.', toolCalls: [call('read')] }, { text: 'never requested' }],
+      { tools: [read] },
+    )
+    const result = await h.run(TASK, { signal: controller.signal })
+
+    expect(read.contexts[0]?.signal).toBe(controller.signal)
+    expect(h.llm.requests).toHaveLength(1)
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/the user interrupted it/)
+    expect(result.content).toMatch(/Reading\./)
+    expect(result.content).toMatch(/child-1/)
+    expect(result.spent).toHaveLength(1)
+    expect(h.store.created[0]!.closed).toBe(true)
+  })
+
+  it('passes the signal to the model request and reports an abort during it', async () => {
+    const controller = new AbortController()
+    const h = harness([
+      (request) => {
+        expect(request.signal).toBe(controller.signal)
+        controller.abort()
+        return { error: new Error('request aborted') }
+      },
+    ])
+    const result = await h.run(TASK, { signal: controller.signal })
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/the user interrupted it/)
+    expect(result.content).not.toMatch(/request aborted/)
+    expect(h.store.created[0]!.closed).toBe(true)
+  })
+
+  it('makes no model request when already aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const h = harness([{ text: 'unused' }])
+    const result = await h.run(TASK, { signal: controller.signal })
+    expect(result.isError).toBe(true)
+    expect(h.llm.requests).toHaveLength(0)
+    expect(h.store.created[0]!.closed).toBe(true)
+  })
+})
+
+describe('usage', () => {
+  it('reports every model request of the child session, compaction included, per model', async () => {
+    let compacted = false
+    const compactor: Compactor = {
+      shouldCompact: () => !compacted,
+      async compact({ session }) {
+        compacted = true
+        await session.append({
+          type: 'usage',
+          usage: { inputTokens: 300, outputTokens: 40, cachedInputTokens: 100 },
+          model: 'summary-model',
+          source: 'compaction',
+        })
+        await session.append({
+          type: 'usage',
+          usage: { inputTokens: 7, outputTokens: 1 },
+          model: 'scripted-model',
+          source: 'compaction',
+        })
+        return undefined
+      },
+    }
+    const h = harness([{ toolCalls: [call('read')] }, { text: 'report' }], { compactor })
+    const result = await h.run(TASK)
+
+    expect(result.spent).toEqual([
+      {
+        model: 'summary-model',
+        usage: { inputTokens: 300, outputTokens: 40, cachedInputTokens: 100 },
+      },
+      {
+        model: 'scripted-model',
+        usage: { inputTokens: 27, outputTokens: 11, cachedInputTokens: 0 },
+      },
+    ])
+  })
+})
+
+describe('events', () => {
+  it('forwards the events of the subagent run to the interface layer', async () => {
+    const h = harness([{ text: 'Reading.', toolCalls: [call('read')] }, { text: 'report' }])
+    await h.run(TASK)
+    expect(h.events.map((event) => event.type)).toEqual([
+      'text_delta',
+      'assistant_message',
+      'tool_start',
+      'tool_end',
+      'text_delta',
+      'assistant_message',
+      'turn_end',
+    ])
+    expect(h.events.at(-1)).toEqual({ type: 'turn_end', reason: 'done' })
+  })
+
+  it('runs without an event sink', async () => {
+    const h = harness([{ text: 'report' }])
+    const result = await h.run(TASK, { emit: undefined })
+    expect(result.content).toBe('report')
+  })
+})
+
+describe('inside the loop of the main agent', () => {
+  it('shows the main conversation only the report, logs the usage and wraps the events', async () => {
+    const h = harness([{ toolCalls: [call('read')] }, { text: 'The parser is in src/config.ts.' }])
+    const main = new ScriptedLLM([
+      { toolCalls: [call('task', { ...TASK, agent: 'explore' }, 'call-1')] },
+      { text: 'Found it.' },
+    ])
+    const deps: LoopDeps = {
+      llm: main,
+      tools: new ToolRegistry([h.tool]),
+      permissions: h.permissions,
+      approver: h.approver,
+      context: noContext,
+      compactor: noCompaction,
+      limits: { maxSteps: 10, maxTurnTokens: 0, maxToolResultChars: 10_000 },
+    }
+    const session = new MemorySession({ id: 'main', cwd: '/work/project' })
+    const events: AgentEvent[] = []
+    const turn = await runTurn(deps, session, 'Where is the parser?', {
+      onEvent: (event) => events.push(event),
+    })
+
+    expect(turn.reason).toBe('done')
+    expect(turn.usage).toMatchObject({ inputTokens: 40, outputTokens: 20 })
+    expect(h.store.created[0]!.meta).toMatchObject({ parentId: 'main', cwd: '/work/project' })
+
+    const roles = session.messages().map((message) => message.role)
+    expect(roles).toEqual(['user', 'assistant', 'tool', 'assistant'])
+    expect(session.messages()[2]).toMatchObject({
+      name: 'task',
+      content: 'The parser is in src/config.ts.',
+    })
+    expect(
+      session.events().filter((event) => event.type === 'usage' && event.source === 'subagent'),
+    ).toMatchObject([{ model: 'scripted-model', usage: { inputTokens: 20, outputTokens: 10 } }])
+
+    const nested = events.filter((event) => event.type === 'subagent')
+    expect(nested.length).toBeGreaterThan(0)
+    expect(nested.every((event) => event.call.id === 'call-1')).toBe(true)
+    expect(nested.map((event) => event.event.type)).toContain('tool_start')
+    expect(nested.at(-1)?.event).toEqual({ type: 'turn_end', reason: 'done' })
+  })
+
+  it('counts what the subagent spent toward the token budget of the main turn', async () => {
+    const h = harness([{ text: 'report' }])
+    const main = new ScriptedLLM([{ toolCalls: [call('task', TASK)] }, { text: 'unused' }])
+    const turn = await runTurn(
+      {
+        llm: main,
+        tools: new ToolRegistry([h.tool]),
+        permissions: h.permissions,
+        approver: h.approver,
+        context: noContext,
+        compactor: noCompaction,
+        limits: { maxSteps: 10, maxTurnTokens: 30, maxToolResultChars: 10_000 },
+      },
+      new MemorySession(),
+      'go',
+    )
+    expect(turn.reason).toBe('token_budget')
+    expect(main.requests).toHaveLength(1)
+  })
+})

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, open, readdir, readFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { HarnessError, errorMessage } from '../core/errors.ts'
 import { projectMessages } from '../core/projection.ts'
@@ -11,6 +11,7 @@ import type {
   SessionMeta,
   SessionStore,
 } from '../core/types.ts'
+import { LOCK_SUFFIX, acquireWriterLock, type WriterLock } from './lock.ts'
 
 export interface SessionStoreOptions {
   /** Directory holding one append-only JSONL file per session. */
@@ -62,7 +63,7 @@ export function createJsonlSessionStore(options: SessionStoreOptions): SessionSt
 
   /** Creates the file exclusively and writes the header plus any initial events durably. */
   async function createFile(
-    input: { cwd: string; parentId?: string },
+    input: { cwd: string; parentId?: string; kind?: 'subagent' },
     events: readonly SessionEvent[],
   ): Promise<LoadedLog> {
     await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -73,6 +74,7 @@ export function createJsonlSessionStore(options: SessionStoreOptions): SessionSt
         cwd: resolve(input.cwd),
         createdAt: createdAt.toISOString(),
         ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
+        ...(input.kind !== undefined ? { kind: input.kind } : {}),
       }
       const lines = [
         JSON.stringify({ format: FORMAT, version: SESSION_FORMAT_VERSION, meta }),
@@ -158,6 +160,8 @@ class JsonlSession implements Session {
   #size: number
   #tornBytes: number
   #queue: Promise<unknown> = Promise.resolve()
+  #lock: WriterLock | undefined
+  #closing: Promise<void> | undefined
 
   constructor(pathOf: (id: string) => string, log: LoadedLog, now: () => Date) {
     this.meta = log.meta
@@ -169,7 +173,23 @@ class JsonlSession implements Session {
   }
 
   append(body: SessionEventBody): Promise<SessionEvent> {
-    const result = this.#queue.then(() => this.#write(body))
+    return this.#enqueue(() => this.#write(body))
+  }
+
+  claim(): Promise<void> {
+    return this.#enqueue(() => this.#claim())
+  }
+
+  #enqueue<T>(work: () => Promise<T>): Promise<T> {
+    if (this.#closing !== undefined) {
+      return Promise.reject(
+        new HarnessError(
+          'session_closed',
+          `Session "${this.meta.id}" was closed; open it again to append.`,
+        ),
+      )
+    }
+    const result = this.#queue.then(work)
     // The caller receives the rejection through `result`; the queue itself must survive it.
     this.#queue = result.catch(() => undefined)
     return result
@@ -183,7 +203,47 @@ class JsonlSession implements Session {
     return projectMessages(this.#events)
   }
 
+  close(): Promise<void> {
+    // Appends made before the close still finish; the lock goes after the last of them.
+    this.#closing ??= this.#queue.then(() => this.#release())
+    return this.#closing
+  }
+
+  async #release(): Promise<void> {
+    const lock = this.#lock
+    this.#lock = undefined
+    await lock?.release()
+  }
+
+  async #takeLock(): Promise<void> {
+    if (this.#lock === undefined) {
+      this.#lock = await acquireWriterLock(
+        this.#path + LOCK_SUFFIX,
+        `session "${this.meta.id}"`,
+        this.#now,
+      )
+    } else {
+      await this.#lock.verify()
+    }
+  }
+
+  async #conflict(): Promise<HarnessError> {
+    // This view of the log is out of date for good; a reopened session must be able to take the lock.
+    await this.#release()
+    return new HarnessError(
+      'session_conflict',
+      `Session file ${this.#path} was changed by another writer; reopen the session.`,
+    )
+  }
+
+  async #claim(): Promise<void> {
+    await this.#takeLock()
+    const { size } = await stat(this.#path)
+    if (size !== this.#size && size !== this.#size + this.#tornBytes) throw await this.#conflict()
+  }
+
   async #write(body: SessionEventBody): Promise<SessionEvent> {
+    await this.#takeLock()
     const seq = (this.#events.at(-1)?.seq ?? 0) + 1
     const line = JSON.stringify({ ...body, seq, ts: this.#now().toISOString() })
     const data = Buffer.from(line + '\n', 'utf8')
@@ -194,10 +254,7 @@ class JsonlSession implements Session {
       if (this.#tornBytes > 0 && size === this.#size + this.#tornBytes) {
         await handle.truncate(this.#size)
       } else if (size !== this.#size) {
-        throw new HarnessError(
-          'session_conflict',
-          `Session file ${this.#path} was changed by another writer; reopen the session.`,
-        )
+        throw await this.#conflict()
       }
       this.#tornBytes = 0
       try {
@@ -294,7 +351,8 @@ function parseHeader(line: string, path: string): SessionMeta {
     typeof meta.id !== 'string' ||
     typeof meta.cwd !== 'string' ||
     typeof meta.createdAt !== 'string' ||
-    (meta.parentId !== undefined && typeof meta.parentId !== 'string')
+    (meta.parentId !== undefined && typeof meta.parentId !== 'string') ||
+    (meta.kind !== undefined && meta.kind !== 'subagent')
   ) {
     throw corrupt(path, 1, 'header has no valid session meta')
   }
@@ -303,6 +361,7 @@ function parseHeader(line: string, path: string): SessionMeta {
     cwd: meta.cwd,
     createdAt: meta.createdAt,
     ...(meta.parentId !== undefined ? { parentId: meta.parentId } : {}),
+    ...(meta.kind !== undefined ? { kind: meta.kind } : {}),
   }
 }
 
@@ -326,8 +385,26 @@ function eventProblem(value: unknown, expectedSeq: number): string | undefined {
         return 'malformed compaction event'
       }
       return undefined
+    case 'compaction_part':
+      if (typeof value.summary !== 'string' || !Number.isInteger(value.throughSeq)) {
+        return 'malformed compaction_part event'
+      }
+      return undefined
+    case 'checkpoint':
+      if (typeof value.id !== 'string') return 'malformed checkpoint event'
+      return undefined
+    case 'restore':
+      if (
+        !Number.isInteger(value.checkpointSeq) ||
+        !Array.isArray(value.files) ||
+        !value.files.every((file) => typeof file === 'string')
+      ) {
+        return 'malformed restore event'
+      }
+      return undefined
     default:
-      return `unknown event type ${JSON.stringify(value.type)}`
+      // Guessing what an unknown event means could change what the model sees, so it is refused.
+      return `unknown event type ${JSON.stringify(value.type)} (written by a newer wanli version?)`
   }
 }
 

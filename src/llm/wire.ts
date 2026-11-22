@@ -37,8 +37,13 @@ function toWireMessage(message: Message): Json {
       const wire: Json = { role: 'assistant', content: message.content }
       // DeepSeek rejects tool-calling requests (HTTP 400) unless the reasoning of
       // every earlier assistant turn is passed back; without tools it ignores it.
-      if (message.reasoning) wire.reasoning_content = message.reasoning
-      if (message.toolCalls && message.toolCalls.length > 0) {
+      const hasCalls = message.toolCalls !== undefined && message.toolCalls.length > 0
+      // A turn with neither text nor tool calls keeps its reasoning to itself:
+      // some gateways answer HTTP 400 to an assistant message that has nothing else.
+      if (message.reasoning && (hasCalls || message.content !== '')) {
+        wire.reasoning_content = message.reasoning
+      }
+      if (message.toolCalls && hasCalls) {
         wire.tool_calls = message.toolCalls.map((call) => ({
           id: call.id,
           type: 'function',

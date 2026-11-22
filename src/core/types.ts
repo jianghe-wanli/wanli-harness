@@ -95,6 +95,8 @@ export type PermissionRequest =
   | { kind: 'read'; tool: string; path: string }
   | { kind: 'write'; tool: string; path: string; preview?: string }
   | { kind: 'exec'; tool: string; command: string; cwd: string }
+  /** A call to tool `name` of the MCP server `server`. `arguments` is the JSON text of the call, for display. */
+  | { kind: 'mcp'; tool: string; server: string; name: string; arguments: string }
 
 export type Decision = 'allow' | 'ask' | 'deny'
 
@@ -165,12 +167,28 @@ export interface ToolContext {
    * somewhere else.
    */
   granted?: readonly PermissionRequest[]
+  /**
+   * Hands an event of an agent run nested in this call to the interface
+   * layer. The loop wraps it in a `subagent` event naming the call.
+   */
+  emit?: (event: AgentEvent) => void
+}
+
+/** What one or more model requests of one model cost. */
+export interface ModelSpend {
+  usage: Usage
+  model: string
 }
 
 export interface ToolResult {
   /** Model-visible output. Tools truncate their own output. */
   content: string
   isError?: boolean
+  /**
+   * Model requests made inside the call, such as a subagent's. The loop logs
+   * each as a `usage` event and counts it toward the turn's token budget.
+   */
+  spent?: ModelSpend[]
 }
 
 /** Type-erased tool held by the registry. Build one with `defineTool`. */
@@ -194,12 +212,42 @@ export interface SessionMeta {
   /** Absolute working directory the session was created in. */
   cwd: string
   createdAt: string
+  /** The session this one was forked from, or the session whose `task` call started it. */
   parentId?: string
+  /** `subagent` for a session a `task` call ran; such sessions are not offered for resuming. */
+  kind?: 'subagent'
+}
+
+/**
+ * What is needed, besides the log itself, to rebuild the summary request
+ * behind a `compaction` or `compaction_part` event.
+ */
+export interface SummaryRequestRecord {
+  /** `seq` of the compaction or compaction_part event whose summary was the previous summary; absent when there was none. */
+  previousSeq?: number
+  /** `seq` of the first message event the run keeps verbatim; the transcript ends before it. */
+  cutSeq: number
+  /** Degrade level of the request that produced the summary: each level halves excerpt caps and segment size. */
+  level: number
+  /** Requests for the same segment, at the levels just below, that the provider refused as too long. */
+  overflows: number
+  /** Context window the segment was sized for. */
+  contextWindow: number
 }
 
 export type SessionEventBody =
   | { type: 'message'; message: Message }
-  | { type: 'usage'; usage: Usage; model: string }
+  | {
+      type: 'usage'
+      usage: Usage
+      model: string
+      /**
+       * Absent for a request of the main conversation. `compaction`: a summary
+       * request. `subagent`: requests made inside a tool call. Only events
+       * without a source measure how full the context of this session is.
+       */
+      source?: 'compaction' | 'subagent'
+    }
   | {
       type: 'permission'
       request: PermissionRequest
@@ -213,6 +261,36 @@ export type SessionEventBody =
       /** `seq` of the first message event kept verbatim. */
       firstKeptSeq: number
       tokensBefore: number
+      /** Absent on events written before summary requests were recorded. */
+      request?: SummaryRequestRecord
+    }
+  | {
+      /**
+       * An intermediate summary written while compacting a history too long
+       * for one request: `summary` covers everything up to and including the
+       * message event `throughSeq`, and is the previous summary of the next
+       * summary request. Never model-visible in the main conversation.
+       */
+      type: 'compaction_part'
+      summary: string
+      throughSeq: number
+      request?: SummaryRequestRecord
+    }
+  | {
+      /** The workspace files were recorded as checkpoint `id` at this point of the log. */
+      type: 'checkpoint'
+      id: string
+      /** True for the checkpoint taken before a user turn starts. */
+      turnStart?: boolean
+    }
+  | {
+      /** The workspace files were put back as the checkpoint event `checkpointSeq` recorded them. */
+      type: 'restore'
+      checkpointSeq: number
+      /** Paths changed by restoring, relative to the project root; may be cut short. */
+      files: string[]
+      /** Checkpoint of the files as they were just before restoring, when one could be taken. */
+      before?: string
     }
 
 export type SessionEvent = SessionEventBody & {
@@ -229,10 +307,18 @@ export interface Session {
   events(): readonly SessionEvent[]
   /** Model-visible projection. Must equal `projectMessages(events())`. */
   messages(): Message[]
+  /**
+   * Takes the writer lock now instead of on the first append, and checks that this view of the
+   * log is current. Throws `HarnessError` (`session_locked`, `session_conflict`, `session_closed`)
+   * like `append` would. For work that has effects before its first append.
+   */
+  claim(): Promise<void>
+  /** Releases the writer lock. Appending afterwards fails. Safe to call twice. */
+  close(): Promise<void>
 }
 
 export interface SessionStore {
-  create(input: { cwd: string; parentId?: string }): Promise<Session>
+  create(input: { cwd: string; parentId?: string; kind?: 'subagent' }): Promise<Session>
   /** Throws `HarnessError('session_not_found')` when missing. */
   open(id: string): Promise<Session>
   /** Newest first. Filters by working directory when given. */
@@ -255,6 +341,35 @@ export interface Compactor {
   }): Promise<SessionEvent | undefined>
 }
 
+// ───────────────────────── Checkpoints ─────────────────────────
+
+/** Records and restores the files of the workspace, apart from the project's own version control. */
+export interface Checkpointer {
+  /**
+   * Records the workspace files as they are now and returns the checkpoint
+   * id. Two calls with no file change in between return the same id. Resolves
+   * `undefined` when nothing can be recorded; never rejects.
+   */
+  save(): Promise<string | undefined>
+  /**
+   * Puts the workspace files back as checkpoint `id` recorded them and returns
+   * the paths it changed, relative to the project root. Throws
+   * `HarnessError('checkpoint_failed')` when it cannot.
+   */
+  restore(id: string): Promise<string[]>
+}
+
+// ───────────────────────── MCP ─────────────────────────
+
+export interface McpServerStatus {
+  name: string
+  state: 'connected' | 'failed' | 'disabled'
+  /** Names of the tools the server offers, as registered with the loop. */
+  tools: string[]
+  /** Why the server is not connected. */
+  error?: string
+}
+
 // ───────────────────────── Context ─────────────────────────
 
 export interface ContextLoader {
@@ -269,7 +384,8 @@ export interface ContextLoader {
 
 // ───────────────────────── Loop ─────────────────────────
 
-export type TurnEndReason = 'done' | 'length' | 'max_steps' | 'token_budget' | 'aborted'
+/** `empty`: the model returned neither text nor a tool call, also after being reminded. */
+export type TurnEndReason = 'done' | 'length' | 'max_steps' | 'token_budget' | 'aborted' | 'empty'
 
 export type AgentEvent =
   | { type: 'text_delta'; text: string }
@@ -285,6 +401,8 @@ export type AgentEvent =
     }
   | { type: 'compaction'; event: SessionEvent }
   | { type: 'turn_end'; reason: TurnEndReason }
+  /** An event of an agent run nested in tool call `call`. */
+  | { type: 'subagent'; call: ToolCall; event: AgentEvent }
 
 export interface TurnResult {
   reason: TurnEndReason

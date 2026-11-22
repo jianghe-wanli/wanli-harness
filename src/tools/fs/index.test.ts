@@ -122,7 +122,7 @@ describe('inside the agent loop', () => {
     symlinkSync(victim, join(box.project, 'src/innocent.txt'))
 
     const permissions = new StaticPermissions((request) =>
-      request.kind !== 'exec' && isInside(box.project, request.path)
+      'path' in request && isInside(box.project, request.path)
         ? { decision: 'allow', reason: 'inside project' }
         : { decision: 'deny', reason: 'outside project' },
     )
