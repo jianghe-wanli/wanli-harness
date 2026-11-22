@@ -146,6 +146,8 @@ interface Outcome {
   reason: string
   /** A remembered allow turned an ask into this outcome. */
   answered?: boolean
+  /** What decided, before remembered answers: the mode's category or a config rule. */
+  cause?: string
 }
 
 interface CompiledRule {
@@ -230,6 +232,7 @@ export async function createPermissionEngine(
     return {
       decision,
       reason: `${CATEGORY_TEXT[category]} ${DECISION_TEXT[decision]} in "${mode}" mode`,
+      cause: category,
     }
   }
 
@@ -241,13 +244,17 @@ export async function createPermissionEngine(
     allowsApply: boolean,
   ): Outcome {
     let outcome = base
-    for (const compiled of rules) {
+    for (const [index, compiled] of rules.entries()) {
       const { rule } = compiled
       if (rule.kind !== undefined && rule.kind !== request.kind) continue
       if (rule.tool !== undefined && rule.tool !== request.tool) continue
       if (rule.action === 'allow' && !allowsApply) continue
       if (!matches(compiled)) continue
-      outcome = { decision: rule.action, reason: `${compiled.label} matched` }
+      outcome = {
+        decision: rule.action,
+        reason: `${compiled.label} matched`,
+        cause: `rule ${index}`,
+      }
     }
     return outcome
   }
@@ -301,9 +308,53 @@ export async function createPermissionEngine(
 
   // ───────────────────────── read / write ─────────────────────────
 
+  type PathRequest = Extract<PermissionRequest, { kind: 'read' | 'write' }>
+
+  /** What the mode and the config rules decide for one form of a path, before remembered answers. */
+  function ruledPath(request: PathRequest, form: string): Outcome {
+    const base = modeDefault(pathCategory(request.kind, form))
+    return applyRules(base, request, (r) => r.matchesPath(form), true)
+  }
+
+  /**
+   * The approved read that covers an asking read, if any. Approving a
+   * directory answers one question: the one the engine asked about it. It
+   * covers a path only when every form of the path that asks lies below the
+   * directory and asks for that same cause, so a file that may hold secrets,
+   * or a link leading out of the directory, still needs its own answer.
+   */
+  function coveringRoot(
+    request: PathRequest,
+    forms: readonly string[],
+    approved: readonly PermissionRequest[],
+  ): string | undefined {
+    const asking = forms
+      .map((form) => ({ form, outcome: ruledPath(request, form) }))
+      .filter(({ outcome }) => outcome.decision === 'ask')
+    if (asking.length === 0) return undefined
+    for (const root of approved) {
+      if (root.kind !== 'read' || typeof root.path !== 'string' || root.path === '') continue
+      const rootForms = allPathForms(root.path, userHome, projectRoot)
+      const causes = new Set(
+        rootForms
+          .map((form) => ruledPath(root, form))
+          .filter((outcome) => outcome.decision === 'ask')
+          .map((outcome) => outcome.cause),
+      )
+      const covered = asking.every(
+        ({ form, outcome }) =>
+          causes.has(outcome.cause) &&
+          rootForms.some((rootForm) => rootForm !== form && isUnder(form, rootForm)),
+      )
+      if (covered) return root.path
+    }
+    return undefined
+  }
+
   function evaluatePath(
-    request: Extract<PermissionRequest, { kind: 'read' | 'write' }>,
+    request: PathRequest,
     withAnswers = true,
+    approved: readonly PermissionRequest[] = [],
   ) {
     const raw = request.path
     if (typeof raw !== 'string' || raw === '' || raw.includes('\0')) {
@@ -315,10 +366,9 @@ export async function createPermissionEngine(
     const hit = pathFloorHit(floors, forms, [request.kind])
     if (hit !== undefined) return floorVerdict(hit, hit.path)
 
-    const outcome = combine(
+    let outcome = combine(
       forms.map((form) => {
-        const category = pathCategory(request.kind, form)
-        const ruled = applyRules(modeDefault(category), request, (r) => r.matchesPath(form), true)
+        const ruled = ruledPath(request, form)
         if (!withAnswers) return ruled
         return applyAnswers(
           ruled,
@@ -328,6 +378,16 @@ export async function createPermissionEngine(
       }),
     )
     const subject = forms.length > 1 ? `${lexical} (resolves to ${forms[1]})` : lexical
+    if (outcome.decision === 'ask' && request.kind === 'read' && approved.length > 0) {
+      const root = coveringRoot(request, forms, approved)
+      if (root !== undefined) {
+        outcome = {
+          decision: 'allow',
+          reason: `a person approved reading ${root}, and this path below it asks for the same reason`,
+          answered: true,
+        }
+      }
+    }
     if (outcome.decision === 'allow' && !isAbsolute(expandHome(raw, userHome))) {
       return finish({ decision: 'ask', reason: 'the path is not absolute' }, subject)
     }
@@ -594,8 +654,13 @@ export async function createPermissionEngine(
 
   // ───────────────────────── remember ─────────────────────────
 
-  function evaluate(request: PermissionRequest): PermissionVerdict {
-    if (request.kind === 'read' || request.kind === 'write') return evaluatePath(request)
+  function evaluate(
+    request: PermissionRequest,
+    approved?: readonly PermissionRequest[],
+  ): PermissionVerdict {
+    if (request.kind === 'read' || request.kind === 'write') {
+      return evaluatePath(request, true, approved)
+    }
     if (request.kind === 'exec') return evaluateExec(request)
     return { decision: 'deny', reason: 'Unknown kind of permission request.' }
   }

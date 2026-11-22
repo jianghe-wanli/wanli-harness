@@ -90,7 +90,7 @@ export function createGlobTool(env: FsEnv): Tool {
         },
         state,
       )
-      const visible = visibleUnder(ctx, 'glob', root)
+      const visible = visibleUnder(ctx, 'glob')
       let hidden = 0
       for await (const entry of walk) {
         if (!matches(entry.rel)) continue

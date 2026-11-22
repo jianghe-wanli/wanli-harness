@@ -190,7 +190,11 @@ export async function runTurn(
     let result: ToolResult
     try {
       result = capResult(
-        await tool.execute(args, { ...toolContext, granted: requests, approved }),
+        await tool.execute(args, {
+          ...toolContext,
+          decide: (request) => deps.permissions.evaluate(request, approved).decision,
+          granted: requests,
+        }),
         maxChars,
       )
     } catch (error) {

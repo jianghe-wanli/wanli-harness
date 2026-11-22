@@ -127,21 +127,16 @@ describe('glob', () => {
     expect(() => box.requests('glob', { pattern: '' })).toThrow(/must not be empty/)
   })
 
-  it('shows files that need asking only below a root a person approved', async () => {
+  it('shows only the files the engine allows without asking', async () => {
     aged('src/a.ts')
+    aged('src/b.ts')
     const tool = box.tools.find((candidate) => candidate.spec.name === 'glob')!
-    // A remembered approval makes the root itself "allow" while the files below it still ask.
     const decide: ToolContext['decide'] = (request) =>
-      request.kind !== 'exec' && request.path === box.project ? 'allow' : 'ask'
-    const find = (approved: ToolContext['approved']) =>
-      tool.execute(tool.parse({ pattern: '**/*.ts' }), { ...box.ctx(), decide, approved })
-
-    const approved = await find([{ kind: 'read', tool: 'glob', path: box.project }])
-    expect(approved.content).toBe('src/a.ts')
-
-    const allowedByPolicy = await find([])
-    expect(allowedByPolicy.content).not.toContain('src/a.ts')
-    expect(allowedByPolicy.content).toContain('1 file was left out')
+      request.kind !== 'exec' && request.path.endsWith('b.ts') ? 'ask' : 'allow'
+    const found = await tool.execute(tool.parse({ pattern: '**/*.ts' }), { ...box.ctx(), decide })
+    expect(found.content).toContain('src/a.ts')
+    expect(found.content).not.toContain('src/b.ts')
+    expect(found.content).toContain('1 file was left out')
   })
 
   it('leaves out files below the root that need stricter approval than the root', async () => {

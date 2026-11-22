@@ -492,6 +492,46 @@ describe('verdicts allowed by a remembered answer', () => {
     expect(subject.evaluate(outside)).toMatchObject({ decision: 'allow', answered: true })
     expect(subject.evaluate(read(`${project}/src/a.ts`)).answered).toBeUndefined()
   })
+
+  it('lets an approved directory cover the paths below it that ask for the same reason', async () => {
+    const subject = await engine()
+    const root = read(outside, 'grep')
+    const below = (path: string) => subject.evaluate(read(join(outside, path), 'grep'), [root])
+
+    expect(subject.evaluate(read(join(outside, 'sub/a.txt'), 'grep')).decision).toBe('ask')
+    expect(below('sub/a.txt')).toMatchObject({ decision: 'allow', answered: true })
+    // A file that may hold secrets asks for a different reason than its directory did.
+    expect(below('sub/.env').decision).toBe('ask')
+    expect(below('sub/id_rsa').decision).toBe('ask')
+    // The approval says nothing about the directory itself, its siblings, or writing.
+    expect(subject.evaluate(read(`${outside}-other/a.txt`), [root]).decision).toBe('ask')
+    expect(subject.evaluate(read(join(userHome, 'notes.txt')), [root]).decision).toBe('ask')
+    expect(subject.evaluate(write(join(outside, 'sub/a.txt')), [root]).decision).toBe('ask')
+    expect(subject.evaluate(read(join(outside, 'sub/a.txt')), [write(outside)]).decision).toBe(
+      'ask',
+    )
+  })
+
+  it('keeps rules and links in force below an approved directory', async () => {
+    mkdirSync(join(userHome, 'elsewhere'), { recursive: true })
+    writeFileSync(join(userHome, 'elsewhere/a.txt'), 'x')
+    symlinkSync(join(userHome, 'elsewhere'), join(outside, 'link-away'))
+    const subject = await engine('default', [
+      { action: 'deny', kind: 'read', match: `${outside}/blocked/**` },
+      { action: 'ask', kind: 'read', match: `${outside}/vault/**` },
+    ])
+    const root = read(outside, 'grep')
+    const below = (path: string, approved = [root]) =>
+      subject.evaluate(read(join(outside, path), 'grep'), approved).decision
+
+    expect(below('plain.txt')).toBe('allow')
+    expect(below('blocked/a.txt')).toBe('deny')
+    // The rule asks about the vault for its own reason; approving the vault answers it.
+    expect(below('vault/a.txt')).toBe('ask')
+    expect(below('vault/a.txt', [read(join(outside, 'vault'), 'grep')])).toBe('allow')
+    // A link out of the approved directory leads somewhere nobody was asked about.
+    expect(below('link-away/a.txt')).toBe('ask')
+  })
 })
 
 describe('known read-only commands', () => {

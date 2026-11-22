@@ -119,8 +119,15 @@ export interface ApprovalAnswer {
 }
 
 export interface PermissionEngine {
-  /** Pure and synchronous. Paths in requests are absolute. */
-  evaluate(request: PermissionRequest): PermissionVerdict
+  /**
+   * Pure and synchronous. Paths in requests are absolute.
+   *
+   * `approved` lists the requests a person approved for the tool call in
+   * progress. A read found below an approved read is allowed when it asks for
+   * the same reason the approved one did; it still asks when the reason
+   * differs, such as a file that may hold secrets below an approved directory.
+   */
+  evaluate(request: PermissionRequest, approved?: readonly PermissionRequest[]): PermissionVerdict
   /** Records a user answer. Must never weaken a hard floor. */
   remember(
     request: PermissionRequest,
@@ -147,8 +154,9 @@ export interface ToolContext {
   signal: AbortSignal
   /**
    * What the permission engine decides for a request right now, without
-   * asking anyone. Tools that find paths while running (search, listing) use
-   * it to leave out what their declared requests did not cover.
+   * asking anyone and knowing what a person approved for this call. Tools
+   * that find paths while running (search, listing) use it to leave out what
+   * their declared requests did not cover.
    */
   decide?: (request: PermissionRequest) => Decision
   /**
@@ -157,11 +165,6 @@ export interface ToolContext {
    * somewhere else.
    */
   granted?: readonly PermissionRequest[]
-  /**
-   * Those of `granted` that a person approved, now or by a remembered answer,
-   * rather than the mode or a rule allowing them.
-   */
-  approved?: readonly PermissionRequest[]
 }
 
 export interface ToolResult {

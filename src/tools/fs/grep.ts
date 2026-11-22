@@ -476,7 +476,7 @@ export function createGrepTool(env: FsEnv): Tool {
         rootIsFile,
         projectRoot: env.projectRoot,
         signal: ctx.signal,
-        visible: rootIsFile ? () => true : visibleUnder(ctx, 'grep', root),
+        visible: rootIsFile ? () => true : visibleUnder(ctx, 'grep'),
       }
       let search = rgPath === undefined ? undefined : await searchWithRg(rgPath, input)
       let engine = 'ripgrep'

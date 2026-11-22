@@ -51,24 +51,13 @@ export function movedTarget(shown: string): ToolResult {
 
 /**
  * A search is authorised by its root alone. A file found below it is shown
- * if reading it is allowed outright, or if it needs asking and a person
- * approved the search of this root, now or by a remembered answer. Anything
- * else (a deny rule, a file that needs asking below a root nobody was asked
- * about) is left out.
+ * only if the engine allows reading it without asking; the engine knows which
+ * roots a person approved for this call and what that approval covers.
  */
-export function visibleUnder(
-  ctx: ToolContext,
-  tool: string,
-  root: string,
-): (path: string) => boolean {
+export function visibleUnder(ctx: ToolContext, tool: string): (path: string) => boolean {
   const decide = ctx.decide
   if (decide === undefined) return () => true
-  const approved =
-    ctx.approved?.some((request) => request.kind === 'read' && request.path === root) === true
-  return (path) => {
-    const decision = decide({ kind: 'read', tool, path })
-    return decision === 'allow' || (decision === 'ask' && approved)
-  }
+  return (path) => decide({ kind: 'read', tool, path }) === 'allow'
 }
 
 export function hiddenNote(count: number): string {

@@ -253,7 +253,7 @@ describe('runTurn', () => {
     expect(granted).toEqual([{ kind: 'read', tool: 'echo', path: '/workspace/a' }])
   })
 
-  it('tells a tool which of those requests a person approved', async () => {
+  it('tells the permission engine what a person approved when a tool asks about a path it found', async () => {
     const seen: unknown[] = []
     const probe: Tool = {
       ...echo,
@@ -261,7 +261,7 @@ describe('runTurn', () => {
         { kind: 'read', tool: 'echo', path: `/workspace/${(args as { text: string }).text}` },
       ],
       execute: async (_args, ctx) => {
-        seen.push(ctx.approved)
+        ctx.decide?.({ kind: 'read', tool: 'echo', path: '/workspace/found' })
         return { content: 'ok' }
       },
     }
@@ -282,10 +282,13 @@ describe('runTurn', () => {
       {
         tools: new ToolRegistry([probe]),
         permissions: {
-          evaluate: (request) =>
-            request.kind === 'exec'
-              ? { decision: 'deny', reason: 'no' }
-              : (verdicts[request.path] as PermissionVerdict),
+          evaluate: (request, approved) => {
+            if (request.kind === 'exec') return { decision: 'deny', reason: 'no' }
+            if (request.path !== '/workspace/found')
+              return verdicts[request.path] as PermissionVerdict
+            seen.push(approved)
+            return { decision: 'ask', reason: 'mode' }
+          },
           remember: async () => {},
         },
         approver: { ask: async () => ({ decision: 'allow' }) },
