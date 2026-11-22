@@ -4,7 +4,7 @@
 
 1. **小内核。** 内核只有循环、契约和配置；其余都是模块，通过工厂函数在 `src/app.ts` 组装。
 2. **线性循环。** 一个回合 = 追加用户输入 → 反复「请求模型 → 执行工具」→ 模型不再调用工具时结束。不用图、不用状态机。
-3. **工具从少开始。** 只有 `read` `write` `edit` `grep` `glob` `bash`。新增工具需要真实失败案例支撑。
+3. **工具从少开始。** 内置 `read` `write` `edit` `grep` `glob` `bash` 和 `task`（子 agent）；其余来自用户配置的 MCP 服务器。新增内置工具需要真实失败案例支撑。
 4. **追加式日志是唯一事实来源。** 发给模型的内容必须能从会话日志重建（`projectMessages`）。
 5. **安全默认开启且失败即拒绝。** 权限规则是数据；硬性底线任何模式都不可绕过；沙箱不可用时拒绝执行而不是裸跑。
 6. **仓库内容不可信。** 项目级配置不能放宽安全设置；记住的授权存放在项目目录之外。
@@ -20,6 +20,9 @@ src/tools/bash/   bash 与沙箱
 src/permissions/  权限
 src/session/      会话日志与压缩
 src/context/      AGENTS.md、skills、系统提示
+src/checkpoint/   工作区快照与恢复
+src/subagent/     task 工具（子 agent）
+src/mcp/          MCP 客户端与工具
 src/cli/          命令行界面
 src/testing/      测试用内存替身
 ```
@@ -40,6 +43,7 @@ src/testing/      测试用内存替身
 | `Compactor`                    | session              | `shouldCompact` 轻量判断；`compact` 追加一条 `compaction` 事件     |
 | `ContextLoader`                | context              | 生成系统提示；工具访问路径后按需返回嵌套的上下文文件               |
 | `AgentEvent`                   | cli 消费             | 循环向界面层发出的流式事件                                         |
+| `Checkpointer`                 | checkpoint           | `save` 记录工作区文件并返回快照 id；`restore` 恢复到某个快照       |
 
 ### 循环（`src/core/loop.ts`）
 
@@ -50,6 +54,12 @@ src/testing/      测试用内存替身
 3. 追加 assistant 消息和 usage 事件。没有工具调用则结束（`done` 或 `length`）；既没有文本也没有工具调用时，追加一条 user 提醒消息后再请求一次（每回合一次），仍为空则以 `empty` 结束。响应因输出上限被截断（`length`）而带有工具调用时，这些调用不执行，各返回一条错误结果，让模型缩短后重试。
 4. 逐个执行工具调用（顺序执行）：解码 JSON → `tool.parse` → `tool.permissions` → 对每个请求 `evaluate`（`ask` 时问 `Approver`，带 `remember` 则调用 `permissions.remember`）→ `tool.execute` → 对 read/write 请求的路径调用 `context.onPathAccess`，把返回的文本追加到工具结果后面。
 5. 触达 `maxSteps`、`maxTurnTokens` 或被中止时结束。
+
+快照：给了 `checkpointer` 时，回合开始前（user 消息之前）和每批工具调用之前各 `save` 一次，追加 `checkpoint` 事件（回合开始那条带 `turnStart`；同一回合里 id 没变就不重复记）。`save` 失败不影响回合。
+
+嵌套运行：工具可以在 `execute` 里跑一个嵌套的 agent（子 agent）。它经 `ctx.emit` 交出的事件由循环包成 `subagent` 事件（带所属的工具调用）发给界面层；`ToolResult.spent` 里的模型用量由循环记成 `source: 'subagent'` 的 `usage` 事件，并计入本回合的 token 预算。
+
+撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。`App.undo` 恢复文件、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被恢复了。只恢复文件，不回退对话。
 
 不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）；`onPathAccess` 返回的文本在截断之后追加，不会被截掉。压缩或请求期间被中止，回合以 `aborted` 结束。非 allow 的权限判定会写入日志。
 
@@ -63,7 +73,9 @@ src/testing/      测试用内存替身
 
 加载顺序：内置默认 ← `~/.wanli/config.yaml`（用户级，可信）← `<项目根>/.wanli/config.yaml`（项目级，不可信）← 命令行覆盖。
 
-项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`、`limits`、`compaction`、`bash`，以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
+项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`，以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
+
+其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用）、`checkpoints.enabled`、`subagents`、`mcp.servers`（MCP 服务器是 harness 在沙箱外启动的程序，只有用户级文件能配置；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`）。
 
 路径（`Paths`）：`home` = `$WANLI_HOME` 或 `~/.wanli`；`projectRoot` = 最近的含 `.git` 的祖先目录，否则 cwd；`projectStateDir` = `<home>/projects/<哈希>`；`sessionsDir` = `<home>/sessions`。
 
@@ -203,6 +215,55 @@ src/testing/      测试用内存替身
 - 退出码：0 完成，1 出错，2 用法错误，130 被中止。
 - 不引入 TUI 框架；颜色遵守 `NO_COLOR` 和非 TTY。
 - 测试：注入假的 `App`（其他模块在并行开发中，不能依赖它们的实现）和内存输入输出。
+
+### session（第二轮）
+
+- **写入锁。** 一个会话同一时刻只能有一个写入进程。第一次 `append` 时取得锁（锁文件在会话文件旁边，原子创建，记录 pid、主机名和时间），持有到 `close()` 或进程退出。锁被另一个活着的进程持有时，`append` 抛 `HarnessError('session_locked')`，说明是哪个 pid。持有者已不存在（同主机且 pid 不存在）的锁视为陈旧，接管它；接管要防两个进程同时接管。只读操作（`open`、`events()`、`list`、`fork` 的源）不取锁。`close()` 之后 `append` 抛错；`close()` 可重复调用。现有的文件大小比对（`session_conflict`）保留作第二道防线。
+- **中间摘要落日志。** 分段摘要时，每一段（除最后一段外）得到的摘要追加为一条 `compaction_part` 事件（`summary` + 这一段覆盖到的最后一条 message 事件的 `seq`），最后一段的结果仍是 `compaction` 事件。摘要请求的 `usage` 事件带 `source: 'compaction'`。目标：任何一次摘要请求的输入都能从日志重建（上一条摘要 + 被摘要的消息区间 + 降级级别可由重放推出或一并记录，方式自定但要有测试证明可重建）。`compaction_part` 不影响 `projectMessages`。
+- 未知事件类型的兼容：旧版本写的日志必须仍能打开；新事件类型不改格式版本号（旧读者按既有规则处理未知类型，现状要查清并写进测试）。
+
+### checkpoint
+
+`createCheckpointer(options): Checkpointer` —— 用一个影子 git 目录（`options.storeDir`，在 harness 的 home 下，沙箱里只读）记录 `projectRoot` 的文件，完全不碰项目自己的 `.git`。
+
+- `save()`：把工作区当前文件写成一个 tree（`git --git-dir=<storeDir> --work-tree=<projectRoot> add -A` + `write-tree`，或等价做法），返回 tree 的哈希作为快照 id。文件没变则 id 不变。遵守项目的 `.gitignore`；永不记录 `.git/`、`.wanli/`；超大文件（上限在实现里定）跳过并经 `onWarning` 报告一次。任何失败（没装 git、磁盘满）都 resolve `undefined` 并经 `onWarning` 报告一次，绝不 reject。
+- `restore(id)`：把工作区恢复成快照记录的样子，返回改动的相对路径：内容不同的文件写回，快照之后新建的（且未被忽略的）文件删除，快照里有而现在没有的文件恢复；保留权限位和符号链接。被忽略的文件、`.git/`、`.wanli/` 一概不动。未知 id 或失败抛 `HarnessError('checkpoint_failed')`。
+- 安全：工作区内容不可信。git 调用不得读取项目的 git 配置、钩子、属性过滤器（`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` 置空，影子目录自己的配置关掉 hooks、fsmonitor、过滤器），不得经符号链接写到项目之外；嵌套的 git 仓库（子模块或普通子目录里的 `.git`）要有明确且有测试的行为。git 子进程的环境不带模型 key。
+- 并发的 `save`/`restore` 要串行化。影子目录按项目分开（调用方已按项目给出 `storeDir`），需要能长期使用（定期 `gc` 或说明增长方式）。
+- 测试：真实 git + 临时目录；覆盖新增/修改/删除/权限位/符号链接的往返、`.gitignore`、无 git 时降级、恶意 `.gitattributes`/钩子不被执行、不改动项目自己的 `.git`。
+
+### subagent
+
+`createTaskTool(options): Tool` —— `task` 工具：在独立会话里跑一个子任务，只把最终结论返回主对话。
+
+- 参数：`description`（3–5 词，给人看）、`prompt`（完整任务说明，子 agent 看不到主对话）、`agent`（`general` 默认 | `explore`）。`general` 可用 `options.deps.tools` 里的全部工具；`explore` 只有 `read` `grep` `glob`。子 agent 永远拿不到 `task` 自己（不能再派子 agent）。
+- 每次调用：`sessions.create({ cwd: ctx.cwd, parentId: ctx.sessionId })` 建子会话；系统提示 = `createContext().systemPrompt(...)` 加一段子 agent 说明（它在为另一个 agent 干活、没有人会回答它的问题、最后一条消息就是交回的报告、报告里写结论和涉及的文件路径）；然后用 `runTurn` 跑一个回合，`limits` 用 `config.maxSteps`、`config.maxTurnTokens` 和 `options.maxToolResultChars`，信号用 `ctx.signal`。结束后 `close()` 子会话。
+- 权限、审批、沙箱与主 agent 完全相同（同一个权限引擎和 `Approver`）；`task` 自己的 `permissions()` 返回空数组，子 agent 的每个工具调用各自过权限。
+- 结果：成功时返回子 agent 的最终文本；因 `max_steps`、`token_budget`、`length`、`empty`、`aborted` 结束或抛错时返回 `isError: true`，说明原因并附上已有的部分文本和子会话 id。`spent` 报告子会话里全部模型用量（含压缩）。子 agent 的事件经 `ctx.emit` 交给界面层。
+- 模型可见 ⟺ 已记录：子 agent 的输入全部在子会话日志里；主对话只看到工具结果。
+- 工具描述是给模型看的产品文案：说明什么时候该用（需要大量读文件的调查、可独立完成的子任务）、什么时候不该用（一两次工具调用能解决的事）、以及 prompt 必须自带全部上下文。
+- 测试：用 `ScriptedLLM`、`MemorySession`/内存会话存储等替身，覆盖两种 agent 的工具集、不可嵌套、各种结束原因、中止、用量上报、事件转发、子会话有 `parentId` 且被关闭。
+
+### mcp
+
+`connectMcp(options): Promise<McpHub>` —— MCP 客户端。不引入 SDK 依赖，自己实现 JSON-RPC 2.0。
+
+- 传输：stdio（启动 `command`，换行分隔的 JSON；环境 = `options.env` 去掉 `hiddenEnv` 再加上配置的 `env`）和 streamable HTTP（POST 到 `url`，响应可能是 JSON 也可能是 SSE；带上配置的 `headers`，保存并回传 `Mcp-Session-Id`）。不做 OAuth。`env` 和 `headers` 的值里 `${NAME}` 从 `options.env` 取，取不到则该服务器 `failed`。
+- 生命周期：对每个启用的服务器并行 `initialize` → `notifications/initialized` → `tools/list`（跟随分页游标），各受 `timeoutMs` 限制。任何一个失败只把它记为 `failed`（带原因），不影响其他服务器，`connectMcp` 不 reject。`close()` 结束所有子进程（先 SIGTERM 后 SIGKILL，不留孤儿）和连接。服务器中途退出后，对它的调用返回 `isError`，说明服务器已断开（v1 不自动重连）。
+- 工具：每个服务器工具注册为 `mcp__<server>__<tool>`，描述和参数 schema 来自服务器。服务器的内容不可信：名称不合法（不是 `[A-Za-z0-9_-]`、过长、重名）的工具跳过；描述截断到固定长度；单个服务器的工具数有上限；schema 不是对象时用空对象 schema。
+- 调用：`permissions()` 返回一条 `{ kind: 'mcp', tool, server, name, arguments }`；`execute` 发 `tools/call`，受 `timeoutMs` 和 `ctx.signal` 限制（中止时发 `notifications/cancelled`）。结果里的文本内容拼接返回；非文本内容（图片、资源等）用一行占位说明代替；`isError: true` 原样传递；输出过长自行截断。
+- 密钥：错误信息和日志里不得出现 `headers`、`env` 的值。
+- **权限引擎里的 `mcp` 类型（同一个子代理负责，改 `src/permissions/`）**：模式默认值 `default`/`accept-edits` 为 `ask`，`read-only` 为 `deny`，`yolo` 为 `allow`；配置规则 `kind: mcp` 的 `match` 是对 `<server>/<工具名>` 的 glob，`tool` 过滤条件匹配 `mcp__<server>__<tool>`；项目级文件里的 allow 规则照旧被忽略。`remember` 按服务器 + 工具名精确记住（不含参数），session 和 project 两种范围都支持，持久化格式向后兼容。`evaluate` 给出的 `reason` 要说明是哪个服务器的哪个工具。
+- 测试：用一个仓库内的假 MCP 服务器脚本（stdio）和注入的 `fetch`（HTTP）覆盖握手、分页、调用、超时、中止、服务器崩溃、恶意工具名/描述、密钥不泄漏；权限部分沿用表驱动测试。
+
+### cli（第二轮）
+
+- **用量和费用**：每个回合结束后显示一行本回合的 token 用量（含子 agent 和压缩），配置了 `pricing` 时同时显示费用（`costOf`）；`/status` 显示会话累计用量和费用，上下文占用只按不带 `source` 的 `usage` 事件算。无界面模式的最终摘要写 stderr；`--json` 不改变既有事件格式。
+- **`/undo`**：调用 `app.undo(session)`，显示恢复了哪些文件（过多时截断并给出总数）；没有可撤销的回合时说明原因。回合进行中不可用。写进 `/help`。
+- **子 agent 显示**：`subagent` 事件缩进显示在所属的 `task` 调用下面：子 agent 的工具调用各一行，文本增量不逐字显示，结束时显示步数。审批提示出现在子 agent 运行期间时，标明请求来自子 agent。`--json` 原样输出 `subagent` 事件。
+- **MCP**：`mcp` 类型的审批提示显示服务器名、工具名和参数（JSON，多行，过长截断并说明），选项与其他类型相同；`/mcp` 列出每个服务器的状态、工具数和失败原因；启动横幅显示已连接的服务器数。
+- **生命周期**：退出前（正常退出、出错、Ctrl-C）调用 `session.close()` 和 `app.close()`；`/new`、`/resume` 换会话时关闭旧会话。`createApp` 传入 `version`。`session_locked` 错误显示成一句清楚的话（哪个进程占着这个会话）。
+- 测试沿用注入假 `App` 的做法（`src/cli/testkit.test.ts`）。
 
 ## 已知限制
 

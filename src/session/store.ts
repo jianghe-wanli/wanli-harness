@@ -183,6 +183,9 @@ class JsonlSession implements Session {
     return projectMessages(this.#events)
   }
 
+  // Placeholder until the writer lock exists: there is nothing to release yet.
+  async close(): Promise<void> {}
+
   async #write(body: SessionEventBody): Promise<SessionEvent> {
     const seq = (this.#events.at(-1)?.seq ?? 0) + 1
     const line = JSON.stringify({ ...body, seq, ts: this.#now().toISOString() })

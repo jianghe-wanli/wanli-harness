@@ -6,6 +6,7 @@ import type {
   AgentEvent,
   Approver,
   ChatResponse,
+  Checkpointer,
   Compactor,
   ContextLoader,
   LLMProvider,
@@ -28,6 +29,8 @@ export interface LoopDeps {
   context: ContextLoader
   compactor: Compactor
   limits: LimitsConfig
+  /** When given, the workspace files are recorded before the turn and before each batch of tool calls. */
+  checkpointer?: Checkpointer
 }
 
 export interface RunOptions {
@@ -102,7 +105,18 @@ export async function runTurn(
       ),
     )
 
+  let lastCheckpoint: string | undefined
+  const checkpoint = async (turnStart: boolean): Promise<void> => {
+    if (deps.checkpointer === undefined) return
+    // Checkpoints are a convenience: a turn must not fail because one could not be taken.
+    const id = await deps.checkpointer.save().catch(() => undefined)
+    if (id === undefined || (!turnStart && id === lastCheckpoint)) return
+    lastCheckpoint = id
+    await session.append({ type: 'checkpoint', id, ...(turnStart ? { turnStart: true } : {}) })
+  }
+
   await answerUnansweredCalls(session)
+  await checkpoint(true)
   await session.append({ type: 'message', message: { role: 'user', content: input } })
 
   while (steps < deps.limits.maxSteps) {
@@ -151,6 +165,7 @@ export async function runTurn(
 
     // The output limit may have cut the arguments short; running them could do something unintended.
     const cutOff = response.finishReason === 'length'
+    if (!cutOff && !signal.aborted) await checkpoint(false)
     for (const call of calls) {
       emit({ type: 'tool_start', call })
       const startedAt = Date.now()
@@ -169,6 +184,10 @@ export async function runTurn(
           ...(result.isError ? { isError: true } : {}),
         },
       })
+      for (const spend of result.spent ?? []) {
+        usage = addUsage(usage, spend.usage)
+        await session.append({ ...spend, type: 'usage', source: 'subagent' })
+      }
       emit({ type: 'tool_end', call, result, durationMs: Date.now() - startedAt })
     }
 
@@ -212,6 +231,7 @@ export async function runTurn(
           ...toolContext,
           decide: (request) => deps.permissions.evaluate(request, approved).decision,
           granted: requests,
+          emit: (event) => emit({ type: 'subagent', call, event }),
         }),
         maxChars,
       )
@@ -222,7 +242,7 @@ export async function runTurn(
 
     const notes: string[] = []
     for (const request of requests) {
-      if (request.kind === 'exec') continue
+      if (!('path' in request)) continue
       try {
         const note = await deps.context.onPathAccess(request.path)
         if (note !== undefined && note !== '') notes.push(note)
@@ -269,7 +289,7 @@ export async function runTurn(
  * A process killed mid-turn leaves tool calls without results in the log, and
  * providers reject such a history. Closes them before the next turn starts.
  */
-async function answerUnansweredCalls(session: Session): Promise<void> {
+export async function answerUnansweredCalls(session: Session): Promise<void> {
   const messages = session.messages()
   const last = messages.findLastIndex((message) => message.role === 'assistant')
   const assistant = messages[last]

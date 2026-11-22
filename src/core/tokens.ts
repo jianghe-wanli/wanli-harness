@@ -1,3 +1,4 @@
+import type { PricingConfig } from './config.ts'
 import type { Message, Usage } from './types.ts'
 
 const CHARS_PER_TOKEN = 4
@@ -32,4 +33,22 @@ export function addUsage(a: Usage, b: Usage): Usage {
     outputTokens: a.outputTokens + b.outputTokens,
     cachedInputTokens: (a.cachedInputTokens ?? 0) + (b.cachedInputTokens ?? 0),
   }
+}
+
+/**
+ * Price of `usage` in the currency of `pricing`, or `undefined` when no price
+ * is configured. Cached input tokens are billed at their own rate.
+ */
+export function costOf(usage: Usage, pricing: PricingConfig): number | undefined {
+  const { inputPerMillion, cachedInputPerMillion, outputPerMillion } = pricing
+  if (inputPerMillion === 0 && cachedInputPerMillion === 0 && outputPerMillion === 0) {
+    return undefined
+  }
+  const cached = Math.min(usage.cachedInputTokens ?? 0, usage.inputTokens)
+  return (
+    ((usage.inputTokens - cached) * inputPerMillion +
+      cached * cachedInputPerMillion +
+      usage.outputTokens * outputPerMillion) /
+    1_000_000
+  )
 }

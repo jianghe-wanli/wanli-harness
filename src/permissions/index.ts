@@ -675,6 +675,8 @@ export async function createPermissionEngine(
    * - exec deny: exactly that command line.
    */
   function answersFor(request: PermissionRequest, decision: 'allow' | 'deny'): RememberedAnswer[] {
+    // Placeholder: answers about MCP calls are not remembered yet.
+    if (request.kind === 'mcp') return []
     if (request.kind !== 'exec') {
       const forms = allPathForms(request.path, userHome, projectRoot)
       return forms.map((path) => ({ action: decision, kind: request.kind, path }))

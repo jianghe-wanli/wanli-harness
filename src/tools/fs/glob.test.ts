@@ -132,7 +132,7 @@ describe('glob', () => {
     aged('src/b.ts')
     const tool = box.tools.find((candidate) => candidate.spec.name === 'glob')!
     const decide: ToolContext['decide'] = (request) =>
-      request.kind !== 'exec' && request.path.endsWith('b.ts') ? 'ask' : 'allow'
+      'path' in request && request.path.endsWith('b.ts') ? 'ask' : 'allow'
     const found = await tool.execute(tool.parse({ pattern: '**/*.ts' }), { ...box.ctx(), decide })
     expect(found.content).toContain('src/a.ts')
     expect(found.content).not.toContain('src/b.ts')
@@ -145,7 +145,7 @@ describe('glob', () => {
     const result = await tool.execute(tool.parse({ pattern: '**/*.ts' }), {
       ...box.ctx(),
       decide: (request) =>
-        request.kind === 'exec' || request.path.endsWith('secrets.ts')
+        !('path' in request) || request.path.endsWith('secrets.ts')
           ? 'ask'
           : request.path.includes('/private/')
             ? 'deny'

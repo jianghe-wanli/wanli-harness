@@ -13,6 +13,9 @@ src/tools/bash/   bash tool and sandbox
 src/permissions/  allow/ask/deny engine and hard floors
 src/session/      JSONL session store and compaction
 src/context/      AGENTS.md, skills, system prompt
+src/checkpoint/   workspace checkpoints and restore
+src/subagent/     task tool (subagents)
+src/mcp/          MCP client and tools
 src/cli/          interactive and headless CLI
 src/testing/      in-memory fakes for tests (not shipped)
 ```

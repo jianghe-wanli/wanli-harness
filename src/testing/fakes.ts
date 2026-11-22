@@ -5,6 +5,7 @@ import type {
   ChatDelta,
   ChatRequest,
   ChatResponse,
+  Checkpointer,
   Compactor,
   ContextLoader,
   LLMProvider,
@@ -63,6 +64,7 @@ export class ScriptedLLM implements LLMProvider {
 export class MemorySession implements Session {
   readonly meta: SessionMeta
   readonly #events: SessionEvent[] = []
+  closed = false
 
   constructor(meta: Partial<SessionMeta> = {}) {
     this.meta = {
@@ -89,6 +91,31 @@ export class MemorySession implements Session {
 
   messages(): Message[] {
     return projectMessages(this.#events)
+  }
+
+  async close(): Promise<void> {
+    this.closed = true
+  }
+}
+
+/** Hands out the scripted ids in order, then `undefined`; records what was restored. */
+export class FakeCheckpointer implements Checkpointer {
+  readonly restored: string[] = []
+  readonly #ids: Array<string | undefined>
+  /** Paths `restore` reports as changed. */
+  files: string[] = []
+
+  constructor(ids: Array<string | undefined> = []) {
+    this.#ids = [...ids]
+  }
+
+  async save(): Promise<string | undefined> {
+    return this.#ids.shift()
+  }
+
+  async restore(id: string): Promise<string[]> {
+    this.restored.push(id)
+    return this.files
   }
 }
 

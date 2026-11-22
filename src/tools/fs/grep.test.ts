@@ -32,7 +32,7 @@ describe.each(engines)('grep with $engine', ({ rgPath, available }) => {
       const search = (decide: ToolContext['decide'], args: Record<string, unknown>) =>
         tool.execute(tool.parse(args), { ...box.ctx(), decide })
       const strict: ToolContext['decide'] = (request) =>
-        request.kind === 'exec' || request.path.endsWith('secrets.ts')
+        !('path' in request) || request.path.endsWith('secrets.ts')
           ? 'ask'
           : request.path.includes('/private/')
             ? 'deny'
@@ -46,7 +46,7 @@ describe.each(engines)('grep with $engine', ({ rgPath, available }) => {
 
       // A verdict of "ask" for every file below the root shows nothing.
       const asking: ToolContext['decide'] = (request) =>
-        request.kind !== 'exec' && request.path.includes('/private/') ? 'deny' : 'ask'
+        'path' in request && request.path.includes('/private/') ? 'deny' : 'ask'
       const unapproved = await search(asking, { pattern: 'alpha', glob: '**/*.ts' })
       expect(unapproved.content).not.toContain('alpha')
       expect(unapproved.content).toContain('files were left out')

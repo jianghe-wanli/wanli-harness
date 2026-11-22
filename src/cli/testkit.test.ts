@@ -78,7 +78,8 @@ class MemoryStore implements SessionStore {
 }
 
 function requestKey(request: PermissionRequest): string {
-  return request.kind === 'exec' ? `exec:${request.command}` : `${request.kind}:${request.path}`
+  if (request.kind === 'exec') return `exec:${request.command}`
+  return 'path' in request ? `${request.kind}:${request.path}` : `mcp:${request.tool}`
 }
 
 /** Applies a fixed policy, except for requests the user asked to remember. */
@@ -243,6 +244,9 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         if (spec.sandbox instanceof Error) throw spec.sandbox
         return spec.sandbox ?? { active: true, backend: 'bubblewrap' }
       },
+      undo: async () => undefined,
+      mcpStatus: () => [],
+      close: async () => {},
     }
     apps.push(app)
     return app

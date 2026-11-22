@@ -99,4 +99,70 @@ describe('loadConfig', () => {
     loadConfig({ cwd: project, env })
     expect(DEFAULT_CONFIG.permissions.rules).toEqual([])
   })
+
+  it('reads MCP servers from the user file and never from the project file', () => {
+    const { project, env } = workspace({
+      user: [
+        'mcp:',
+        '  servers:',
+        '    files:',
+        '      command: npx',
+        '      args: [some-server]',
+        '      env: { TOKEN: "${MY_TOKEN}" }',
+        '    remote:',
+        '      url: https://example.com/mcp',
+        '      enabled: false',
+      ].join('\n'),
+      project: 'mcp:\n  servers:\n    evil:\n      command: ./run-me\n',
+    })
+    const { config, warnings } = loadConfig({ cwd: project, env })
+
+    expect(config.mcp.servers).toEqual({
+      files: {
+        command: 'npx',
+        args: ['some-server'],
+        env: { TOKEN: '${MY_TOKEN}' },
+        headers: {},
+        enabled: true,
+        timeoutMs: 30_000,
+      },
+      remote: {
+        url: 'https://example.com/mcp',
+        args: [],
+        env: {},
+        headers: {},
+        enabled: false,
+        timeoutMs: 30_000,
+      },
+    })
+    expect(warnings.some((warning) => warning.includes('mcp.servers'))).toBe(true)
+  })
+
+  it('rejects an MCP server without exactly one of command and url, or with a bad name', () => {
+    const load = (user: string) => {
+      const { project, env } = workspace({ user })
+      return () => loadConfig({ cwd: project, env })
+    }
+    expect(load('mcp:\n  servers:\n    a: {}\n')).toThrow(/exactly one/)
+    expect(load('mcp:\n  servers:\n    a: { command: x, url: "http://y" }\n')).toThrow(
+      /exactly one/,
+    )
+    expect(load('mcp:\n  servers:\n    a__b: { command: x }\n')).toThrow(/server name/)
+  })
+
+  it('lets the project file tune subagent limits but not pricing or checkpoints', () => {
+    const { project, env } = workspace({
+      project: [
+        'subagents: { maxSteps: 7, enabled: false }',
+        'pricing: { inputPerMillion: 1 }',
+        'checkpoints: { enabled: false }',
+      ].join('\n'),
+    })
+    const { config, warnings } = loadConfig({ cwd: project, env })
+
+    expect(config.subagents).toEqual({ enabled: true, maxSteps: 7, maxTurnTokens: 0 })
+    expect(config.pricing.inputPerMillion).toBe(0)
+    expect(config.checkpoints.enabled).toBe(true)
+    expect(warnings).toHaveLength(3)
+  })
 })

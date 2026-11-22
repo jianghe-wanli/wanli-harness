@@ -30,10 +30,10 @@ export type PermissionMode = 'default' | 'accept-edits' | 'read-only' | 'yolo'
 export interface PermissionRule {
   action: Decision
   /** Restricts the rule to one request kind. */
-  kind?: 'read' | 'write' | 'exec'
+  kind?: 'read' | 'write' | 'exec' | 'mcp'
   /** Restricts the rule to one tool name. */
   tool?: string
-  /** Glob over the absolute path (read/write) or the command line (exec). */
+  /** Glob over the absolute path (read/write), the command line (exec) or `<server>/<tool name>` (mcp). */
   match: string
 }
 
@@ -73,6 +73,48 @@ export interface BashConfig {
   maxOutputChars: number
 }
 
+/** Prices per million tokens. All zero means unknown: no cost is shown. */
+export interface PricingConfig {
+  inputPerMillion: number
+  cachedInputPerMillion: number
+  outputPerMillion: number
+  /** Label shown next to amounts, e.g. `USD` or `CNY`. */
+  currency: string
+}
+
+export interface CheckpointsConfig {
+  /** Record the workspace files before every turn and tool step so they can be restored. */
+  enabled: boolean
+}
+
+export interface SubagentsConfig {
+  /** Offer the `task` tool. */
+  enabled: boolean
+  /** Model requests per subagent run. */
+  maxSteps: number
+  /** Input + output tokens per subagent run; 0 disables the budget. */
+  maxTurnTokens: number
+}
+
+/** One MCP server: a local program spoken to over stdio (`command`) or a streamable HTTP endpoint (`url`). */
+export interface McpServerConfig {
+  command?: string
+  args: string[]
+  /** Added to the environment of a stdio server. `${NAME}` in a value is replaced from the harness environment. */
+  env: Record<string, string>
+  url?: string
+  /** Sent with every HTTP request. `${NAME}` in a value is replaced from the harness environment. */
+  headers: Record<string, string>
+  enabled: boolean
+  /** Limit for connecting and for each request. */
+  timeoutMs: number
+}
+
+export interface McpConfig {
+  /** Keyed by server name: lower-case letters, digits and single `-` or `_`. */
+  servers: Record<string, McpServerConfig>
+}
+
 export interface Config {
   provider: ProviderConfig
   permissions: PermissionsConfig
@@ -80,6 +122,10 @@ export interface Config {
   limits: LimitsConfig
   compaction: CompactionConfig
   bash: BashConfig
+  pricing: PricingConfig
+  checkpoints: CheckpointsConfig
+  subagents: SubagentsConfig
+  mcp: McpConfig
 }
 
 export interface Paths {
@@ -109,7 +155,13 @@ export const DEFAULT_CONFIG: Config = {
   limits: { maxSteps: 100, maxTurnTokens: 0, maxToolResultChars: 50_000 },
   compaction: { thresholdRatio: 0.8, keepRecentTokens: 20_000 },
   bash: { defaultTimeoutMs: 120_000, maxTimeoutMs: 600_000, maxOutputChars: 30_000 },
+  pricing: { inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0, currency: 'USD' },
+  checkpoints: { enabled: true },
+  subagents: { enabled: true, maxSteps: 50, maxTurnTokens: 0 },
+  mcp: { servers: {} },
 }
+
+export const DEFAULT_MCP_TIMEOUT_MS = 30_000
 
 type FieldType = 'string' | 'number' | 'boolean' | 'string[]' | readonly string[]
 
@@ -133,6 +185,16 @@ const SCHEMA: { [S in keyof Config]: Record<string, FieldType> } = {
   limits: { maxSteps: 'number', maxTurnTokens: 'number', maxToolResultChars: 'number' },
   compaction: { thresholdRatio: 'number', keepRecentTokens: 'number' },
   bash: { defaultTimeoutMs: 'number', maxTimeoutMs: 'number', maxOutputChars: 'number' },
+  pricing: {
+    inputPerMillion: 'number',
+    cachedInputPerMillion: 'number',
+    outputPerMillion: 'number',
+    currency: 'string',
+  },
+  checkpoints: { enabled: 'boolean' },
+  subagents: { enabled: 'boolean', maxSteps: 'number', maxTurnTokens: 'number' },
+  // `servers` is a nested mapping, parsed by `parseMcpServers`.
+  mcp: {},
 }
 
 /**
@@ -145,6 +207,7 @@ const PROJECT_ALLOWED: { [S in keyof Config]?: readonly string[] } = {
   limits: ['maxSteps', 'maxTurnTokens', 'maxToolResultChars'],
   compaction: ['thresholdRatio', 'keepRecentTokens'],
   bash: ['defaultTimeoutMs', 'maxTimeoutMs', 'maxOutputChars'],
+  subagents: ['maxSteps', 'maxTurnTokens'],
 }
 
 export type ConfigOverrides = { [S in keyof Config]?: Partial<Config[S]> }
@@ -248,6 +311,15 @@ function applyRaw(
         }
         continue
       }
+      if (section === 'mcp' && key === 'servers') {
+        // An MCP server is a program the harness starts outside the sandbox: only the user may name one.
+        if (trust === 'project') {
+          warnings.push(`${where}.servers: ignored, not settable from the project file`)
+          continue
+        }
+        Object.assign(config.mcp.servers, parseMcpServers(value, where))
+        continue
+      }
       const type = SCHEMA[section][key]
       if (type === undefined) {
         throw new HarnessError('config_invalid', `${where}: unknown key "${key}"`)
@@ -280,13 +352,68 @@ function parseRules(raw: unknown, where: string): PermissionRule[] {
     if (object.kind !== undefined) {
       rule.kind = coerce(
         object.kind,
-        ['read', 'write', 'exec'],
+        ['read', 'write', 'exec', 'mcp'],
         `${at}.kind`,
       ) as PermissionRule['kind']
     }
     if (object.tool !== undefined) rule.tool = coerce(object.tool, 'string', `${at}.tool`) as string
     return rule
   })
+}
+
+const MCP_SERVER_NAME = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
+
+function parseMcpServers(raw: unknown, where: string): Record<string, McpServerConfig> {
+  const servers: Record<string, McpServerConfig> = {}
+  for (const [name, entry] of Object.entries(expectObject(raw, `${where}.servers`))) {
+    const at = `${where}.servers.${name}`
+    if (!MCP_SERVER_NAME.test(name)) {
+      throw new HarnessError(
+        'config_invalid',
+        `${at}: a server name uses lower-case letters, digits and single "-" or "_"`,
+      )
+    }
+    const object = expectObject(entry, at)
+    for (const key of Object.keys(object)) {
+      if (!['command', 'args', 'env', 'url', 'headers', 'enabled', 'timeoutMs'].includes(key)) {
+        throw new HarnessError('config_invalid', `${at}: unknown key "${key}"`)
+      }
+    }
+    const server: McpServerConfig = {
+      args:
+        object.args === undefined
+          ? []
+          : (coerce(object.args, 'string[]', `${at}.args`) as string[]),
+      env: stringMap(object.env, `${at}.env`),
+      headers: stringMap(object.headers, `${at}.headers`),
+      enabled:
+        object.enabled === undefined
+          ? true
+          : (coerce(object.enabled, 'boolean', `${at}.enabled`) as boolean),
+      timeoutMs:
+        object.timeoutMs === undefined
+          ? DEFAULT_MCP_TIMEOUT_MS
+          : (coerce(object.timeoutMs, 'number', `${at}.timeoutMs`) as number),
+    }
+    if (object.command !== undefined) {
+      server.command = coerce(object.command, 'string', `${at}.command`) as string
+    }
+    if (object.url !== undefined) server.url = coerce(object.url, 'string', `${at}.url`) as string
+    if ((server.command === undefined) === (server.url === undefined)) {
+      throw new HarnessError('config_invalid', `${at}: set exactly one of "command" and "url"`)
+    }
+    servers[name] = server
+  }
+  return servers
+}
+
+function stringMap(raw: unknown, where: string): Record<string, string> {
+  if (raw === undefined) return {}
+  const map: Record<string, string> = {}
+  for (const [key, value] of Object.entries(expectObject(raw, where))) {
+    map[key] = coerce(value, 'string', `${where}.${key}`) as string
+  }
+  return map
 }
 
 function coerce(value: unknown, type: FieldType, where: string): unknown {

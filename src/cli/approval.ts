@@ -14,6 +14,7 @@ const PREVIEW_MAX_LINE_CHARS = 240
 /** One-line description of what a request wants to do. */
 export function summarizeRequest(request: PermissionRequest): string {
   if (request.kind === 'exec') return `run ${oneLine(request.command, 160)}`
+  if (request.kind === 'mcp') return `call ${oneLine(`${request.server}/${request.name}`, 160)}`
   return `${request.kind} ${oneLine(request.path, 160)}`
 }
 
@@ -57,6 +58,12 @@ export function describeRequest(
       )
     }
     lines.push(`  in ${oneLine(request.cwd, 200)}`)
+  } else if (request.kind === 'mcp') {
+    // Placeholder prompt; the CLI module replaces it with one that shows the arguments properly.
+    lines.push(
+      `${style.yellow('Permission required')} — ${tool} wants to call ${style.bold(oneLine(`${request.server}/${request.name}`, 200))}`,
+    )
+    lines.push(`  ${oneLine(request.arguments, 300)}`)
   } else {
     const verb = request.kind === 'write' ? 'write' : 'read'
     lines.push(

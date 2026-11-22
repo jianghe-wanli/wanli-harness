@@ -1,20 +1,26 @@
 import { join } from 'node:path'
+import { createCheckpointer } from './checkpoint/index.ts'
 import { createContextLoader } from './context/index.ts'
 import { loadConfig, type Config, type ConfigOverrides, type Paths } from './core/config.ts'
-import { runTurn, type RunOptions } from './core/loop.ts'
+import { answerUnansweredCalls, runTurn, type RunOptions } from './core/loop.ts'
 import { ToolRegistry } from './core/tool.ts'
+import { undoTarget } from './core/undo.ts'
 import type {
   Approver,
+  Checkpointer,
   Compactor,
   LLMProvider,
+  McpServerStatus,
   PermissionEngine,
   Session,
   SessionStore,
   TurnResult,
 } from './core/types.ts'
 import { createProvider } from './llm/index.ts'
+import { connectMcp } from './mcp/index.ts'
 import { createPermissionEngine } from './permissions/index.ts'
 import { createCompactor, createSessionStore } from './session/index.ts'
+import { createTaskTool } from './subagent/index.ts'
 import {
   createBashTool,
   sandboxStatus,
@@ -31,6 +37,16 @@ export interface AppOptions {
   overrides?: ConfigOverrides
   /** Replaces the configured provider; for tests. */
   llm?: LLMProvider
+  /** Reported to MCP servers as the client version. */
+  version?: string
+}
+
+/** Files named in the note that tells the model about an undo; the rest are counted. */
+const UNDO_NOTE_FILES = 50
+
+export interface UndoResult {
+  /** Paths changed by restoring, relative to the project root. */
+  files: string[]
 }
 
 export interface App {
@@ -48,6 +64,16 @@ export interface App {
   /** Forces a compaction; resolves `false` when there was nothing to compact. */
   compact(session: Session, signal?: AbortSignal): Promise<boolean>
   sandboxStatus(): Promise<SandboxStatus>
+  /**
+   * Puts the workspace files back as they were before the latest turn not yet
+   * undone, and tells the model so in the session. Resolves `undefined` when
+   * there is no checkpoint to go back to. The conversation is not rewound.
+   */
+  undo(session: Session): Promise<UndoResult | undefined>
+  /** One entry per configured MCP server. */
+  mcpStatus(): McpServerStatus[]
+  /** Stops MCP servers. Call once before the process exits; sessions are closed by whoever opened them. */
+  close(): Promise<void>
 }
 
 /** The composition root: the only place modules are wired together. */
@@ -68,10 +94,24 @@ export async function createApp(options: AppOptions): Promise<App> {
     env,
     hiddenEnv: [config.provider.apiKeyEnv],
   }
-  const tools = new ToolRegistry([
+  const mcp = await connectMcp({
+    config: config.mcp,
+    env,
+    hiddenEnv: [config.provider.apiKeyEnv],
+    cwd: paths.projectRoot,
+    client: { name: 'wanli-harness', version: options.version ?? '0.0.0' },
+  })
+  for (const server of mcp.status()) {
+    if (server.state === 'failed') {
+      warnings.push(`MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}`)
+    }
+  }
+  const baseTools = [
     ...createFsTools({ projectRoot: paths.projectRoot }),
     createBashTool(bashOptions),
-  ])
+    ...mcp.tools,
+  ]
+  const tools = new ToolRegistry(baseTools)
   const permissions: PermissionEngine = await createPermissionEngine({
     config: config.permissions,
     projectRoot: paths.projectRoot,
@@ -83,7 +123,33 @@ export async function createApp(options: AppOptions): Promise<App> {
     onWarning: (warning) => pushOnce(warnings, warning),
   })
   const compactor: Compactor = createCompactor({ config: config.compaction })
-  const context = createContextLoader({ projectRoot: paths.projectRoot, home: paths.home })
+  const newContext = () => createContextLoader({ projectRoot: paths.projectRoot, home: paths.home })
+  const context = newContext()
+  const checkpointer: Checkpointer | undefined = config.checkpoints.enabled
+    ? createCheckpointer({
+        projectRoot: paths.projectRoot,
+        storeDir: join(paths.projectStateDir, 'checkpoints'),
+        onWarning: (warning) => pushOnce(warnings, warning),
+      })
+    : undefined
+  if (config.subagents.enabled) {
+    tools.register(
+      createTaskTool({
+        config: config.subagents,
+        // Subagents get the tools registered so far, which leaves out the task tool itself.
+        deps: {
+          llm,
+          tools: new ToolRegistry(baseTools),
+          permissions,
+          approver: options.approver,
+          compactor,
+        },
+        maxToolResultChars: config.limits.maxToolResultChars,
+        sessions,
+        createContext: newContext,
+      }),
+    )
+  }
 
   return {
     config,
@@ -107,6 +173,38 @@ export async function createApp(options: AppOptions): Promise<App> {
       return (await compactor.compact({ session, llm, signal })) !== undefined
     },
     sandboxStatus: () => sandboxStatus(bashOptions),
+    mcpStatus: () => mcp.status(),
+    close: () => mcp.close(),
+    async undo(session) {
+      if (checkpointer === undefined) return undefined
+      const target = undoTarget(session.events())
+      if (target === undefined) return undefined
+      const before = await checkpointer.save()
+      const files = await checkpointer.restore(target.id)
+      await answerUnansweredCalls(session)
+      await session.append({
+        type: 'restore',
+        checkpointSeq: target.seq,
+        files: files.slice(0, UNDO_NOTE_FILES),
+        ...(before !== undefined ? { before } : {}),
+      })
+      if (files.length > 0) {
+        const shown = files.slice(0, UNDO_NOTE_FILES)
+        const more = files.length - shown.length
+        await session.append({
+          type: 'message',
+          message: {
+            role: 'user',
+            content: [
+              'The user undid the file changes of your last turn: the workspace files are back as they were before it.',
+              `Files put back: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
+              'Read a file again before you edit it. Do not redo the changes unless asked.',
+            ].join('\n'),
+          },
+        })
+      }
+      return { files }
+    },
     run(session, input, runOptions) {
       return runTurn(
         {
@@ -117,6 +215,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           context,
           compactor,
           limits: config.limits,
+          ...(checkpointer !== undefined ? { checkpointer } : {}),
         },
         session,
         input,
