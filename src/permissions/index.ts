@@ -301,7 +301,10 @@ export async function createPermissionEngine(
 
   // ───────────────────────── read / write ─────────────────────────
 
-  function evaluatePath(request: Extract<PermissionRequest, { kind: 'read' | 'write' }>) {
+  function evaluatePath(
+    request: Extract<PermissionRequest, { kind: 'read' | 'write' }>,
+    withAnswers = true,
+  ) {
     const raw = request.path
     if (typeof raw !== 'string' || raw === '' || raw.includes('\0')) {
       return { decision: 'deny', reason: 'The path is empty or malformed.' } as PermissionVerdict
@@ -316,6 +319,7 @@ export async function createPermissionEngine(
       forms.map((form) => {
         const category = pathCategory(request.kind, form)
         const ruled = applyRules(modeDefault(category), request, (r) => r.matchesPath(form), true)
+        if (!withAnswers) return ruled
         return applyAnswers(
           ruled,
           (answer) => answer.kind === request.kind && answer.path === form,
@@ -402,20 +406,25 @@ export async function createPermissionEngine(
     })
   }
 
-  /**
-   * What the read rules say about the files a known read-only command names.
-   * `cat secret.txt` shows the file as surely as the read tool does.
-   */
-  function operandReads(tool: string, { command, cwd }: Segment): Outcome | undefined {
+  /** The files a known read-only command names, as far as the command line tells. */
+  function operandPaths({ command, cwd }: Segment): string[] {
     const shape = readOnlyShape(command)
-    if (!shape.readOnly || !shape.readsFiles || cwd === undefined) return undefined
-    const outcomes = shape.operands
+    if (!shape.readOnly || !shape.readsFiles || cwd === undefined) return []
+    return shape.operands
       .filter((operand) => operand !== '-')
-      .map((operand) => {
-        const path = allPathForms(operand, userHome, cwd)[0] as string
-        return evaluatePath({ kind: 'read', tool, path })
-      })
-    return outcomes.length === 0 ? undefined : strictest(outcomes)
+      .map((operand) => allPathForms(operand, userHome, cwd)[0] as string)
+  }
+
+  /** `cat notes.txt` shows the file as surely as the read tool does, so it is also judged as that read. */
+  function operandOutcomes(tool: string, segment: Segment): Outcome[] {
+    return operandPaths(segment).map((path) => {
+      const verdict = evaluatePath({ kind: 'read', tool, path })
+      return {
+        decision: verdict.decision,
+        reason: `the command reads a file (${verdict.reason})`,
+        ...(verdict.answered === true ? { answered: true } : {}),
+      }
+    })
   }
 
   function execFloor(
@@ -490,10 +499,7 @@ export async function createPermissionEngine(
     withAnswers = true,
   ): Outcome {
     const { command } = segment
-    const reads = confident ? operandReads(request.tool, segment) : undefined
-    // A file the read rules deny stays denied; one they ask about loses the automatic approval.
-    if (reads?.decision === 'deny') return reads
-    const readOnly = confident && isKnownReadOnly(segment) && reads?.decision !== 'ask'
+    const readOnly = confident && isKnownReadOnly(segment)
     const base = modeDefault(readOnly ? 'exec-read-only' : 'exec-other')
     const texts = new Set([command.source, command.words.map((word) => word.text).join(' ')])
     const ruled = applyRules(
@@ -519,6 +525,11 @@ export async function createPermissionEngine(
       const { command } = segment
       const answered = segmentOutcome(request, segment, confident)
       outcomes.push({ ...answered, subject: command.source })
+      if (confident) {
+        for (const read of operandOutcomes(request.tool, segment)) {
+          outcomes.push({ ...read, subject: command.source })
+        }
+      }
       for (const redirect of command.redirects) {
         if (isHarmlessRedirect(redirect)) continue
         outcomes.push({
@@ -594,7 +605,7 @@ export async function createPermissionEngine(
    * - read/write: exactly that file, for that access kind.
    * - exec allow: one answer per simple command of the line; `tool subcommand`
    *   prefix for the tools in SUBCOMMAND_TOOLS, the exact text otherwise; plus the
-   *   files it redirects to or from.
+   *   files it redirects to or from and the files a read-only command names.
    *   Commands that could not be fully analysed are not remembered.
    * - exec deny: exactly that command line.
    */
@@ -613,6 +624,15 @@ export async function createPermissionEngine(
       // Judged without earlier answers: a session answer must not hide this one from the project file.
       if (segmentOutcome(request, segment, true, false).decision !== 'allow') {
         additions.push(generaliseCommand(segment.command))
+      }
+      for (const path of operandPaths(segment)) {
+        // Only what was asked about: an answer for a file nobody asked about would outlive a later rule.
+        if (evaluatePath({ kind: 'read', tool: request.tool, path }, false).decision !== 'ask') {
+          continue
+        }
+        for (const form of allPathForms(path, userHome, projectRoot)) {
+          additions.push({ action: 'allow', kind: 'read', path: form })
+        }
       }
       for (const redirect of segment.command.redirects) {
         if (isHarmlessRedirect(redirect) || redirect.target.dynamic || segment.cwd === undefined) {

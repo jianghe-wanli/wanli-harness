@@ -445,10 +445,41 @@ describe('read rules and shell commands that read files', () => {
     expect(subject.evaluate(exec('head -n 5 src/a.ts private/notes.txt')).decision).toBe('deny')
     expect(subject.evaluate(exec('ls && cat ./private/../private/notes.txt')).decision).toBe('deny')
     expect(subject.evaluate(exec('cat drafts/plan.md')).decision).toBe('ask')
+  })
 
-    const yolo = await engine('yolo', rules)
-    expect(yolo.evaluate(exec('cat private/notes.txt')).decision).toBe('deny')
-    expect(yolo.evaluate(exec('cat drafts/plan.md')).decision).toBe('allow')
+  it.each(['default', 'accept-edits', 'read-only', 'yolo'] as const)(
+    'judges the command as the read tool judges the file in "%s" mode',
+    async (mode) => {
+      const subject = await engine(mode, [
+        { action: 'deny', kind: 'read', match: 'private/**' },
+        { action: 'ask', kind: 'read', match: 'drafts/**' },
+      ])
+      for (const file of ['src/a.ts', 'private/notes.txt', 'drafts/plan.md']) {
+        expect(subject.evaluate(exec(`cat ${file}`)).decision).toBe(
+          subject.evaluate(read(`${project}/${file}`)).decision,
+        )
+      }
+    },
+  )
+
+  it('is not let through by a rule that allows the command', async () => {
+    const subject = await engine('default', [
+      { action: 'ask', kind: 'read', match: 'drafts/**' },
+      { action: 'allow', kind: 'exec', match: 'cat *' },
+    ])
+    expect(subject.evaluate(exec('cat src/a.ts')).decision).toBe('allow')
+    expect(subject.evaluate(exec('cat drafts/plan.md')).decision).toBe('ask')
+  })
+
+  it('remembers the approval of a command for the files it was asked about', async () => {
+    const subject = await engine('read-only', [{ action: 'ask', kind: 'read', match: 'drafts/**' }])
+    const command = exec('cat src/a.ts drafts/plan.md')
+    expect(subject.evaluate(command).decision).toBe('ask')
+    await subject.remember(command, 'allow', 'session')
+    expect(subject.evaluate(command)).toMatchObject({ decision: 'allow', answered: true })
+    expect(subject.rememberedAnswers()).toEqual([
+      { action: 'allow', kind: 'read', path: `${project}/drafts/plan.md` },
+    ])
   })
 })
 
