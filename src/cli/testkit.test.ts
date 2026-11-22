@@ -3,14 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, expect, it } from 'vitest'
-import type { App, AppOptions } from '../app.ts'
+import type { App, AppOptions, UndoResult } from '../app.ts'
 import { DEFAULT_CONFIG, resolvePaths, type Config } from '../core/config.ts'
 import { HarnessError } from '../core/errors.ts'
 import { runTurn } from '../core/loop.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from '../core/tool.ts'
 import type {
+  Approver,
   ChatRequest,
+  Compactor,
   Decision,
+  McpServerStatus,
   PermissionEngine,
   PermissionRequest,
   PermissionVerdict,
@@ -18,6 +21,7 @@ import type {
   Session,
   SessionMeta,
   SessionStore,
+  Tool,
   ToolCall,
 } from '../core/types.ts'
 import {
@@ -43,7 +47,7 @@ export const hang: ScriptedStep = (request: ChatRequest) =>
     else request.signal?.addEventListener('abort', abort, { once: true })
   })
 
-class MemoryStore implements SessionStore {
+export class MemoryStore implements SessionStore {
   readonly sessions: MemorySession[] = []
 
   async create(input: { cwd: string; parentId?: string }): Promise<Session> {
@@ -119,11 +123,88 @@ export interface FakeAppSpec {
   createError?: Error
   /** Applied on top of the defaults before CLI overrides. */
   config?: (config: Config) => void
+  /** Tools added to read, write and bash; built per App so they can reach its approver. */
+  tools?: (env: FakeToolEnv) => Tool[]
+  compactor?: Compactor
+  /** What `app.mcpStatus()` reports. */
+  mcp?: McpServerStatus[]
+  /** What `app.undo()` does; defaults to "nothing to undo". */
+  undo?: (session: Session) => Promise<UndoResult | undefined>
+  /** Runs before every turn; may throw to make the turn fail. */
+  onRun?: (session: Session) => void | Promise<void>
+  /** Makes `app.close()` fail. */
+  closeError?: Error
+}
+
+export interface FakeToolEnv {
+  approver: Approver
+  permissions: PermissionEngine
+  /** The built-in fake tools, for a nested agent. */
+  tools: Tool[]
+  limits: Config['limits']
+  model: string
+}
+
+/** A `task` tool that runs the scripted steps as a nested agent, as the subagent module will. */
+export function fakeTaskTool(env: FakeToolEnv, steps: ScriptedStep[]): Tool {
+  const llm = new ScriptedLLM(steps)
+  return defineTool<{ description: string; prompt: string }>({
+    spec: { name: 'task', description: 'Runs a subagent.', parameters: { type: 'object' } },
+    parse: (raw) => ({
+      description: requireString(asObject(raw), 'description'),
+      prompt: requireString(asObject(raw), 'prompt'),
+    }),
+    permissions: () => [],
+    execute: async (args, ctx) => {
+      const result = await runTurn(
+        {
+          llm,
+          tools: new ToolRegistry(env.tools),
+          permissions: env.permissions,
+          approver: env.approver,
+          context: noContext,
+          compactor: noCompaction,
+          limits: env.limits,
+        },
+        new MemorySession({ id: 'child', cwd: ctx.cwd, parentId: ctx.sessionId }),
+        args.prompt,
+        { signal: ctx.signal, ...(ctx.emit !== undefined ? { onEvent: ctx.emit } : {}) },
+      )
+      return {
+        content: result.text,
+        ...(result.reason === 'done' ? {} : { isError: true }),
+        spent: [{ usage: result.usage, model: env.model }],
+      }
+    },
+  })
+}
+
+/** A tool of the MCP server `files`, registered the way the mcp module names them. */
+export function fakeMcpTool(executed: string[]): Tool {
+  return defineTool<Record<string, unknown>>({
+    spec: { name: 'mcp__files__search', description: 'Searches.', parameters: { type: 'object' } },
+    parse: (raw) => asObject(raw),
+    permissions: (args) => [
+      {
+        kind: 'mcp',
+        tool: 'mcp__files__search',
+        server: 'files',
+        name: 'search',
+        arguments: JSON.stringify(args),
+      },
+    ],
+    execute: async (args) => {
+      executed.push(`mcp ${JSON.stringify(args)}`)
+      return { content: 'found' }
+    },
+  })
 }
 
 export interface FakeApp extends App {
   readonly options: AppOptions
   readonly permissions: RememberingPermissions
+  /** Times `close()` was called. */
+  closed: number
 }
 
 export interface FakeWorld {
@@ -135,6 +216,7 @@ export interface FakeWorld {
   /** Commands and writes that actually executed. */
   readonly executed: string[]
   readonly compactCalls: Session[]
+  readonly undoCalls: Session[]
 }
 
 export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
@@ -143,6 +225,7 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
   const executed: string[] = []
   const apps: FakeApp[] = []
   const compactCalls: Session[] = []
+  const undoCalls: Session[] = []
 
   const tools = [
     defineTool<{ path: string }>({
@@ -193,15 +276,26 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
     Object.assign(config.permissions, options.overrides?.permissions)
     Object.assign(config.sandbox, options.overrides?.sandbox)
     const permissions = new RememberingPermissions(spec.decide ?? (() => 'allow'))
-    const registry = new ToolRegistry(tools)
     const model = {
       id: llm.id,
       model: config.provider.model,
       contextWindow: llm.contextWindow,
       chat: llm.chat.bind(llm),
     }
+    const compactor = spec.compactor ?? noCompaction
+    const registry = new ToolRegistry([
+      ...tools,
+      ...(spec.tools?.({
+        approver: options.approver,
+        permissions,
+        tools,
+        limits: config.limits,
+        model: config.provider.model,
+      }) ?? []),
+    ])
     const app: FakeApp = {
       options,
+      closed: 0,
       permissions,
       config,
       paths: resolvePaths({ cwd: options.cwd, env: { WANLI_HOME: join(options.cwd, '.home') } }),
@@ -214,21 +308,23 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         await session.append({ type: 'message', message: { role: 'system', content: 'system' } })
         return session
       },
-      run: (session, input, runOptions) =>
-        runTurn(
+      run: async (session, input, runOptions) => {
+        await spec.onRun?.(session)
+        return runTurn(
           {
             llm: model,
             tools: registry,
             permissions,
             approver: options.approver,
             context: noContext,
-            compactor: noCompaction,
+            compactor,
             limits: config.limits,
           },
           session,
           input,
           runOptions,
-        ),
+        )
+      },
       async compact(session) {
         compactCalls.push(session)
         if (spec.compacts !== true) return false
@@ -244,20 +340,27 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         if (spec.sandbox instanceof Error) throw spec.sandbox
         return spec.sandbox ?? { active: true, backend: 'bubblewrap' }
       },
-      undo: async () => undefined,
-      mcpStatus: () => [],
-      close: async () => {},
+      async undo(session) {
+        undoCalls.push(session)
+        return spec.undo?.(session)
+      },
+      mcpStatus: () => spec.mcp ?? [],
+      async close() {
+        app.closed += 1
+        if (spec.closeError !== undefined) throw spec.closeError
+      },
     }
     apps.push(app)
     return app
   }
 
-  return { createApp, apps, llm, store, executed, compactCalls }
+  return { createApp, apps, llm, store, executed, compactCalls, undoCalls }
 }
 
 class Capture extends Writable {
   text = ''
   isTTY?: boolean
+  columns?: number
 
   override _write(chunk: Buffer, _encoding: string, done: () => void): void {
     this.text += chunk.toString('utf8')
@@ -305,13 +408,14 @@ export interface Cli {
 
 export function cli(
   spec: FakeAppSpec = {},
-  io: { tty?: boolean; env?: Record<string, string | undefined> } = {},
+  io: { tty?: boolean; env?: Record<string, string | undefined>; columns?: number } = {},
 ): Cli {
   const world = fakeWorld(spec)
   const cwd = tempDir()
   const stdin: PassThrough & { isTTY?: boolean } = new PassThrough()
   const stdout = new Capture()
   const stderr = new Capture()
+  if (io.columns !== undefined) stdout.columns = io.columns
   if (io.tty === true) {
     stdin.isTTY = true
     stdout.isTTY = true

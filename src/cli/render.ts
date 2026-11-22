@@ -65,12 +65,57 @@ export interface RendererOptions {
   transient: boolean
 }
 
+const SUBAGENT_STOP_NOTES: Record<Exclude<TurnEndReason, 'done'>, string> = {
+  length: 'stopped at the output limit',
+  max_steps: 'stopped at its step limit',
+  token_budget: 'stopped at its token budget',
+  aborted: 'interrupted',
+  empty: 'stopped without an answer',
+}
+
+/** Nesting deeper than this is not drawn; subagents cannot start subagents. */
+const MAX_DEPTH = 4
+
+/** What to call a `task` call in front of the user: its description. */
+export function taskLabel(call: ToolCall): string {
+  const argument = keyArgument(call)
+  const name = oneLine(call.name, 40)
+  return argument === '' ? name : `${name}: ${argument}`
+}
+
+/**
+ * Follows the events of a turn to tell whether a subagent is running: the
+ * tool's own approval requests come before it executes, so once a nested event
+ * arrived for the running call, whoever asks next is the subagent.
+ */
+export function createSubagentTracker(): {
+  observe(event: AgentEvent): void
+  /** The call whose subagent is running, if any. */
+  current(): ToolCall | undefined
+  reset(): void
+} {
+  let running: ToolCall | undefined
+  return {
+    observe(event) {
+      if (event.type === 'subagent') running = event.call
+      else if (event.type === 'tool_end' && event.call.id === running?.id) running = undefined
+      else if (event.type === 'turn_end') running = undefined
+    },
+    current: () => running,
+    reset() {
+      running = undefined
+    },
+  }
+}
+
 /** Turns loop events into terminal output. */
 export function createRenderer(options: RendererOptions): (event: AgentEvent) => void {
   const { out, style, showText, transient } = options
   let streamed = false
   let reasoning = false
   let placeholder = false
+  /** Model requests seen per call that runs a subagent. */
+  const subagentSteps = new Map<string, number>()
 
   const clearPlaceholder = (): void => {
     if (!placeholder) return
@@ -85,6 +130,61 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
     if (!reasoning) return
     reasoning = false
     out.freshLine()
+  }
+
+  const permissionLine = (
+    event: Extract<AgentEvent, { type: 'permission' }>,
+  ): string | undefined => {
+    const what = summarizeRequest(event.request)
+    const reason = oneLine(event.verdict.reason, 200)
+    if (event.answer === undefined) return style.red(`denied: ${what} — ${reason}`)
+    if (!showText && event.answer.decision === 'deny') {
+      return style.red(`denied (headless, nobody to ask): ${what} — ${reason}`)
+    }
+    return undefined
+  }
+
+  /** Events of the agent nested in `call`, drawn below it: no text, one line per tool call. */
+  const nested = (call: ToolCall, event: AgentEvent, depth: number): void => {
+    if (depth > MAX_DEPTH) return
+    const pad = '  '.repeat(depth)
+    if (!subagentSteps.has(call.id)) {
+      subagentSteps.set(call.id, 0)
+      clearPlaceholder()
+      endReasoning()
+      out.line(`${'  '.repeat(depth - 1)}${style.cyan('▸')} ${style.bold(taskLabel(call))}`)
+    }
+    switch (event.type) {
+      case 'text_delta':
+      case 'reasoning_delta':
+      case 'tool_start':
+        return
+      case 'assistant_message':
+        subagentSteps.set(call.id, (subagentSteps.get(call.id) ?? 0) + 1)
+        return
+      case 'tool_end':
+        subagentSteps.delete(event.call.id)
+        out.line(`${pad}${toolLine(event.call, event.result, event.durationMs, style)}`)
+        return
+      case 'permission': {
+        const line = permissionLine(event)
+        if (line !== undefined) out.line(`${pad}${line}`)
+        return
+      }
+      case 'compaction':
+        out.line(`${pad}${style.dim('(subagent context compacted)')}`)
+        return
+      case 'turn_end': {
+        const steps = subagentSteps.get(call.id) ?? 0
+        const how = event.reason === 'done' ? 'finished' : SUBAGENT_STOP_NOTES[event.reason]
+        const text = `subagent ${how} · ${steps} step(s)`
+        out.line(`${pad}${event.reason === 'done' ? style.dim(text) : style.yellow(text)}`)
+        return
+      }
+      case 'subagent':
+        nested(event.call, event.event, depth + 1)
+        return
+    }
   }
 
   return (event) => {
@@ -126,20 +226,13 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
       }
       case 'tool_end':
         clearPlaceholder()
+        subagentSteps.delete(event.call.id)
         out.line(toolLine(event.call, event.result, event.durationMs, style))
         return
       case 'permission': {
         clearPlaceholder()
-        const what = summarizeRequest(event.request)
-        if (event.answer === undefined) {
-          out.line(style.red(`denied: ${what} — ${oneLine(event.verdict.reason, 200)}`))
-        } else if (!showText && event.answer.decision === 'deny') {
-          out.line(
-            style.red(
-              `denied (headless, nobody to ask): ${what} — ${oneLine(event.verdict.reason, 200)}`,
-            ),
-          )
-        }
+        const line = permissionLine(event)
+        if (line !== undefined) out.line(line)
         return
       }
       case 'compaction':
@@ -150,6 +243,9 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
         if (note !== undefined) out.line(style.yellow(`[${note}]`))
         return
       }
+      case 'subagent':
+        nested(event.call, event.event, 1)
+        return
     }
   }
 }
