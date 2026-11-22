@@ -146,12 +146,17 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
     expect(readdirSync(home)).toEqual([])
   })
 
-  it('keeps the harness home read-only when it is a writable root itself', async () => {
-    const home = visibleOutsideDir()
-    const { root, tool } = sandboxed({ home }, { writableRoots: [home] })
-    const result = await run(tool, root, { command: `touch '${home}/new'; echo "touch=$?"` })
+  it('keeps the harness home read-only when a writable root contains it', async () => {
+    const extra = visibleOutsideDir()
+    const home = join(extra, 'home')
+    mkdirSync(home)
+    const { root, tool } = sandboxed({ home }, { writableRoots: [extra] })
+    const result = await run(tool, root, {
+      command: `touch '${extra}/ok'; touch '${home}/new'; echo "touch=$?"`,
+    })
     expect(result.content).toContain('touch=1')
     expect(readdirSync(home)).toEqual([])
+    expect(existsSync(join(extra, 'ok'))).toBe(true)
   })
 
   it('makes sandbox.writableRoots writable and ignores ones that do not exist', async () => {
@@ -301,6 +306,12 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: network', () => {
     expect(content).not.toContain('hello')
     expect(content).toContain('connect=1')
     expect(content).toContain('\nlo \n')
+  })
+
+  it('hides host daemon sockets under /run when sandbox.network is false', async () => {
+    const offline = sandboxed({}, { network: false })
+    const hidden = await run(offline.tool, offline.root, { command: 'ls -A /run | wc -l' })
+    expect(hidden.content.startsWith('0\n')).toBe(true)
   })
 
   it('keeps the host network when sandbox.network is true', async () => {

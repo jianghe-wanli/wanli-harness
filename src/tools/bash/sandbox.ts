@@ -85,12 +85,26 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string): BwrapArgs {
     }
     for (const root of writable) mounts.push({ path: root, rank: 0, kind: 'bind' })
 
-    for (const target of [join(projectRoot, '.wanli'), resolve(layout.home)]) {
+    const targets = [join(projectRoot, '.wanli'), resolve(layout.home)]
+    for (const target of targets) {
+      // A deeper writable mount would win over the read-only carve-out above it.
+      const inside = writable.find((root) => isInside(root, resolveExisting(target)))
+      if (inside !== undefined) {
+        return {
+          ok: false,
+          reason: `writable directory ${inside} lies inside ${target}, which must stay read-only; move the project or remove it from sandbox.writableRoots`,
+        }
+      }
+    }
+    for (const target of targets) {
       const guarded = guard(target, writable)
       if (!guarded.ok) return guarded
       if (guarded.mount !== undefined) mounts.push(guarded.mount)
     }
   }
+
+  // Sockets of host daemons (Docker, D-Bus, ...) live under /run and would reach around --unshare-net.
+  if (!sandbox.network && isDirectory('/run')) mounts.push({ path: '/run', rank: 1, kind: 'tmpfs' })
 
   // The private /tmp would otherwise hide a project or working directory that lives under /tmp.
   const visible = mounts.filter((mount) => mount.kind === 'bind').map((mount) => mount.path)

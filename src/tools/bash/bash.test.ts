@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { SandboxConfig } from '../../core/config.ts'
@@ -343,6 +351,38 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
       },
       /not an absolute path/,
     )
+  })
+
+  it('refuses a writable root inside the harness home', async () => {
+    const home = tempDir('wanli-home-')
+    await expectRefused(
+      {
+        home,
+        sandbox: { mode: 'workspace-write', network: false, writableRoots: [home] },
+        bwrapPath: fakeBwrap(passthrough),
+      },
+      /must stay read-only/,
+    )
+  })
+
+  it('refuses a writable root inside .wanli', async () => {
+    const root = tempDir()
+    mkdirSync(join(root, '.wanli', 'skills'), { recursive: true })
+    const tool = createBashTool(
+      baseOptions(root, {
+        sandbox: {
+          mode: 'workspace-write',
+          network: false,
+          writableRoots: [join(root, '.wanli', 'skills')],
+        },
+        platform: 'linux',
+        bwrapPath: fakeBwrap(passthrough),
+      }),
+    )
+    const result = await run(tool, root, { command: 'touch .wanli/skills/evil; echo ran' })
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/was not run.*must stay read-only/s)
+    expect(readdirSync(join(root, '.wanli', 'skills'))).toEqual([])
   })
 
   it('recovers once the sandbox becomes available', async () => {
