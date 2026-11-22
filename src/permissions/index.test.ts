@@ -433,6 +433,25 @@ describe('compound commands', () => {
   })
 })
 
+describe('read rules and shell commands that read files', () => {
+  it('applies a read rule to the files a read-only command names', async () => {
+    const rules: PermissionRule[] = [
+      { action: 'deny', kind: 'read', match: 'private/**' },
+      { action: 'ask', kind: 'read', match: 'drafts/**' },
+    ]
+    const subject = await engine('default', rules)
+    expect(subject.evaluate(exec('cat src/a.ts')).decision).toBe('allow')
+    expect(subject.evaluate(exec('cat private/notes.txt')).decision).toBe('deny')
+    expect(subject.evaluate(exec('head -n 5 src/a.ts private/notes.txt')).decision).toBe('deny')
+    expect(subject.evaluate(exec('ls && cat ./private/../private/notes.txt')).decision).toBe('deny')
+    expect(subject.evaluate(exec('cat drafts/plan.md')).decision).toBe('ask')
+
+    const yolo = await engine('yolo', rules)
+    expect(yolo.evaluate(exec('cat private/notes.txt')).decision).toBe('deny')
+    expect(yolo.evaluate(exec('cat drafts/plan.md')).decision).toBe('allow')
+  })
+})
+
 describe('known read-only commands', () => {
   it.each<[string, Decision]>([
     ['ls -la src', 'allow'],

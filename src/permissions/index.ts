@@ -388,6 +388,22 @@ export async function createPermissionEngine(
     })
   }
 
+  /**
+   * What the read rules say about the files a known read-only command names.
+   * `cat secret.txt` shows the file as surely as the read tool does.
+   */
+  function operandReads(tool: string, { command, cwd }: Segment): Outcome | undefined {
+    const shape = readOnlyShape(command)
+    if (!shape.readOnly || !shape.readsFiles || cwd === undefined) return undefined
+    const outcomes = shape.operands
+      .filter((operand) => operand !== '-')
+      .map((operand) => {
+        const path = allPathForms(operand, userHome, cwd)[0] as string
+        return evaluatePath({ kind: 'read', tool, path })
+      })
+    return outcomes.length === 0 ? undefined : strictest(outcomes)
+  }
+
   function execFloor(
     raw: string,
     parsed: ParsedCommand,
@@ -460,7 +476,10 @@ export async function createPermissionEngine(
     withAnswers = true,
   ): Outcome {
     const { command } = segment
-    const readOnly = confident && isKnownReadOnly(segment)
+    const reads = confident ? operandReads(request.tool, segment) : undefined
+    // A file the read rules deny stays denied; one they ask about loses the automatic approval.
+    if (reads?.decision === 'deny') return reads
+    const readOnly = confident && isKnownReadOnly(segment) && reads?.decision !== 'ask'
     const base = modeDefault(readOnly ? 'exec-read-only' : 'exec-other')
     const texts = new Set([command.source, command.words.map((word) => word.text).join(' ')])
     const ruled = applyRules(
