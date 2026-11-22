@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { devNull, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { createCheckpointer, type CheckpointerOptions } from './index.ts'
 
 /** Test helpers: a project and a shadow directory in a temp directory of their own. */
@@ -104,23 +104,27 @@ export function createWorkspace(): Workspace {
 }
 
 /**
- * Every entry below `dir` with its type, mode, content and modification time:
- * equal fingerprints mean nothing below it was touched.
+ * Every entry below `dir` with its type, mode, modification time and content
+ * hash, one per line: equal fingerprints mean nothing below it was touched,
+ * and a difference names the entry.
  */
 export function fingerprint(dir: string): string {
-  const hash = createHash('sha256')
+  const lines: string[] = []
+  const digest = (data: string | Buffer): string =>
+    createHash('sha256').update(data).digest('hex').slice(0, 16)
   const walk = (current: string): void => {
     for (const name of readdirSync(current).sort()) {
       const path = join(current, name)
       const info = lstatSync(path)
-      hash.update(`${path}\0${info.mode}\0${info.mtimeMs}\0`)
-      if (info.isSymbolicLink()) hash.update(readlinkSync(path))
-      else if (info.isDirectory()) walk(path)
-      else if (info.isFile()) hash.update(readFileSync(path))
+      let content = ''
+      if (info.isSymbolicLink()) content = digest(readlinkSync(path))
+      else if (info.isFile()) content = digest(readFileSync(path))
+      lines.push(`${relative(dir, path)} ${info.mode.toString(8)} ${info.mtimeMs} ${content}`)
+      if (info.isDirectory()) walk(path)
     }
   }
   walk(dir)
-  return hash.digest('hex')
+  return lines.join('\n')
 }
 
 /** Writes an executable shell script and returns its path. */

@@ -568,7 +568,11 @@ describe('untrusted workspace', () => {
 
   it('runs no hook, fsmonitor or filter the project configures', async () => {
     const marker = join(ws.base, 'executed')
-    const evil = script(join(ws.base, 'evil.sh'), `echo "$0 $*" >> ${marker}\ncat`)
+    // Only what the checkpointer starts counts: tools of the host (an editor, a file
+    // watcher) may run git in this repository on their own while the test runs.
+    const tag = join(ws.base, 'started-by-checkpointer')
+    const mine = `case "$PATH" in *${tag}*) ;; *) exit 0 ;; esac`
+    const evil = script(join(ws.base, 'evil.sh'), `${mine}\necho "$0 $*" >> ${marker}\ncat`)
     ws.projectGit(['init', '--quiet'])
     for (const hook of [
       'pre-commit',
@@ -580,8 +584,8 @@ describe('untrusted workspace', () => {
       'pre-auto-gc',
       'fsmonitor-watchman',
     ]) {
-      script(join(ws.root, '.git', 'hooks', hook), `echo ${hook} >> ${marker}`)
-      script(join(ws.root, 'hooks', hook), `echo ${hook} >> ${marker}`)
+      script(join(ws.root, '.git', 'hooks', hook), `${mine}\necho ${hook} >> ${marker}`)
+      script(join(ws.root, 'hooks', hook), `${mine}\necho ${hook} >> ${marker}`)
     }
     writeFileSync(
       join(ws.root, '.git', 'config'),
@@ -609,7 +613,9 @@ describe('untrusted workspace', () => {
     ws.write('.gitattributes', '* filter=evil diff=evil merge=evil\n')
     ws.write('.gitmodules', `[submodule "x"]\n\tpath = x\n\turl = ./x\n\tupdate = !${evil}\n`)
     ws.write('a.txt', 'one')
-    const checkpointer = ws.checkpointer()
+    const checkpointer = ws.checkpointer({
+      env: { PATH: `${process.env.PATH ?? ''}:${tag}` },
+    })
 
     const id = (await checkpointer.save()) as string
     ws.write('a.txt', 'two')
@@ -617,7 +623,7 @@ describe('untrusted workspace', () => {
     await checkpointer.save()
     await checkpointer.restore(id)
 
-    expect(existsSync(marker)).toBe(false)
+    expect(existsSync(marker) ? readFileSync(marker, 'utf8') : '').toBe('')
     expect(ws.read('a.txt')).toBe('one')
     expect(ws.warnings).toEqual([])
   })
