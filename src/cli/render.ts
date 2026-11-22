@@ -148,8 +148,10 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
   const nested = (call: ToolCall, event: AgentEvent, depth: number): void => {
     if (depth > MAX_DEPTH) return
     const pad = '  '.repeat(depth)
-    if (!subagentSteps.has(call.id)) {
-      subagentSteps.set(call.id, 0)
+    // Ids are only unique within one conversation: a child call may reuse the id of its task call.
+    const key = `${depth}:${call.id}`
+    if (!subagentSteps.has(key)) {
+      subagentSteps.set(key, 0)
       clearPlaceholder()
       endReasoning()
       out.line(`${'  '.repeat(depth - 1)}${style.cyan('▸')} ${style.bold(taskLabel(call))}`)
@@ -160,10 +162,10 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
       case 'tool_start':
         return
       case 'assistant_message':
-        subagentSteps.set(call.id, (subagentSteps.get(call.id) ?? 0) + 1)
+        subagentSteps.set(key, (subagentSteps.get(key) ?? 0) + 1)
         return
       case 'tool_end':
-        subagentSteps.delete(event.call.id)
+        subagentSteps.delete(`${depth + 1}:${event.call.id}`)
         out.line(`${pad}${toolLine(event.call, event.result, event.durationMs, style)}`)
         return
       case 'permission': {
@@ -175,7 +177,7 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
         out.line(`${pad}${style.dim('(subagent context compacted)')}`)
         return
       case 'turn_end': {
-        const steps = subagentSteps.get(call.id) ?? 0
+        const steps = subagentSteps.get(key) ?? 0
         const how = event.reason === 'done' ? 'finished' : SUBAGENT_STOP_NOTES[event.reason]
         const text = `subagent ${how} · ${steps} step(s)`
         out.line(`${pad}${event.reason === 'done' ? style.dim(text) : style.yellow(text)}`)
@@ -226,7 +228,7 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
       }
       case 'tool_end':
         clearPlaceholder()
-        subagentSteps.delete(event.call.id)
+        subagentSteps.delete(`1:${event.call.id}`)
         out.line(toolLine(event.call, event.result, event.durationMs, style))
         return
       case 'permission': {

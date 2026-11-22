@@ -100,6 +100,19 @@ describe('subagent display', () => {
     expect(t.out()).toContain('▸ task: second look\n  subagent finished · 1 step(s)')
   })
 
+  it('keeps one header and the full step count when a child call reuses the id of its task', async () => {
+    const t = cli(
+      delegating([
+        { toolCalls: [call('t1', 'read', { path: '/work/a.ts' })] },
+        { toolCalls: [call('t1', 'read', { path: '/work/b.ts' })] },
+        { text: 'r' },
+      ]),
+    )
+    expect(await t.run([], 'fix it\n/exit\n')).toBe(0)
+    expect(t.out().split('▸ task: find the bug')).toHaveLength(2)
+    expect(t.out()).toContain('subagent finished · 3 step(s)')
+  })
+
   it('shows a denial inside a subagent below its task call', async () => {
     const t = cli({
       ...delegating([{ toolCalls: [call('s1', 'bash', { command: 'rm -rf /' })] }, { text: 'r' }]),
