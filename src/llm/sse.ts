@@ -6,11 +6,16 @@ export class SseDecoder {
   #buffer = ''
   #data: string[] = []
   #started = false
+  #skipLf = false
 
   feed(text: string): string[] {
     if (!this.#started && text !== '') {
       this.#started = true
       if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
+    }
+    if (this.#skipLf && text !== '') {
+      this.#skipLf = false
+      if (text.charCodeAt(0) === 10) text = text.slice(1)
     }
     this.#buffer += text
     const events: string[] = []
@@ -28,7 +33,7 @@ export class SseDecoder {
   /** Call once at end of input: servers often omit the final blank line. */
   flush(): string[] {
     const events: string[] = []
-    if (this.#buffer !== '') this.#line(this.#buffer.replace(/\r$/, ''), events)
+    if (this.#buffer !== '') this.#line(this.#buffer, events)
     this.#buffer = ''
     this.#dispatch(events)
     return events
@@ -39,8 +44,12 @@ export class SseDecoder {
       const char = this.#buffer.charCodeAt(i)
       if (char === 10) return { at: i, next: i + 1 }
       if (char === 13) {
-        // A trailing CR may be the first half of a CRLF split across chunks.
-        if (i + 1 === this.#buffer.length) return undefined
+        if (i + 1 === this.#buffer.length) {
+          // End the line now so the event is not held back; the LF of a CRLF
+          // split across chunks is dropped when the next chunk arrives.
+          this.#skipLf = true
+          return { at: i, next: i + 1 }
+        }
         return { at: i, next: this.#buffer.charCodeAt(i + 1) === 10 ? i + 2 : i + 1 }
       }
     }

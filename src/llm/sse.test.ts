@@ -40,4 +40,11 @@ describe('SseDecoder', () => {
     expect(decode(['data: a\n\ndata: tail'])).toEqual(['a', 'tail'])
     expect(decode(['data: tail\r'])).toEqual(['tail'])
   })
+
+  it('releases an event as soon as its bare-CR terminator arrives', () => {
+    const decoder = new SseDecoder()
+    expect(decoder.feed('data: [DONE]\r\r')).toEqual(['[DONE]'])
+    expect(decoder.feed('\ndata: next\r\n\r')).toEqual(['next'])
+    expect(decoder.feed('\n')).toEqual([])
+  })
 })
