@@ -244,20 +244,22 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
 
     const skip = new Set<string>()
     const tooLarge: string[] = []
-    const all = [...candidates]
     const nowDirs: string[] = []
-    for (let start = 0; start < all.length; start += STAT_BATCH) {
-      const batch = all.slice(start, start + STAT_BATCH)
-      const infos = await Promise.all(batch.map((path) => lstatOrUndefined(absolute(path))))
-      infos.forEach((info, i) => {
-        if (info !== undefined && info.isFile() && info.size > maxFileBytes) {
-          skip.add(batch[i] as string)
-          tooLarge.push(batch[i] as string)
-        } else if (info !== undefined && info.isDirectory()) {
-          nowDirs.push(batch[i] as string)
-        }
-      })
+    const measure = async (paths: readonly string[]): Promise<void> => {
+      for (let start = 0; start < paths.length; start += STAT_BATCH) {
+        const batch = paths.slice(start, start + STAT_BATCH)
+        const infos = await Promise.all(batch.map((path) => lstatOrUndefined(absolute(path))))
+        infos.forEach((info, i) => {
+          if (info !== undefined && info.isFile() && info.size > maxFileBytes) {
+            skip.add(batch[i] as string)
+            tooLarge.push(batch[i] as string)
+          } else if (info !== undefined && info.isDirectory()) {
+            nowDirs.push(batch[i] as string)
+          }
+        })
+      }
     }
+    await measure([...candidates])
     // A recorded file that is a directory now. Should it be a repository, git would
     // store it as a submodule link unless its files are recorded one by one.
     if (nowDirs.length > 0) {
@@ -274,6 +276,7 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
           candidates.add(file)
           nested.push(file)
         }
+        await measure(found.files)
       }
     }
 

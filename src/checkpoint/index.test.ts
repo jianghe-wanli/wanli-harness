@@ -884,15 +884,19 @@ describe('nested repositories', () => {
     const before = (await checkpointer.save()) as string
     ws.remove('thing')
     ws.write('thing/a.txt', 'one')
+    ws.write('thing/big.bin', Buffer.alloc(20 * 1024 * 1024 + 1))
     ws.projectGit(['init', '--quiet'], join(ws.root, 'thing'))
-    ws.projectGit(['add', '.'], join(ws.root, 'thing'))
+    ws.projectGit(['add', 'a.txt'], join(ws.root, 'thing'))
     ws.projectGit(['commit', '--quiet', '-m', 'first'], join(ws.root, 'thing'))
 
     const id = (await checkpointer.save()) as string
     ws.write('thing/a.txt', 'two')
     const later = (await checkpointer.save()) as string
 
-    expect(ws.recorded(id).get('thing/a.txt')).toBe('100644')
+    expect([...ws.recorded(id).keys()]).toEqual(['thing/a.txt'])
+    expect(ws.warnings).toHaveLength(1)
+    expect(ws.warnings[0]).toContain('thing/big.bin')
+    ws.warnings.length = 0
     expect(later).not.toBe(id)
     expect(later).not.toBe(before)
     expect(await checkpointer.restore(id)).toEqual(['thing/a.txt'])
