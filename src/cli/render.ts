@@ -49,6 +49,7 @@ const STOP_NOTES: Record<Exclude<TurnEndReason, 'done'>, string> = {
   max_steps: 'stopped: step limit reached (limits.maxSteps)',
   token_budget: 'stopped: token budget reached (limits.maxTurnTokens)',
   aborted: 'interrupted',
+  empty: 'stopped: the model returned neither an answer nor a tool call',
 }
 
 export function stopNote(reason: TurnEndReason): string | undefined {

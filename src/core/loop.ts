@@ -41,6 +41,10 @@ const LOST =
 const CUT_OFF =
   'Not run: the response hit the output limit, so the arguments of this tool call may be incomplete. Call the tool again with a shorter payload, for example by writing a large file in several steps.'
 
+/** Sent once per turn when the model returns neither text nor a tool call. */
+export const EMPTY_REPLY_REMINDER =
+  'Your last reply had no text and no tool call. Continue the task: call a tool through the tool-calling interface, or give your final answer as text.'
+
 /**
  * Runs one user turn: append the input, then alternate model requests and
  * tool calls until the model stops calling tools or a limit is hit.
@@ -69,6 +73,7 @@ export async function runTurn(
   let lastUsage: Usage | undefined
   let steps = 0
   let text = ''
+  let remindedOfEmptyReply = false
 
   const finish = (reason: TurnEndReason): TurnResult => {
     emit({ type: 'turn_end', reason })
@@ -125,7 +130,16 @@ export async function runTurn(
 
     const calls = response.message.toolCalls ?? []
     if (calls.length === 0) {
-      return finish(response.finishReason === 'length' ? 'length' : 'done')
+      if (response.finishReason === 'length') return finish('length')
+      if (text.trim() !== '') return finish('done')
+      // Neither an answer nor a tool call: some models put the call in their reasoning instead.
+      if (remindedOfEmptyReply) return finish('empty')
+      remindedOfEmptyReply = true
+      await session.append({
+        type: 'message',
+        message: { role: 'user', content: EMPTY_REPLY_REMINDER },
+      })
+      continue
     }
 
     // The output limit may have cut the arguments short; running them could do something unintended.

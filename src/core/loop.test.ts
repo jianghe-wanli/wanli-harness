@@ -10,7 +10,7 @@ import {
 } from '../testing/fakes.ts'
 import { DEFAULT_CONFIG } from './config.ts'
 import { ContextOverflowError } from './errors.ts'
-import { runTurn, type LoopDeps } from './loop.ts'
+import { EMPTY_REPLY_REMINDER, runTurn, type LoopDeps } from './loop.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from './tool.ts'
 import type { AgentEvent, Compactor, Message, PermissionVerdict, Tool, ToolCall } from './types.ts'
 
@@ -234,6 +234,36 @@ describe('runTurn', () => {
       expect(message).toMatchObject({ isError: true })
       expect(message.content).toContain('output limit')
     }
+  })
+
+  it('reminds the model once when it returns neither text nor a tool call', async () => {
+    const { run, session, llm } = setup([{}, { text: 'the answer' }])
+    const result = await run('go')
+
+    expect(result).toMatchObject({ reason: 'done', text: 'the answer', steps: 2 })
+    expect(session.messages().map((message) => message.role)).toEqual([
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+    ])
+    expect(llm.requests[1]!.messages.at(-1)).toEqual({
+      role: 'user',
+      content: EMPTY_REPLY_REMINDER,
+    })
+  })
+
+  it('ends the turn as empty when the reminder gets no answer either', async () => {
+    const { run, events } = setup([{ text: '  \n' }, {}])
+    const result = await run('go')
+
+    expect(result).toMatchObject({ reason: 'empty', steps: 2 })
+    expect(events.at(-1)).toEqual({ type: 'turn_end', reason: 'empty' })
+  })
+
+  it('reminds only once per turn, also when tool calls come in between', async () => {
+    const { run } = setup([{}, { toolCalls: [call('c1', 'echo', { text: 'x' })] }, {}])
+    expect(await run('go')).toMatchObject({ reason: 'empty', steps: 3 })
   })
 
   it('tells a tool which requests were authorised for the call', async () => {

@@ -269,7 +269,8 @@ export interface ContextLoader {
 
 // ───────────────────────── Loop ─────────────────────────
 
-export type TurnEndReason = 'done' | 'length' | 'max_steps' | 'token_budget' | 'aborted'
+/** `empty`: the model returned neither text nor a tool call, also after being reminded. */
+export type TurnEndReason = 'done' | 'length' | 'max_steps' | 'token_budget' | 'aborted' | 'empty'
 
 export type AgentEvent =
   | { type: 'text_delta'; text: string }
