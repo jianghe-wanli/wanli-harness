@@ -9,6 +9,8 @@ export interface ShellWord {
   text: string
   /** True when the shell would expand this word to something we cannot know. */
   dynamic: boolean
+  /** Present when the word has an unquoted `*`, `?` or `[` the shell may expand to file names. */
+  glob?: true
 }
 
 export interface ShellRedirect {
@@ -147,6 +149,7 @@ function expandCommandStrings(commands: SimpleCommand[], problems: string[]): vo
 interface WordBuilder {
   text: string
   dynamic: boolean
+  glob?: true
   /** Length of `text` when the first quoted or escaped character was added. */
   quotedAt: number
 }
@@ -181,7 +184,10 @@ function parseInto(s: string, depth: number, out: SimpleCommand[], problems: str
     const done = word
     word = undefined
     if (pending !== undefined) {
-      redirects.push({ op: pending, target: { text: done.text, dynamic: done.dynamic } })
+      redirects.push({
+        op: pending,
+        target: { text: done.text, dynamic: done.dynamic || done.glob === true },
+      })
       pending = undefined
       return
     }
@@ -200,7 +206,11 @@ function parseInto(s: string, depth: number, out: SimpleCommand[], problems: str
         }
       }
     }
-    words.push({ text: done.text, dynamic: done.dynamic })
+    words.push(
+      done.glob === true
+        ? { text: done.text, dynamic: done.dynamic, glob: true }
+        : { text: done.text, dynamic: done.dynamic },
+    )
   }
 
   const endCommand = (after: Separator, at: number): void => {
@@ -452,6 +462,7 @@ function parseInto(s: string, depth: number, out: SimpleCommand[], problems: str
     } else {
       const builder = open()
       if (c === '{' || c === '}') builder.dynamic ||= builder.text !== '' || !isBoundary(next)
+      if (c === '*' || c === '?' || c === '[') builder.glob = true
       builder.text += c
       i += 1
     }

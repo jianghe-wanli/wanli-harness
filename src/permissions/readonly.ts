@@ -16,6 +16,8 @@ export interface ReadOnlyCommand {
   /** Exact words that disqualify the call, for tools with single-dash long options. */
   forbiddenWords?: readonly string[]
   maxOperands?: number
+  /** When present, any other flag disqualifies the call. */
+  onlyFlags?: readonly string[]
   /** Subcommands; when present the first argument must be one of them. */
   sub?: Readonly<Record<string, ReadOnlyCommand>>
 }
@@ -28,7 +30,13 @@ const gitRead: ReadOnlyCommand = {
 }
 const gitListOnly: ReadOnlyCommand = {
   maxOperands: 0,
-  forbiddenLong: ['--edit-description', '--unset-upstream'],
+  onlyFlags: ['-a', '-r', '-v', '-vv', '-l', '-n', '--all', '--remotes', '--list', '--verbose'],
+}
+/** Recursive content search would read files that were never checked one by one. */
+const grep: ReadOnlyCommand = {
+  readsFiles: true,
+  forbiddenShort: 'rRdf',
+  forbiddenLong: ['--recursive', '--dereference-recursive', '--directories', '--file'],
 }
 
 export const READ_ONLY_COMMANDS: Readonly<Record<string, ReadOnlyCommand>> = {
@@ -59,21 +67,20 @@ export const READ_ONLY_COMMANDS: Readonly<Record<string, ReadOnlyCommand>> = {
   nl: files,
   tac: files,
   cut: files,
-  diff: files,
+  diff: {
+    readsFiles: true,
+    forbiddenShort: 'rN',
+    forbiddenLong: ['--recursive', '--from-file', '--to-file'],
+  },
   cmp: files,
   realpath: files,
   readlink: files,
   md5sum: files,
   sha1sum: files,
   sha256sum: files,
-  grep: files,
-  egrep: files,
-  fgrep: files,
-  rg: {
-    readsFiles: true,
-    forbiddenLong: ['--pre', '--pre-glob', '--hostname-bin', '--search-zip'],
-    forbiddenShort: 'z',
-  },
+  grep,
+  egrep: grep,
+  fgrep: grep,
   sort: {
     readsFiles: true,
     forbiddenShort: 'oT',
@@ -101,7 +108,6 @@ export const READ_ONLY_COMMANDS: Readonly<Record<string, ReadOnlyCommand>> = {
       log: gitRead,
       show: gitRead,
       blame: gitRead,
-      grep: gitRead,
       shortlog: gitRead,
       describe: gitRead,
       'rev-parse': gitRead,
@@ -139,7 +145,7 @@ export function isHarmlessRedirect(redirect: ShellRedirect): boolean {
 export function readOnlyShape(command: SimpleCommand): ReadOnlyShape {
   if (command.assignments.length > 0) return NOT_READ_ONLY
   if (!command.redirects.every(isHarmlessRedirect)) return NOT_READ_ONLY
-  if (command.words.some((word) => word.dynamic)) return NOT_READ_ONLY
+  if (command.words.some((word) => word.dynamic || word.glob === true)) return NOT_READ_ONLY
   const [head, ...rest] = command.words
   if (head === undefined) return NOT_READ_ONLY
 
@@ -168,6 +174,7 @@ export function readOnlyShape(command: SimpleCommand): ReadOnlyShape {
       continue
     }
     if (spec.forbiddenWords?.includes(text)) return NOT_READ_ONLY
+    if (spec.onlyFlags !== undefined && !spec.onlyFlags.includes(text)) return NOT_READ_ONLY
     const equals = text.indexOf('=')
     const name = equals === -1 ? text : text.slice(0, equals)
     if (text.startsWith('--')) {
@@ -178,6 +185,8 @@ export function readOnlyShape(command: SimpleCommand): ReadOnlyShape {
       if ([...name.slice(1)].some((letter) => letters.includes(letter))) return NOT_READ_ONLY
     }
     if (equals !== -1) operands.push(text.slice(equals + 1))
+    // A value may be attached to a short option, as in `-f/etc/passwd`.
+    else if (!text.startsWith('--') && text.length > 2) operands.push(text.slice(2))
   }
   if (spec.maxOperands !== undefined && positional > spec.maxOperands) return NOT_READ_ONLY
   return { readOnly: true, readsFiles: spec.readsFiles === true, operands }

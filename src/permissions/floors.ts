@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from 'node:path'
 import picomatch from 'picomatch'
-import { escapeGlob, expandHome, isUnder } from './paths.ts'
+import { escapeGlob, expandHome, isUnder, resolveReal } from './paths.ts'
 
 /**
  * Hard floors: the one table of things no mode, config rule or remembered
@@ -234,13 +234,25 @@ export interface CompiledPathFloor {
   test(path: string): boolean
 }
 
+/**
+ * `rest` under `home`, plus the same pattern under where its literal leading
+ * directories really are, so a symlinked `~/.aws` protects its target too.
+ */
+function homeGlobs(home: string, rest: string): string[] {
+  const meta = rest.search(/[*?[{(!]/)
+  const fixed = meta === -1 ? rest : rest.slice(0, rest.lastIndexOf('/', meta))
+  const tail = rest.slice(fixed.length)
+  const real = resolveReal(home + fixed)
+  return [...new Set([home + fixed, real])].map((prefix) => escapeGlob(prefix) + tail)
+}
+
 export function compilePathFloors(places: FloorPlaces): CompiledPathFloor[] {
   return HARD_FLOORS.paths.map((floor) => {
     const roots = (floor.places ?? []).flatMap((place) => places[place])
     const expand = (globs: readonly string[] = []): string[] =>
       globs.flatMap((glob) =>
         glob.startsWith('~')
-          ? places.userHome.map((home) => escapeGlob(home) + glob.slice(1))
+          ? places.userHome.flatMap((home) => homeGlobs(home, glob.slice(1)))
           : [glob],
       )
     const options = { dot: true, nocase: true }

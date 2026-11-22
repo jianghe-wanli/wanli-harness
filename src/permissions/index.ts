@@ -18,7 +18,7 @@ import {
   type FloorHit,
   type PathAccess,
 } from './floors.ts'
-import { escapeGlob, expandHome, isUnder, normalisePath, pathForms } from './paths.ts'
+import { allPathForms, escapeGlob, expandHome, isUnder, pathForms } from './paths.ts'
 import { isHarmlessRedirect, readOnlyShape } from './readonly.ts'
 import {
   answerMatchesCommand,
@@ -26,6 +26,7 @@ import {
   generaliseCommand,
   loadAnswers,
   saveAnswers,
+  withFileLock,
   upsertAnswer,
   type RememberedAnswer,
 } from './remembered.ts'
@@ -291,8 +292,8 @@ export async function createPermissionEngine(
     if (typeof raw !== 'string' || raw === '' || raw.includes('\0')) {
       return { decision: 'deny', reason: 'The path is empty or malformed.' } as PermissionVerdict
     }
-    const lexical = normalisePath(raw, userHome, projectRoot)
-    const forms = pathForms(lexical)
+    const forms = allPathForms(raw, userHome, projectRoot)
+    const lexical = forms[0] as string
 
     const hit = pathFloorHit(floors, forms, [request.kind])
     if (hit !== undefined) return floorVerdict(hit, hit.path)
@@ -329,12 +330,13 @@ export async function createPermissionEngine(
     const candidates = [text]
     const equals = text.indexOf('=')
     if (equals !== -1) candidates.push(text.slice(equals + 1))
+    if (/^-[^-]./.test(text)) candidates.push(text.slice(2))
     return candidates.flatMap((candidate) => {
       const value = candidate.replace(/^(\$\{HOME\}|\$HOME)(?=\/|$)/, '~')
       if (value === '' || value.startsWith('-') || /[$`]/.test(value)) return []
       const expanded = expandHome(value, userHome)
       if (!isAbsolute(expanded) && cwd === undefined) return []
-      return pathForms(isAbsolute(expanded) ? resolve(expanded) : resolve(cwd as string, expanded))
+      return allPathForms(value, userHome, cwd ?? '/')
     })
   }
 
@@ -381,7 +383,7 @@ export async function createPermissionEngine(
       if (operand === '-') return false
       if (operand.startsWith('~') && operand !== '~' && !operand.startsWith('~/')) return false
       if (/[*?[]/.test(operand) && /(^|\/)\.[^./]/.test(operand)) return false
-      const paths = pathForms(normalisePath(operand, userHome, cwd))
+      const paths = allPathForms(operand, userHome, cwd)
       return insideProject(paths) && !paths.some(isSensitive)
     })
   }
@@ -451,6 +453,24 @@ export async function createPermissionEngine(
     return { raw, cwd, parsed, segments }
   }
 
+  function segmentOutcome(
+    request: Extract<PermissionRequest, { kind: 'exec' }>,
+    segment: Segment,
+    confident: boolean,
+  ): Outcome {
+    const { command } = segment
+    const readOnly = confident && isKnownReadOnly(segment)
+    const base = modeDefault(readOnly ? 'exec-read-only' : 'exec-other')
+    const texts = new Set([command.source, command.words.map((word) => word.text).join(' ')])
+    const ruled = applyRules(
+      base,
+      request,
+      (rule) => [...texts].some((text) => rule.matchesCommand(text)),
+      confident,
+    )
+    return applyAnswers(ruled, (answer) => answerMatchesCommand(answer, command), confident)
+  }
+
   function evaluateExec(request: Extract<PermissionRequest, { kind: 'exec' }>): PermissionVerdict {
     const { raw, cwd, parsed, segments } = analyse(request)
     const floor = execFloor(raw, parsed, segments, cwd)
@@ -462,19 +482,7 @@ export async function createPermissionEngine(
 
     for (const segment of segments) {
       const { command } = segment
-      const readOnly = confident && isKnownReadOnly(segment)
-      const base = modeDefault(readOnly ? 'exec-read-only' : 'exec-other')
-      const texts = new Set([command.source, command.words.map((word) => word.text).join(' ')])
-      const ruled = strictest(
-        [...texts].map((text) =>
-          applyRules(base, request, (rule) => rule.matchesCommand(text), confident),
-        ),
-      )
-      const answered = applyAnswers(
-        ruled,
-        (answer) => answerMatchesCommand(answer, command),
-        confident,
-      )
+      const answered = segmentOutcome(request, segment, confident)
       outcomes.push({ ...answered, subject: command.source })
       for (const redirect of command.redirects) {
         if (isHarmlessRedirect(redirect)) continue
@@ -523,7 +531,8 @@ export async function createPermissionEngine(
         reason: 'the command redirects to or from a file that cannot be determined',
       }
     }
-    const path = normalisePath(redirect.target.text, userHome, cwd)
+    const expanded = expandHome(redirect.target.text, userHome)
+    const path = isAbsolute(expanded) ? expanded : `${cwd}/${expanded}`
     const verdict = evaluatePath({ kind, tool, path })
     return {
       decision: verdict.decision,
@@ -548,13 +557,14 @@ export async function createPermissionEngine(
    * Generalisation of a user answer:
    * - read/write: exactly that file, for that access kind.
    * - exec allow: one answer per simple command of the line; `tool subcommand`
-   *   prefix for the tools in SUBCOMMAND_TOOLS, the exact text otherwise.
+   *   prefix for the tools in SUBCOMMAND_TOOLS, the exact text otherwise; plus the
+   *   files it redirects to or from.
    *   Commands that could not be fully analysed are not remembered.
    * - exec deny: exactly that command line.
    */
   function answersFor(request: PermissionRequest, decision: 'allow' | 'deny'): RememberedAnswer[] {
     if (request.kind !== 'exec') {
-      const forms = pathForms(normalisePath(request.path, userHome, projectRoot))
+      const forms = allPathForms(request.path, userHome, projectRoot)
       return forms.map((path) => ({ action: decision, kind: request.kind, path }))
     }
     const { raw, cwd, parsed, segments } = analyse(request)
@@ -562,15 +572,31 @@ export async function createPermissionEngine(
       return raw.trim() === '' ? [] : [{ action: 'deny', kind: 'exec', exact: raw.trim() }]
     }
     if (!parsed.confident || cwd === undefined) return []
-    return segments
-      .filter((segment) => !isKnownReadOnly(segment))
-      .map((segment) => generaliseCommand(segment.command))
+    return segments.flatMap((segment) => {
+      const additions: RememberedAnswer[] = []
+      if (segmentOutcome(request, segment, true).decision !== 'allow') {
+        additions.push(generaliseCommand(segment.command))
+      }
+      for (const redirect of segment.command.redirects) {
+        if (isHarmlessRedirect(redirect) || redirect.target.dynamic || segment.cwd === undefined) {
+          continue
+        }
+        if (redirectOutcome(request.tool, redirect, segment.cwd).decision === 'allow') continue
+        const kind = redirect.op.includes('>') ? 'write' : 'read'
+        for (const path of allPathForms(redirect.target.text, userHome, segment.cwd)) {
+          additions.push({ action: 'allow', kind, path })
+        }
+      }
+      return additions
+    })
   }
 
   async function persist(additions: RememberedAnswer[]): Promise<void> {
-    const stored = await loadAnswers(rememberedFile)
-    for (const answer of additions) upsertAnswer(stored, answer)
-    await saveAnswers(rememberedFile, stored)
+    await withFileLock(rememberedFile, async () => {
+      const stored = await loadAnswers(rememberedFile)
+      for (const answer of additions) upsertAnswer(stored, answer)
+      await saveAnswers(rememberedFile, stored)
+    })
   }
 
   return {

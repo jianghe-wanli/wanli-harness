@@ -6,7 +6,7 @@ const MAX_LINK_HOPS = 40
 /** Expands a leading `~` or `~/`. `~user` is left alone: it cannot be resolved here. */
 export function expandHome(path: string, userHome: string): string {
   if (path === '~') return userHome
-  if (path.startsWith('~/')) return join(userHome, path.slice(2))
+  if (path.startsWith('~/')) return `${userHome}/${path.slice(2)}`
   return path
 }
 
@@ -38,6 +38,27 @@ export function resolveReal(path: string, hops = 0): string {
   const parent = dirname(path)
   if (parent === path) return path
   return join(resolveReal(parent, hops), basename(path))
+}
+
+/**
+ * Resolves the path the way the kernel does: a symlink is followed before a
+ * later `..` is applied, so `link/../x` lands next to the link's target.
+ */
+export function physicalPath(absolute: string): string {
+  let current = '/'
+  for (const part of absolute.split('/')) {
+    if (part === '' || part === '.') continue
+    current = part === '..' ? dirname(current) : resolveReal(join(current, part))
+  }
+  return current
+}
+
+/** Every location a possibly relative, unnormalised path may denote; the lexical form comes first. */
+export function allPathForms(path: string, userHome: string, base: string): string[] {
+  const expanded = expandHome(path, userHome)
+  const absolute = isAbsolute(expanded) ? expanded : `${base}/${expanded}`
+  const lexical = resolve(absolute)
+  return [...new Set([lexical, resolveReal(lexical), physicalPath(absolute)])]
 }
 
 /** The lexical path and, when different, where it really points. */

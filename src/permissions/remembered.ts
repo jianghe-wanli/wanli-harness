@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { chmod, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { dirname } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { HarnessError, errorMessage } from '../core/errors.ts'
@@ -190,5 +191,47 @@ export async function saveAnswers(file: string, answers: RememberedAnswer[]): Pr
       `Cannot save remembered permissions to ${file}: ${errorMessage(error)}`,
       { cause: error },
     )
+  }
+}
+
+const LOCK_WAIT_MS = 5000
+const LOCK_STALE_MS = 10_000
+
+/** Runs `task` while holding `<file>.lock`, so engines in other processes do not lose each other's answers. */
+export async function withFileLock<T>(file: string, task: () => Promise<T>): Promise<T> {
+  const lock = `${file}.lock`
+  const deadline = Date.now() + LOCK_WAIT_MS
+  for (;;) {
+    try {
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+      const handle = await open(lock, 'wx', 0o600)
+      await handle.close()
+      break
+    } catch (error) {
+      const busy = (error as NodeJS.ErrnoException).code === 'EEXIST'
+      if (busy) {
+        const age = await stat(lock).then(
+          (info) => Date.now() - info.mtimeMs,
+          () => 0,
+        )
+        if (age > LOCK_STALE_MS) {
+          await rm(lock, { force: true })
+          continue
+        }
+      }
+      if (!busy || Date.now() > deadline) {
+        throw new HarnessError(
+          'permissions_persist_failed',
+          `Cannot lock remembered permissions ${file}: ${errorMessage(error)}`,
+          { cause: error },
+        )
+      }
+      await sleep(20)
+    }
+  }
+  try {
+    return await task()
+  } finally {
+    await rm(lock, { force: true })
   }
 }
