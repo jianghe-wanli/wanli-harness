@@ -878,6 +878,28 @@ describe('nested repositories', () => {
     expect(existsSync(join(ws.root, 'pkg', '.git', 'HEAD'))).toBe(true)
   })
 
+  it('records the files of a repository that took the place of a recorded file', async () => {
+    ws.write('thing', 'a file')
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.remove('thing')
+    ws.write('thing/a.txt', 'one')
+    ws.projectGit(['init', '--quiet'], join(ws.root, 'thing'))
+    ws.projectGit(['add', '.'], join(ws.root, 'thing'))
+    ws.projectGit(['commit', '--quiet', '-m', 'first'], join(ws.root, 'thing'))
+
+    const id = (await checkpointer.save()) as string
+    ws.write('thing/a.txt', 'two')
+    const later = (await checkpointer.save()) as string
+
+    expect(ws.recorded(id).get('thing/a.txt')).toBe('100644')
+    expect(later).not.toBe(id)
+    expect(later).not.toBe(before)
+    expect(await checkpointer.restore(id)).toEqual(['thing/a.txt'])
+    expect(ws.read('thing/a.txt')).toBe('one')
+    expect(ws.warnings).toEqual([])
+  })
+
   it('refuses to replace a repository that stands where a recorded file goes', async () => {
     ws.write('thing', 'a file')
     const checkpointer = ws.checkpointer()
@@ -928,6 +950,32 @@ describe('concurrency and long-term use', () => {
 
     expect(bad.code).toBe('checkpoint_failed')
     expect(id).toBeDefined()
+  })
+
+  it('keeps the checkpoints of two processes that take turns saving', async () => {
+    const one = ws.checkpointer()
+    const two = ws.checkpointer()
+    const ids: string[] = []
+    for (let i = 0; i < 4; i++) {
+      ws.write('a.txt', `version ${i}`)
+      ids.push((await (i % 2 === 0 ? one : two).save()) as string)
+    }
+
+    execFileSync('git', ['gc', '--quiet', '--prune=now'], {
+      env: { PATH: process.env.PATH, GIT_DIR: ws.storeDir, GIT_CONFIG_GLOBAL: '/dev/null' },
+    })
+
+    for (const [i, id] of ids.entries()) {
+      await one.restore(id)
+      expect(ws.read('a.txt')).toBe(`version ${i}`)
+    }
+  })
+
+  it('keeps the shadow directory closed to other users', async () => {
+    ws.write('private.txt', 'secret', 0o600)
+    await ws.checkpointer().save()
+
+    expect(lstatSync(ws.storeDir).mode & 0o077).toBe(0)
   })
 
   it('keeps every checkpoint restorable when the shadow directory is packed and pruned', async () => {

@@ -158,7 +158,9 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
 
   const init = async (deadline: number): Promise<void> => {
     if (ready) return
-    await mkdir(storeDir, { recursive: true })
+    await mkdir(storeDir, { recursive: true, mode: 0o700 })
+    // Objects are readable copies of files that may be private in the workspace.
+    await chmod(storeDir, 0o700)
     if (!(await exists(join(storeDir, 'HEAD')))) {
       await must(['init', '--quiet', '--bare', '--template=', storeDir], {
         workTree: null,
@@ -243,6 +245,7 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
     const skip = new Set<string>()
     const tooLarge: string[] = []
     const all = [...candidates]
+    const nowDirs: string[] = []
     for (let start = 0; start < all.length; start += STAT_BATCH) {
       const batch = all.slice(start, start + STAT_BATCH)
       const infos = await Promise.all(batch.map((path) => lstatOrUndefined(absolute(path))))
@@ -250,8 +253,28 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
         if (info !== undefined && info.isFile() && info.size > maxFileBytes) {
           skip.add(batch[i] as string)
           tooLarge.push(batch[i] as string)
+        } else if (info !== undefined && info.isDirectory()) {
+          nowDirs.push(batch[i] as string)
         }
       })
+    }
+    // A recorded file that is a directory now. Should it be a repository, git would
+    // store it as a submodule link unless its files are recorded one by one.
+    if (nowDirs.length > 0) {
+      await must(['update-index', '--force-remove', '-z', '--stdin'], {
+        input: joinZ(nowDirs),
+        ...timed,
+      })
+      for (const dir of nowDirs) {
+        candidates.delete(dir)
+        if (!(await exists(Buffer.concat([absolute(dir), Buffer.from(`${sep}.git`)])))) continue
+        const found = await nestedFiles(dir, deadline)
+        repos.push(...found.repos)
+        for (const file of found.files) {
+          candidates.add(file)
+          nested.push(file)
+        }
+      }
     }
 
     const addAll = async (): Promise<void> => {
@@ -332,20 +355,35 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
   const keep = async (tree: string, deadline?: number): Promise<void> => {
     if (tree === keptTree) return
     const timed = deadline !== undefined ? { deadline } : {}
-    const commit = (
-      await must(
-        [
-          'commit-tree',
-          tree,
-          ...(keptCommit !== undefined ? ['-p', keptCommit] : []),
-          '-m',
-          'checkpoint',
-        ],
-        timed,
-      )
-    ).trim()
-    await must(['update-ref', KEEP_REF, commit], timed)
-    keptCommit = commit
+    // Another process may have moved the ref; building on a stale parent would orphan its checkpoints.
+    for (let attempt = 0; ; attempt++) {
+      const current = await git.run(['rev-parse', '--verify', '--quiet', KEEP_REF], {
+        timeoutMs: deadline !== undefined ? Math.max(1, deadline - Date.now()) : RESTORE_TIMEOUT_MS,
+      })
+      if (current.timedOut) throw new GitFailure('git rev-parse took too long', true)
+      const parent = current.code === 0 ? current.stdout.trim() : undefined
+      const commit = (
+        await must(
+          [
+            'commit-tree',
+            tree,
+            ...(parent !== undefined ? ['-p', parent] : []),
+            '-m',
+            'checkpoint',
+          ],
+          timed,
+        )
+      ).trim()
+      try {
+        // An empty old value means: only if the ref does not exist yet.
+        await must(['update-ref', KEEP_REF, commit, parent ?? ''], timed)
+      } catch (error) {
+        if (attempt < 3 && !(error instanceof GitFailure && error.timedOut)) continue
+        throw error
+      }
+      keptCommit = commit
+      break
+    }
     keptTree = tree
     sinceGcCheck += 1
   }
