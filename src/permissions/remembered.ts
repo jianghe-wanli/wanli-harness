@@ -14,11 +14,33 @@ type Answer = 'allow' | 'deny'
  * - `path`: exactly this file, for one access kind.
  * - `exact`: exactly this command text (one simple command, or a whole command line for a deny).
  * - `prefix`: any simple command starting with these words and writing no files through redirection.
+ * - `server` + `name`: exactly this tool of this MCP server, whatever the arguments.
  */
 export type RememberedAnswer =
   | { action: Answer; kind: 'read' | 'write'; path: string }
   | { action: Answer; kind: 'exec'; exact: string }
   | { action: Answer; kind: 'exec'; prefix: string[] }
+  | { action: Answer; kind: 'mcp'; server: string; name: string }
+
+/** Server names as the configuration accepts them. */
+const MCP_SERVER_NAME = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
+const MCP_TOOL_NAME = /^[A-Za-z0-9_-]{1,128}$/
+
+/** True when `server` and `name` can name a tool of a configured MCP server. */
+export function isMcpSubject(server: unknown, name: unknown): boolean {
+  return (
+    typeof server === 'string' &&
+    typeof name === 'string' &&
+    server.length <= 128 &&
+    MCP_SERVER_NAME.test(server) &&
+    MCP_TOOL_NAME.test(name)
+  )
+}
+
+/** The name the loop knows a server tool by. */
+export function mcpToolName(server: string, name: string): string {
+  return `mcp__${server}__${name}`
+}
 
 const FILE_VERSION = 1
 
@@ -86,6 +108,9 @@ export function answerMatchesCommand(answer: RememberedAnswer, command: SimpleCo
 }
 
 export function describeAnswer(answer: RememberedAnswer): string {
+  if (answer.kind === 'mcp') {
+    return `${answer.action} tool "${answer.name}" of MCP server "${answer.server}"`
+  }
   if (answer.kind !== 'exec') return `${answer.action} ${answer.kind} "${answer.path}"`
   if ('exact' in answer) return `${answer.action} exec "${answer.exact}"`
   return `${answer.action} exec starting with "${answer.prefix.join(' ')}"`
@@ -116,20 +141,32 @@ function parseAnswer(raw: unknown, file: string, index: number): RememberedAnswe
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw invalid(file, `${at} must be a mapping`)
   }
-  const { action, kind, path, exact, prefix, ...rest } = raw as Record<string, unknown>
+  const { action, kind, path, exact, prefix, server, name, ...rest } = raw as Record<
+    string,
+    unknown
+  >
   const unknown = Object.keys(rest)
   if (unknown.length > 0) throw invalid(file, `${at} has unknown key "${unknown[0]}"`)
   if (action !== 'allow' && action !== 'deny') {
     throw invalid(file, `${at}.action must be allow or deny`)
   }
   const given = [path, exact, prefix].filter((value) => value !== undefined).length
+  if (kind === 'mcp') {
+    if (given !== 0 || !isMcpSubject(server, name)) {
+      throw invalid(file, `${at} must have exactly a valid "server" and "name"`)
+    }
+    return { action, kind, server: server as string, name: name as string }
+  }
+  if (server !== undefined || name !== undefined) {
+    throw invalid(file, `${at} has "server" or "name", which only kind mcp takes`)
+  }
   if (kind === 'read' || kind === 'write') {
     if (typeof path !== 'string' || !path.startsWith('/') || given !== 1) {
       throw invalid(file, `${at} must have exactly an absolute "path"`)
     }
     return { action, kind, path }
   }
-  if (kind !== 'exec') throw invalid(file, `${at}.kind must be read, write or exec`)
+  if (kind !== 'exec') throw invalid(file, `${at}.kind must be read, write, exec or mcp`)
   if (given !== 1) throw invalid(file, `${at} must have exactly one of "exact" or "prefix"`)
   if (typeof exact === 'string' && exact !== '') return { action, kind, exact }
   const tokens = Array.isArray(prefix) ? prefix : []

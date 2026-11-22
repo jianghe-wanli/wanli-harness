@@ -79,9 +79,21 @@ function at(text: string): string {
     .replaceAll('<remembered>', rememberedFile)
 }
 
-type Spec = ['read' | 'write' | 'exec', string]
+/** The call of a tool of an MCP server, written `<server>/<tool name>`. */
+const mcp = (target: string, args = '{}'): PermissionRequest => {
+  const [server = '', name = ''] = target.split('/')
+  return { kind: 'mcp', tool: `mcp__${server}__${name}`, server, name, arguments: args }
+}
+
+type Spec = ['read' | 'write' | 'exec' | 'mcp', string]
 const request = ([kind, text]: Spec): PermissionRequest =>
-  kind === 'read' ? read(at(text)) : kind === 'write' ? write(at(text)) : exec(at(text))
+  kind === 'read'
+    ? read(at(text))
+    : kind === 'write'
+      ? write(at(text))
+      : kind === 'mcp'
+        ? mcp(text)
+        : exec(at(text))
 
 describe('mode defaults', () => {
   const expected: Record<RequestCategory, [Spec, Decision, Decision, Decision, Decision]> = {
@@ -92,6 +104,7 @@ describe('mode defaults', () => {
     'write-outside': [['write', '<outside>/notes.txt'], 'ask', 'ask', 'deny', 'allow'],
     'exec-read-only': [['exec', 'git status'], 'allow', 'allow', 'allow', 'allow'],
     'exec-other': [['exec', 'npm test'], 'ask', 'ask', 'deny', 'allow'],
+    mcp: [['mcp', 'github/create_issue'], 'ask', 'ask', 'deny', 'allow'],
   }
   const cases = Object.entries(expected).flatMap(([category, [spec, ...decisions]]) =>
     MODES.map((mode, index) => ({ category, mode, spec, decision: decisions[index] as Decision })),
