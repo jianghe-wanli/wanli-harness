@@ -101,128 +101,137 @@ export async function createApp(options: AppOptions): Promise<App> {
     cwd: paths.projectRoot,
     client: { name: 'wanli-harness', version: options.version ?? '0.0.0' },
   })
-  for (const server of mcp.status()) {
-    if (server.state === 'failed') {
-      warnings.push(`MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}`)
-    }
-  }
-  warnings.push(...mcp.notes())
-  const baseTools = [
-    ...createFsTools({ projectRoot: paths.projectRoot }),
-    createBashTool(bashOptions),
-    ...mcp.tools,
-  ]
-  const tools = new ToolRegistry(baseTools)
-  const permissions: PermissionEngine = await createPermissionEngine({
-    config: config.permissions,
-    projectRoot: paths.projectRoot,
-    home: paths.home,
-    rememberedRulesFile: join(paths.projectStateDir, 'permissions.yaml'),
-  })
-  const sessions = createSessionStore({
-    sessionsDir: paths.sessionsDir,
-    onWarning: (warning) => pushOnce(warnings, warning),
-  })
-  const compactor: Compactor = createCompactor({ config: config.compaction })
-  const newContext = () => createContextLoader({ projectRoot: paths.projectRoot, home: paths.home })
-  const context = newContext()
-  const checkpointer: Checkpointer | undefined = config.checkpoints.enabled
-    ? createCheckpointer({
-        projectRoot: paths.projectRoot,
-        storeDir: join(paths.projectStateDir, 'checkpoints'),
-        onWarning: (warning) => pushOnce(warnings, warning),
-      })
-    : undefined
-  if (config.subagents.enabled) {
-    tools.register(
-      createTaskTool({
-        config: config.subagents,
-        // Subagents get the tools registered so far, which leaves out the task tool itself.
-        deps: {
-          llm,
-          tools: new ToolRegistry(baseTools),
-          permissions,
-          approver: options.approver,
-          compactor,
-        },
-        maxToolResultChars: config.limits.maxToolResultChars,
-        sessions,
-        createContext: newContext,
-      }),
-    )
-  }
-
-  return {
-    config,
-    paths,
-    warnings,
-    llm,
-    tools,
-    sessions,
-    async newSession() {
-      const session = await sessions.create({ cwd: options.cwd })
-      const content = await context.systemPrompt({
-        cwd: options.cwd,
-        tools: tools.specs(),
-        model: llm.model,
-      })
-      await session.append({ type: 'message', message: { role: 'system', content } })
-      for (const warning of context.warnings()) pushOnce(warnings, warning)
-      return session
-    },
-    async compact(session, signal) {
-      return (await compactor.compact({ session, llm, signal })) !== undefined
-    },
-    sandboxStatus: () => sandboxStatus(bashOptions),
-    mcpStatus: () => mcp.status(),
-    close: () => mcp.close(),
-    async undo(session) {
-      if (checkpointer === undefined) return undefined
-      const target = undoTarget(session.events())
-      if (target === undefined) return undefined
-      const before = await checkpointer.save()
-      const files = await checkpointer.restore(target.id)
-      await answerUnansweredCalls(session)
-      await session.append({
-        type: 'restore',
-        checkpointSeq: target.seq,
-        files: files.slice(0, UNDO_NOTE_FILES),
-        ...(before !== undefined ? { before } : {}),
-      })
-      if (files.length > 0) {
-        const shown = files.slice(0, UNDO_NOTE_FILES)
-        const more = files.length - shown.length
-        await session.append({
-          type: 'message',
-          message: {
-            role: 'user',
-            content: [
-              'The user undid the file changes of your last turn: the workspace files are back as they were before it.',
-              `Files put back: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
-              'Read a file again before you edit it. Do not redo the changes unless asked.',
-            ].join('\n'),
-          },
-        })
+  try {
+    for (const server of mcp.status()) {
+      if (server.state === 'failed') {
+        warnings.push(`MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}`)
       }
-      return { files }
-    },
-    run(session, input, runOptions) {
-      return runTurn(
-        {
-          llm,
-          tools,
-          permissions,
-          approver: options.approver,
-          context,
-          compactor,
-          limits: config.limits,
-          ...(checkpointer !== undefined ? { checkpointer } : {}),
-        },
-        session,
-        input,
-        runOptions,
+    }
+    warnings.push(...mcp.notes())
+    const baseTools = [
+      ...createFsTools({ projectRoot: paths.projectRoot }),
+      createBashTool(bashOptions),
+      ...mcp.tools,
+    ]
+    const tools = new ToolRegistry(baseTools)
+    const permissions: PermissionEngine = await createPermissionEngine({
+      config: config.permissions,
+      projectRoot: paths.projectRoot,
+      home: paths.home,
+      rememberedRulesFile: join(paths.projectStateDir, 'permissions.yaml'),
+    })
+    const sessions = createSessionStore({
+      sessionsDir: paths.sessionsDir,
+      onWarning: (warning) => pushOnce(warnings, warning),
+    })
+    const compactor: Compactor = createCompactor({ config: config.compaction })
+    const newContext = () =>
+      createContextLoader({ projectRoot: paths.projectRoot, home: paths.home })
+    const context = newContext()
+    const checkpointer: Checkpointer | undefined = config.checkpoints.enabled
+      ? createCheckpointer({
+          projectRoot: paths.projectRoot,
+          storeDir: join(paths.projectStateDir, 'checkpoints'),
+          onWarning: (warning) => pushOnce(warnings, warning),
+        })
+      : undefined
+    if (config.subagents.enabled) {
+      tools.register(
+        createTaskTool({
+          config: config.subagents,
+          // Subagents get the tools registered so far, which leaves out the task tool itself.
+          deps: {
+            llm,
+            tools: new ToolRegistry(baseTools),
+            permissions,
+            approver: options.approver,
+            compactor,
+          },
+          maxToolResultChars: config.limits.maxToolResultChars,
+          sessions,
+          createContext: newContext,
+        }),
       )
-    },
+    }
+
+    return {
+      config,
+      paths,
+      warnings,
+      llm,
+      tools,
+      sessions,
+      async newSession() {
+        const session = await sessions.create({ cwd: options.cwd })
+        const content = await context.systemPrompt({
+          cwd: options.cwd,
+          tools: tools.specs(),
+          model: llm.model,
+        })
+        await session.append({ type: 'message', message: { role: 'system', content } })
+        for (const warning of context.warnings()) pushOnce(warnings, warning)
+        return session
+      },
+      async compact(session, signal) {
+        return (await compactor.compact({ session, llm, signal })) !== undefined
+      },
+      sandboxStatus: () => sandboxStatus(bashOptions),
+      mcpStatus: () => mcp.status(),
+      close: () => mcp.close(),
+      async undo(session) {
+        if (checkpointer === undefined) return undefined
+        const target = undoTarget(session.events())
+        if (target === undefined) return undefined
+        // Restoring changes the workspace: refuse before that when another process owns the session.
+        await session.claim()
+        const before = await checkpointer.save()
+        const files = await checkpointer.restore(target.id)
+        await answerUnansweredCalls(session)
+        await session.append({
+          type: 'restore',
+          checkpointSeq: target.seq,
+          files: files.slice(0, UNDO_NOTE_FILES),
+          ...(before !== undefined ? { before } : {}),
+        })
+        if (files.length > 0) {
+          const shown = files.slice(0, UNDO_NOTE_FILES)
+          const more = files.length - shown.length
+          await session.append({
+            type: 'message',
+            message: {
+              role: 'user',
+              content: [
+                'The user undid the file changes of your last turn: the workspace files are back as they were before it.',
+                `Files put back: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
+                'Read a file again before you edit it. Do not redo the changes unless asked.',
+              ].join('\n'),
+            },
+          })
+        }
+        return { files }
+      },
+      run(session, input, runOptions) {
+        return runTurn(
+          {
+            llm,
+            tools,
+            permissions,
+            approver: options.approver,
+            context,
+            compactor,
+            limits: config.limits,
+            ...(checkpointer !== undefined ? { checkpointer } : {}),
+          },
+          session,
+          input,
+          runOptions,
+        )
+      },
+    }
+  } catch (error) {
+    // The caller gets no App to close, so the servers started above are stopped here.
+    await mcp.close().catch(() => undefined)
+    throw error
   }
 }
 
