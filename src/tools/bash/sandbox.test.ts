@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { SandboxConfig } from '../../core/config.ts'
 import { createBashTool, sandboxStatus, type BashToolOptions } from './index.ts'
@@ -341,11 +341,23 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: network', () => {
     expect(hidden.content.startsWith('0\n')).toBe(true)
   })
 
-  it.skipIf(runDir === undefined)('still runs in a project that lives under /run', async () => {
-    const options = baseOptions(runDir!, { sandbox: { ...workspaceWrite, mode: 'read-only' } })
-    const result = await run(createBashTool(options), runDir!, { command: 'pwd; ls -A /run' })
-    expect(result.isError).toBeFalsy()
-    expect(result.content.startsWith(`${runDir}\n${basename(runDir!)}\n`)).toBe(true)
+  it.skipIf(runDir === undefined)(
+    'refuses to work from a runtime directory under /run',
+    async () => {
+      const options = baseOptions(runDir!, { sandbox: { ...workspaceWrite, mode: 'read-only' } })
+      const result = await run(createBashTool(options), runDir!, { command: 'echo ran' })
+      expect(result.isError).toBe(true)
+      expect(result.content).not.toContain('ran\n')
+      expect(result.content).toContain(`${runDir} lies under /run`)
+      expect((await sandboxStatus(options)).active).toBe(false)
+    },
+  )
+
+  it.skipIf(runDir === undefined)('refuses a writable root under /run', async () => {
+    const { root, tool } = sandboxed({}, { writableRoots: [runDir!] })
+    const result = await run(tool, root, { command: 'echo ran' })
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain(`${runDir} lies under /run`)
   })
 
   it('keeps the host network when sandbox.network is true', async () => {

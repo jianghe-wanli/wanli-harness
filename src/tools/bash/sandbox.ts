@@ -53,6 +53,8 @@ function isDirectory(path: string): boolean {
   }
 }
 
+const RUN_MEDIA = ['/run/media', '/run/mount']
+
 /**
  * Builds the bubblewrap arguments (everything before `--`) for one command.
  *
@@ -109,7 +111,20 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string): BwrapArgs {
   // The empty mounts would otherwise hide a project or working directory that lives under them.
   const emptied = mounts.filter((mount) => mount.kind === 'tmpfs').map((mount) => mount.path)
   const visible = mounts.filter((mount) => mount.kind === 'bind').map((mount) => mount.path)
-  for (const dir of [resolveExisting(layout.projectRoot), resolveExisting(cwd)]) {
+  const dirs = [resolveExisting(layout.projectRoot), resolveExisting(cwd)]
+  if (emptied.includes('/run')) {
+    // Re-exposing a runtime directory would bring its sockets back; only removable-media mount points are safe.
+    const exposed = [...visible, ...dirs].find(
+      (dir) => isInside(dir, '/run') && !RUN_MEDIA.some((ok) => dir !== ok && isInside(dir, ok)),
+    )
+    if (exposed !== undefined) {
+      return {
+        ok: false,
+        reason: `${exposed} lies under /run, which holds host service sockets and is hidden while sandbox.network is false; work from a directory outside /run`,
+      }
+    }
+  }
+  for (const dir of dirs) {
     const hidden = emptied.some((root) => dir !== root && isInside(dir, root))
     if (hidden && !visible.some((root) => isInside(dir, root)) && isDirectory(dir)) {
       mounts.push({ path: dir, rank: 2, kind: 'ro-bind' })
