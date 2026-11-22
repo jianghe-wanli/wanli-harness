@@ -230,6 +230,25 @@ describe('open', () => {
     })
   })
 
+  it('rejects messages whose shape would break later readers', async () => {
+    const store = createSessionStore({ sessionsDir })
+    const bad = [
+      { role: 'assistant', content: '', toolCalls: [null] },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'a', name: 'read' }] },
+      { role: 'tool', toolCallId: 'a', content: 'x' },
+      { role: 'user' },
+    ]
+    for (const message of bad) {
+      const session = await store.create({ cwd: root })
+      const event = { type: 'message', message, seq: 1, ts: new Date().toISOString() }
+      await appendFile(fileOf(session), JSON.stringify(event) + '\n')
+      await expect(store.open(session.meta.id)).rejects.toMatchObject({
+        code: 'session_corrupt',
+        message: expect.stringContaining('line 2'),
+      })
+    }
+  })
+
   it('rejects a file without a complete header', async () => {
     const store = createSessionStore({ sessionsDir })
     const session = await store.create({ cwd: root })

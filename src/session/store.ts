@@ -338,12 +338,15 @@ function messageProblem(message: unknown): string | undefined {
     case 'user':
       return undefined
     case 'assistant':
-      if (message.toolCalls !== undefined && !Array.isArray(message.toolCalls)) {
+      if (message.toolCalls === undefined) return undefined
+      if (!Array.isArray(message.toolCalls) || !message.toolCalls.every(isToolCall)) {
         return 'assistant message has malformed "toolCalls"'
       }
       return undefined
     case 'tool':
-      if (typeof message.toolCallId !== 'string') return 'tool message has no "toolCallId"'
+      if (typeof message.toolCallId !== 'string' || typeof message.name !== 'string') {
+        return 'tool message has no "toolCallId" or "name"'
+      }
       return undefined
     default:
       return `unknown message role ${JSON.stringify(message.role)}`
@@ -407,6 +410,15 @@ function compareText(a: string, b: string): number {
 function errnoCode(error: unknown): string | undefined {
   if (error instanceof HarnessError || !isRecord(error)) return undefined
   return typeof error.code === 'string' ? error.code : undefined
+}
+
+function isToolCall(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.arguments === 'string'
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
