@@ -50,11 +50,11 @@ export const hang: ScriptedStep = (request: ChatRequest) =>
 export class MemoryStore implements SessionStore {
   readonly sessions: MemorySession[] = []
 
-  async create(input: { cwd: string; parentId?: string }): Promise<Session> {
+  async create(input: { cwd: string; parentId?: string; kind?: 'subagent' }): Promise<Session> {
     const index = this.sessions.length + 1
     const session = new MemorySession({
+      ...input,
       id: `session-${index}`,
-      cwd: input.cwd,
       createdAt: new Date(index * 1000).toISOString(),
     })
     this.sessions.push(session)

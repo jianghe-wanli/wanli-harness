@@ -251,6 +251,19 @@ describe('open', () => {
     }
   })
 
+  it('keeps the subagent mark of a session across reopening and in the list', async () => {
+    const store = createSessionStore({ sessionsDir })
+    const child = await store.create({ cwd: root, parentId: 'parent', kind: 'subagent' })
+    const plain = await store.create({ cwd: root })
+    await child.close()
+
+    const reopened = await createSessionStore({ sessionsDir }).open(child.meta.id)
+    expect(reopened.meta).toMatchObject({ parentId: 'parent', kind: 'subagent' })
+    const listed = await store.list(root)
+    expect(listed.find((meta) => meta.id === child.meta.id)?.kind).toBe('subagent')
+    expect(listed.find((meta) => meta.id === plain.meta.id)).not.toHaveProperty('kind')
+  })
+
   it('rejects a file without a complete header', async () => {
     const store = createSessionStore({ sessionsDir })
     const session = await store.create({ cwd: root })

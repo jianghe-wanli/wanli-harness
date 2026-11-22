@@ -29,7 +29,7 @@ class MemoryStore implements SessionStore {
   readonly created: MemorySession[] = []
   failCreate: unknown
 
-  async create(input: { cwd: string; parentId?: string }): Promise<Session> {
+  async create(input: { cwd: string; parentId?: string; kind?: 'subagent' }): Promise<Session> {
     if (this.failCreate !== undefined) throw this.failCreate
     const session = new MemorySession({ id: `child-${this.created.length + 1}`, ...input })
     this.created.push(session)
@@ -249,7 +249,11 @@ describe('the subagent session', () => {
       ],
     })
     const child = h.store.created[0]!
-    expect(child.meta).toMatchObject({ cwd: '/work/project', parentId: 'parent-session' })
+    expect(child.meta).toMatchObject({
+      cwd: '/work/project',
+      parentId: 'parent-session',
+      kind: 'subagent',
+    })
     expect(child.closed).toBe(true)
 
     const sent = h.llm.requests[0]!.messages

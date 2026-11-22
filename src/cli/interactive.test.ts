@@ -391,6 +391,16 @@ describe('slash commands', () => {
     expect(t.out()).not.toContain('session-2')
   })
 
+  it('/resume leaves out the sessions of subagents', async () => {
+    const t = cli()
+    const parent = await t.world.store.create({ cwd: t.cwd })
+    await t.world.store.create({ cwd: t.cwd, parentId: parent.meta.id, kind: 'subagent' })
+    await t.run([], '/resume\n')
+
+    expect(t.out()).toContain('session-1')
+    expect(t.out()).not.toContain('session-2')
+  })
+
   it('/resume says so when there is nothing to resume', async () => {
     const t = cli()
     await t.run([], '/resume\n')
@@ -453,6 +463,21 @@ describe('session options', () => {
 
     expect(t.out()).toContain('resumed session session-2')
     expect(newest.messages()).toHaveLength(2)
+  })
+
+  it('--continue skips a newer session that belongs to a subagent', async () => {
+    const t = cli({ steps: [{ text: 'continuing' }] })
+    const parent = await t.world.store.create({ cwd: t.cwd })
+    const child = await t.world.store.create({
+      cwd: t.cwd,
+      parentId: parent.meta.id,
+      kind: 'subagent',
+    })
+    expect(await t.run(['--continue'], 'go on\n')).toBe(0)
+
+    expect(t.out()).toContain('resumed session session-1')
+    expect(parent.messages()).toHaveLength(2)
+    expect(child.messages()).toHaveLength(0)
   })
 
   it('--resume warns when the session belongs to another directory', async () => {

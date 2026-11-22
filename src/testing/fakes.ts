@@ -72,6 +72,7 @@ export class MemorySession implements Session {
       cwd: meta.cwd ?? '/workspace',
       createdAt: meta.createdAt ?? new Date(0).toISOString(),
       ...(meta.parentId !== undefined ? { parentId: meta.parentId } : {}),
+      ...(meta.kind !== undefined ? { kind: meta.kind } : {}),
     }
   }
 
