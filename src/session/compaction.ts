@@ -7,6 +7,7 @@ import type {
   Message,
   Session,
   SessionEvent,
+  SessionEventBody,
   SystemMessage,
 } from '../core/types.ts'
 
@@ -18,7 +19,38 @@ export interface CompactorOptions {
 
 type MessageEvent = Extract<SessionEvent, { type: 'message' }>
 type CompactionEvent = Extract<SessionEvent, { type: 'compaction' }>
+type PartEvent = Extract<SessionEvent, { type: 'compaction_part' }>
+type SummaryEvent = CompactionEvent | PartEvent
 type Summarisable = Exclude<Message, SystemMessage>
+type SummarisableEvent = MessageEvent & { message: Summarisable }
+
+/**
+ * Logged on every `compaction` and `compaction_part` event as `request`: what
+ * is needed, besides the log itself, to rebuild the summary requests behind
+ * the event. See `rebuildSummaryRequests`.
+ */
+export interface SummaryRequestRecord {
+  /** `seq` of the compaction or compaction_part event whose summary was the previous summary; absent when there was none. */
+  previousSeq?: number
+  /** `seq` of the first message event the run keeps verbatim; the transcript ends before it. */
+  cutSeq: number
+  /** Degrade level of the request that produced the summary: each level halves excerpt caps and segment size. */
+  level: number
+  /** Requests for the same segment, at the levels just below, that the provider refused as too long. */
+  overflows: number
+  /** Context window the segment was sized for. */
+  contextWindow: number
+}
+
+/** One summary request as it was sent, rebuilt from the log. */
+export interface RebuiltSummaryRequest {
+  /** `seq` of the compaction or compaction_part event the request belongs to. */
+  seq: number
+  level: number
+  /** True when the provider refused this request as too long and a smaller one followed. */
+  overflowed: boolean
+  messages: Message[]
+}
 
 interface Caps {
   text: number
@@ -97,18 +129,51 @@ export function createIncrementalCompactor(options: CompactorOptions): Compactor
       )
       const cut = chooseCut(region, keepBudget)
       // System messages before the cut stay in the projection verbatim, so they are not summarised.
-      const old = region
-        .slice(0, cut)
-        .map((event) => event.message)
-        .filter((message): message is Summarisable => message.role !== 'system')
-      if (old.length === 0 || estimateTokens(old) < minCompactTokens) return undefined
+      const old = region.slice(0, cut).filter(isSummarisable)
+      if (
+        old.length === 0 ||
+        estimateTokens(old.map((event) => event.message)) < minCompactTokens
+      ) {
+        return undefined
+      }
 
       const firstKeptSeq = region[cut]?.seq ?? (events.at(-1)?.seq ?? 0) + 1
       const tokensBefore = estimateTokens(session.messages())
-      const summary = await summarise({ session, llm, signal, old, previous: previous?.summary })
-      return session.append({ type: 'compaction', summary, firstKeptSeq, tokensBefore })
+      // An earlier run that stopped half-way left a summary of the first segments; start after it.
+      const part = resumablePart(events, previous, firstKeptSeq)
+      const resumeAt =
+        part === undefined ? -1 : old.findIndex((event) => event.seq > part.throughSeq)
+      const resumed = part !== undefined && resumeAt > 0
+      return summarise({
+        session,
+        llm,
+        signal,
+        old: resumed ? old.slice(resumeAt) : old,
+        previous: resumed ? part : previous,
+        firstKeptSeq,
+        tokensBefore,
+      })
     },
   }
+}
+
+/** The latest intermediate summary not yet superseded by a compaction, if it ends before the new cut. */
+function resumablePart(
+  events: readonly SessionEvent[],
+  previous: CompactionEvent | undefined,
+  firstKeptSeq: number,
+): PartEvent | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event === undefined || event.type === 'compaction') return undefined
+    if (event.type === 'compaction_part') {
+      const covered = event.throughSeq < firstKeptSeq
+      return covered && (previous === undefined || event.throughSeq >= previous.firstKeptSeq)
+        ? event
+        : undefined
+    }
+  }
+  return undefined
 }
 
 function latestCompaction(events: readonly SessionEvent[]): CompactionEvent | undefined {
@@ -162,50 +227,42 @@ async function summarise(input: {
   session: Session
   llm: LLMProvider
   signal: AbortSignal | undefined
-  old: readonly Summarisable[]
-  previous: string | undefined
-}): Promise<string> {
-  const { session, llm, signal, old } = input
-  let summary = input.previous
+  old: readonly SummarisableEvent[]
+  previous: SummaryEvent | undefined
+  firstKeptSeq: number
+  tokensBefore: number
+}): Promise<SessionEvent> {
+  const { session, llm, signal, old, firstKeptSeq, tokensBefore } = input
+  let previous = input.previous
   let level = 0
   let next = 0
 
-  while (next < old.length) {
-    signal?.throwIfAborted()
-    const caps = capsAt(level)
-    const budget = transcriptBudget(llm.contextWindow, level, summary)
-    const parts: string[] = []
-    let used = 0
-    let end = next
-    while (end < old.length) {
-      const message = old[end]
-      if (message === undefined) break
-      const part = clip(render(message, caps), budget * 4)
-      const cost = estimateTextTokens(part)
-      if (parts.length > 0 && used + cost > budget) break
-      parts.push(part)
-      used += cost
-      end += 1
-    }
-
+  for (;;) {
+    let overflows = 0
     let response
-    try {
-      response = await llm.chat({
-        messages: [
-          { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
-          { role: 'user', content: summaryRequest(summary, parts) },
-        ],
-        signal,
-      })
-    } catch (error) {
-      if (!(error instanceof ContextOverflowError) || level >= MAX_DEGRADE_LEVEL) throw error
-      // The estimate was too optimistic for this model: retry the same
-      // messages with smaller excerpts and a smaller segment.
-      level += 1
-      continue
+    let end
+    for (;;) {
+      signal?.throwIfAborted()
+      const segment = buildRequest(old, next, level, previous?.summary, llm.contextWindow)
+      end = segment.end
+      try {
+        response = await llm.chat({ messages: segment.messages, signal })
+        break
+      } catch (error) {
+        if (!(error instanceof ContextOverflowError) || level >= MAX_DEGRADE_LEVEL) throw error
+        // The estimate was too optimistic for this model: retry the same
+        // messages with smaller excerpts and a smaller segment.
+        level += 1
+        overflows += 1
+      }
     }
 
-    await session.append({ type: 'usage', usage: response.usage, model: llm.model })
+    await session.append({
+      type: 'usage',
+      usage: response.usage,
+      model: llm.model,
+      source: 'compaction',
+    })
     const text = response.message.content.trim()
     if (text === '') {
       throw new HarnessError(
@@ -214,14 +271,143 @@ async function summarise(input: {
       )
     }
     // A cut-off summary still beats failing the turn, but the agent must know it is incomplete.
-    summary = response.finishReason === 'length' ? `${text}\n\n${CUT_OFF_NOTE}` : text
+    const summary = response.finishReason === 'length' ? `${text}\n\n${CUT_OFF_NOTE}` : text
+    const request: SummaryRequestRecord = {
+      ...(previous !== undefined ? { previousSeq: previous.seq } : {}),
+      cutSeq: firstKeptSeq,
+      level,
+      overflows,
+      contextWindow: llm.contextWindow,
+    }
+    const throughSeq = old[end - 1]?.seq
+    if (end >= old.length || throughSeq === undefined) {
+      const body: SessionEventBody & { request: SummaryRequestRecord } = {
+        type: 'compaction',
+        summary,
+        firstKeptSeq,
+        tokensBefore,
+        request,
+      }
+      return session.append(body)
+    }
+    // Logged so the next request, which takes this summary as input, can be rebuilt from the log.
+    const body: SessionEventBody & { request: SummaryRequestRecord } = {
+      type: 'compaction_part',
+      summary,
+      throughSeq,
+      request,
+    }
+    const part = await session.append(body)
+    if (part.type !== 'compaction_part') {
+      throw new HarnessError('compaction_failed', 'The session did not log the partial summary.')
+    }
+    previous = part
     next = end
   }
+}
 
-  if (summary === undefined) {
-    throw new HarnessError('compaction_failed', 'There was no history to summarise.')
+/** The request summarising as many messages from `start` on as fit one segment at `level`. */
+function buildRequest(
+  old: readonly SummarisableEvent[],
+  start: number,
+  level: number,
+  previous: string | undefined,
+  contextWindow: number,
+): { messages: Message[]; end: number } {
+  const caps = capsAt(level)
+  const budget = transcriptBudget(contextWindow, level, previous)
+  const parts: string[] = []
+  let used = 0
+  let end = start
+  while (end < old.length) {
+    const event = old[end]
+    if (event === undefined) break
+    const part = clip(render(event.message, caps), budget * 4)
+    const cost = estimateTextTokens(part)
+    if (parts.length > 0 && used + cost > budget) break
+    parts.push(part)
+    used += cost
+    end += 1
   }
-  return summary
+  return {
+    messages: [
+      { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
+      { role: 'user', content: summaryRequest(previous, parts) },
+    ],
+    end,
+  }
+}
+
+/**
+ * Rebuilds, from the log alone, every summary request behind the `compaction`
+ * and `compaction_part` events in `events`, in the order they were sent.
+ * Events without a readable `request` record (logs of older versions) are
+ * left out.
+ */
+export function rebuildSummaryRequests(events: readonly SessionEvent[]): RebuiltSummaryRequest[] {
+  const bySeq = new Map(events.map((event) => [event.seq, event]))
+  const rebuilt: RebuiltSummaryRequest[] = []
+  for (const event of events) {
+    if (event.type !== 'compaction' && event.type !== 'compaction_part') continue
+    const record = requestRecord(event)
+    if (record === undefined) continue
+    let previous: SummaryEvent | undefined
+    if (record.previousSeq !== undefined) {
+      const found = bySeq.get(record.previousSeq)
+      if (found === undefined || found.seq >= event.seq) continue
+      if (found.type !== 'compaction' && found.type !== 'compaction_part') continue
+      previous = found
+    }
+    const from =
+      previous === undefined
+        ? 0
+        : previous.type === 'compaction'
+          ? previous.firstKeptSeq
+          : previous.throughSeq + 1
+    const old = events.filter(
+      (each): each is SummarisableEvent =>
+        isSummarisable(each) && each.seq >= from && each.seq < record.cutSeq,
+    )
+    for (let level = record.level - record.overflows; level <= record.level; level += 1) {
+      rebuilt.push({
+        seq: event.seq,
+        level,
+        overflowed: level < record.level,
+        messages: buildRequest(old, 0, level, previous?.summary, record.contextWindow).messages,
+      })
+    }
+  }
+  return rebuilt
+}
+
+function requestRecord(event: SummaryEvent): SummaryRequestRecord | undefined {
+  const value: unknown = (event as { request?: unknown }).request
+  if (typeof value !== 'object' || value === null) return undefined
+  const { previousSeq, cutSeq, level, overflows, contextWindow } = value as Record<string, unknown>
+  const count = (each: unknown): each is number => Number.isInteger(each) && (each as number) >= 0
+  if (
+    (previousSeq !== undefined && !count(previousSeq)) ||
+    !count(cutSeq) ||
+    !count(level) ||
+    !count(overflows) ||
+    level > MAX_DEGRADE_LEVEL ||
+    overflows > level ||
+    typeof contextWindow !== 'number' ||
+    !Number.isFinite(contextWindow)
+  ) {
+    return undefined
+  }
+  return {
+    ...(previousSeq !== undefined ? { previousSeq } : {}),
+    cutSeq,
+    level,
+    overflows,
+    contextWindow,
+  }
+}
+
+function isSummarisable(event: SessionEvent): event is SummarisableEvent {
+  return event.type === 'message' && event.message.role !== 'system'
 }
 
 function capsAt(level: number): Caps {

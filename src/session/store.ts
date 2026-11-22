@@ -11,6 +11,7 @@ import type {
   SessionMeta,
   SessionStore,
 } from '../core/types.ts'
+import { LOCK_SUFFIX, acquireWriterLock, type WriterLock } from './lock.ts'
 
 export interface SessionStoreOptions {
   /** Directory holding one append-only JSONL file per session. */
@@ -158,6 +159,8 @@ class JsonlSession implements Session {
   #size: number
   #tornBytes: number
   #queue: Promise<unknown> = Promise.resolve()
+  #lock: WriterLock | undefined
+  #closing: Promise<void> | undefined
 
   constructor(pathOf: (id: string) => string, log: LoadedLog, now: () => Date) {
     this.meta = log.meta
@@ -169,6 +172,14 @@ class JsonlSession implements Session {
   }
 
   append(body: SessionEventBody): Promise<SessionEvent> {
+    if (this.#closing !== undefined) {
+      return Promise.reject(
+        new HarnessError(
+          'session_closed',
+          `Session "${this.meta.id}" was closed; open it again to append.`,
+        ),
+      )
+    }
     const result = this.#queue.then(() => this.#write(body))
     // The caller receives the rejection through `result`; the queue itself must survive it.
     this.#queue = result.catch(() => undefined)
@@ -183,10 +194,28 @@ class JsonlSession implements Session {
     return projectMessages(this.#events)
   }
 
-  // Placeholder until the writer lock exists: there is nothing to release yet.
-  async close(): Promise<void> {}
+  close(): Promise<void> {
+    // Appends made before the close still finish; the lock goes after the last of them.
+    this.#closing ??= this.#queue.then(() => this.#release())
+    return this.#closing
+  }
+
+  async #release(): Promise<void> {
+    const lock = this.#lock
+    this.#lock = undefined
+    await lock?.release()
+  }
 
   async #write(body: SessionEventBody): Promise<SessionEvent> {
+    if (this.#lock === undefined) {
+      this.#lock = await acquireWriterLock(
+        this.#path + LOCK_SUFFIX,
+        `session "${this.meta.id}"`,
+        this.#now,
+      )
+    } else {
+      await this.#lock.verify()
+    }
     const seq = (this.#events.at(-1)?.seq ?? 0) + 1
     const line = JSON.stringify({ ...body, seq, ts: this.#now().toISOString() })
     const data = Buffer.from(line + '\n', 'utf8')
@@ -197,6 +226,8 @@ class JsonlSession implements Session {
       if (this.#tornBytes > 0 && size === this.#size + this.#tornBytes) {
         await handle.truncate(this.#size)
       } else if (size !== this.#size) {
+        // This view of the log is out of date for good; a reopened session must be able to take the lock.
+        await this.#release()
         throw new HarnessError(
           'session_conflict',
           `Session file ${this.#path} was changed by another writer; reopen the session.`,
@@ -329,8 +360,26 @@ function eventProblem(value: unknown, expectedSeq: number): string | undefined {
         return 'malformed compaction event'
       }
       return undefined
+    case 'compaction_part':
+      if (typeof value.summary !== 'string' || !Number.isInteger(value.throughSeq)) {
+        return 'malformed compaction_part event'
+      }
+      return undefined
+    case 'checkpoint':
+      if (typeof value.id !== 'string') return 'malformed checkpoint event'
+      return undefined
+    case 'restore':
+      if (
+        !Number.isInteger(value.checkpointSeq) ||
+        !Array.isArray(value.files) ||
+        !value.files.every((file) => typeof file === 'string')
+      ) {
+        return 'malformed restore event'
+      }
+      return undefined
     default:
-      return `unknown event type ${JSON.stringify(value.type)}`
+      // Guessing what an unknown event means could change what the model sees, so it is refused.
+      return `unknown event type ${JSON.stringify(value.type)} (written by a newer wanli version?)`
   }
 }
 
