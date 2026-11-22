@@ -189,13 +189,20 @@ function pickTools(source: ToolRegistry, keep: (name: string) => boolean): ToolR
   return picked
 }
 
+/** Room below which a partial text is left out rather than cut to a few characters. */
+const MIN_PARTIAL_CHARS = 2 * CLIP_NOTE_CHARS
+
+// The session id comes first so that no cap, here or in the loop, can cut it off.
 function stopped(session: Session, why: string, partial: string, limit: number): ToolResult {
-  const head = `The subagent did not finish: ${why}\nSubagent session: ${session.meta.id}`
+  const head = `The subagent (session ${session.meta.id}) did not finish: ${why}`
   if (partial.trim() === '') {
     return { content: `${head}\nIt had not written any text.`, isError: true }
   }
   const intro = '\n\nIts last message, which is not a finished report:\n'
-  const room = Math.max(0, limit - head.length - intro.length)
+  const room = limit - head.length - intro.length
+  if (partial.length > room && room < MIN_PARTIAL_CHARS) {
+    return { content: `${head}\nWhat it had written is too long to include.`, isError: true }
+  }
   return { content: `${head}${intro}${clip(partial, room)}`, isError: true }
 }
 
@@ -228,7 +235,8 @@ function spentIn(session: Session): ModelSpend[] {
 /** Keeps the start and the end of a text longer than `max` and says how much is missing. */
 function clip(text: string, max: number): string {
   if (text.length <= max) return text
-  const room = Math.max(0, max - CLIP_NOTE_CHARS)
+  if (max <= CLIP_NOTE_CHARS) return text.slice(0, Math.max(0, max))
+  const room = max - CLIP_NOTE_CHARS
   const head = text.slice(0, Math.floor(room * 0.7))
   const tail = text.slice(text.length - Math.floor(room * 0.3))
   const omitted = text.length - head.length - tail.length

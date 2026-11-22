@@ -340,7 +340,7 @@ describe('how a subagent run ends', () => {
 
     expect(result.isError).toBe(true)
     expect(result.content).toMatch(/did not finish: it used all 2 of its model requests/)
-    expect(result.content).toMatch(/Subagent session: child-1/)
+    expect(result.content).toMatch(/session child-1\b/)
     expect(result.content).toMatch(/Looking at src\/a\.ts first\./)
     expect(h.store.created[0]!.closed).toBe(true)
   })
@@ -463,7 +463,29 @@ describe('how a subagent run ends', () => {
     })
     const result = await h.run(TASK)
     expect(result.content.length).toBeLessThanOrEqual(1_000)
-    expect(result.content).toMatch(/Subagent session: child-1/)
+    expect(result.content).toMatch(/session child-1\b/)
+  })
+})
+
+describe('a very small tool result limit', () => {
+  it.each([64, 256, 400])(
+    'keeps the session id and the reason within %i characters',
+    async (max) => {
+      const h = harness([{ text: 'z'.repeat(3_000), toolCalls: [call('read')] }], {
+        config: { maxSteps: 1 },
+        maxToolResultChars: max,
+      })
+      const result = await h.run(TASK)
+      expect(result.isError).toBe(true)
+      expect(result.content).toMatch(/^The subagent \(session child-1\) did not finish/)
+      if (max >= 256) expect(result.content.length).toBeLessThanOrEqual(max)
+    },
+  )
+
+  it('cuts an oversized report to the limit', async () => {
+    const h = harness([{ text: 'r'.repeat(500) }], { maxToolResultChars: 64 })
+    const result = await h.run(TASK)
+    expect(result.content).toBe('r'.repeat(64))
   })
 })
 
