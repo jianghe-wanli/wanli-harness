@@ -669,6 +669,12 @@ describe('API key', () => {
     },
   )
 
+  it('redacts a key that the length limit of the error detail would cut in half', async () => {
+    const { provider } = setup([failure(400, { message: `${'x'.repeat(490)} ${API_KEY}` })])
+    const error = await rejection(provider.chat(ask))
+    expect(error.message).not.toContain(API_KEY.slice(0, 7))
+  })
+
   it('does not need a key until chat() is called', () => {
     expect(() => createProvider({ config, env: {} })).not.toThrow()
   })

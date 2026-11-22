@@ -51,6 +51,7 @@ export function createRedactor(apiKey: string): (text: string) => string {
 
 const MAX_DETAIL_CHARS = 500
 
+/** Call it on redacted text: cutting first could leave part of a secret the redactor no longer recognises. */
 function clip(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim()
   return flat.length > MAX_DETAIL_CHARS ? `${flat.slice(0, MAX_DETAIL_CHARS)}…` : flat
@@ -103,7 +104,7 @@ export function httpFailure(
   retryAfter: string | null,
 ): HarnessError {
   const { message, code } = parseErrorBody(body)
-  const detail = ctx.redact(clip(message)) || 'no error details'
+  const detail = clip(ctx.redact(message)) || 'no error details'
   if (isContextOverflow(status, code, message)) {
     return new ContextOverflowError(`The request exceeds the model context window: ${detail}`)
   }
@@ -120,7 +121,7 @@ export function httpFailure(
 }
 
 export function streamFailure(ctx: FailureContext, code: string, message: string): HarnessError {
-  const detail = ctx.redact(clip(message))
+  const detail = clip(ctx.redact(message))
   if (isContextOverflow(undefined, code, message)) {
     return new ContextOverflowError(`The request exceeds the model context window: ${detail}`)
   }
@@ -132,5 +133,5 @@ export function networkFailure(ctx: FailureContext, what: string, error: unknown
   const cause = error instanceof Error ? error.cause : undefined
   if (cause !== undefined) detail += ` (${errorMessage(cause)})`
   // The original error is deliberately not attached as `cause`: it may embed request headers.
-  return new RetryableProviderError(`${what}: ${ctx.redact(clip(detail))}`)
+  return new RetryableProviderError(`${what}: ${clip(ctx.redact(detail))}`)
 }
