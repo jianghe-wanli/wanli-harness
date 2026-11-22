@@ -94,6 +94,13 @@ export class MemorySession implements Session {
     return projectMessages(this.#events)
   }
 
+  /** Set to make `claim` fail, like a session another process is writing. */
+  claimError: unknown
+
+  async claim(): Promise<void> {
+    if (this.claimError !== undefined) throw this.claimError
+  }
+
   async close(): Promise<void> {
     this.closed = true
   }

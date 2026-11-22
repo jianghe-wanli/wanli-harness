@@ -224,6 +224,25 @@ describe('writer lock in one process', () => {
     await other.close()
   })
 
+  it('claim takes the lock without writing, and refuses like an append would', async () => {
+    const first = await store.create({ cwd: root })
+    const second = await store.open(first.meta.id)
+    await first.claim()
+
+    await expect(second.claim()).rejects.toMatchObject({ code: 'session_locked' })
+    expect(first.events()).toHaveLength(0)
+    expect((await first.append(user('one'))).seq).toBe(1)
+
+    await first.close()
+    await expect(first.claim()).rejects.toMatchObject({ code: 'session_closed' })
+    // `second` was opened before the append: its view of the log is out of date.
+    await expect(second.claim()).rejects.toMatchObject({ code: 'session_conflict' })
+    const third = await store.open(first.meta.id)
+    await third.claim()
+    expect((await third.append(user('two'))).seq).toBe(2)
+    await third.close()
+  })
+
   it('lets only one handle of a session write, until that handle is closed', async () => {
     const first = await store.create({ cwd: root })
     await first.append(user('one'))

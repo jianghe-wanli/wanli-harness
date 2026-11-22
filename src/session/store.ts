@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, open, readdir, readFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { HarnessError, errorMessage } from '../core/errors.ts'
 import { projectMessages } from '../core/projection.ts'
@@ -173,6 +173,14 @@ class JsonlSession implements Session {
   }
 
   append(body: SessionEventBody): Promise<SessionEvent> {
+    return this.#enqueue(() => this.#write(body))
+  }
+
+  claim(): Promise<void> {
+    return this.#enqueue(() => this.#claim())
+  }
+
+  #enqueue<T>(work: () => Promise<T>): Promise<T> {
     if (this.#closing !== undefined) {
       return Promise.reject(
         new HarnessError(
@@ -181,7 +189,7 @@ class JsonlSession implements Session {
         ),
       )
     }
-    const result = this.#queue.then(() => this.#write(body))
+    const result = this.#queue.then(work)
     // The caller receives the rejection through `result`; the queue itself must survive it.
     this.#queue = result.catch(() => undefined)
     return result
@@ -207,7 +215,7 @@ class JsonlSession implements Session {
     await lock?.release()
   }
 
-  async #write(body: SessionEventBody): Promise<SessionEvent> {
+  async #takeLock(): Promise<void> {
     if (this.#lock === undefined) {
       this.#lock = await acquireWriterLock(
         this.#path + LOCK_SUFFIX,
@@ -217,6 +225,25 @@ class JsonlSession implements Session {
     } else {
       await this.#lock.verify()
     }
+  }
+
+  async #conflict(): Promise<HarnessError> {
+    // This view of the log is out of date for good; a reopened session must be able to take the lock.
+    await this.#release()
+    return new HarnessError(
+      'session_conflict',
+      `Session file ${this.#path} was changed by another writer; reopen the session.`,
+    )
+  }
+
+  async #claim(): Promise<void> {
+    await this.#takeLock()
+    const { size } = await stat(this.#path)
+    if (size !== this.#size && size !== this.#size + this.#tornBytes) throw await this.#conflict()
+  }
+
+  async #write(body: SessionEventBody): Promise<SessionEvent> {
+    await this.#takeLock()
     const seq = (this.#events.at(-1)?.seq ?? 0) + 1
     const line = JSON.stringify({ ...body, seq, ts: this.#now().toISOString() })
     const data = Buffer.from(line + '\n', 'utf8')
@@ -227,12 +254,7 @@ class JsonlSession implements Session {
       if (this.#tornBytes > 0 && size === this.#size + this.#tornBytes) {
         await handle.truncate(this.#size)
       } else if (size !== this.#size) {
-        // This view of the log is out of date for good; a reopened session must be able to take the lock.
-        await this.#release()
-        throw new HarnessError(
-          'session_conflict',
-          `Session file ${this.#path} was changed by another writer; reopen the session.`,
-        )
+        throw await this.#conflict()
       }
       this.#tornBytes = 0
       try {

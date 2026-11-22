@@ -307,6 +307,12 @@ export interface Session {
   events(): readonly SessionEvent[]
   /** Model-visible projection. Must equal `projectMessages(events())`. */
   messages(): Message[]
+  /**
+   * Takes the writer lock now instead of on the first append, and checks that this view of the
+   * log is current. Throws `HarnessError` (`session_locked`, `session_conflict`, `session_closed`)
+   * like `append` would. For work that has effects before its first append.
+   */
+  claim(): Promise<void>
   /** Releases the writer lock. Appending afterwards fails. Safe to call twice. */
   close(): Promise<void>
 }
