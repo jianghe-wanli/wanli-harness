@@ -1,4 +1,5 @@
-import { open, realpath, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { errorMessage } from '../core/errors.ts'
 
@@ -53,18 +54,20 @@ export async function readCapped(
     if (confineTo !== undefined && !isInside(await realpath(confineTo), realPath)) {
       return { kind: 'skipped', warning: `${path}: skipped, it links outside the project` }
     }
-    if (!(await stat(realPath)).isFile()) {
-      return { kind: 'skipped', warning: `${path}: skipped, not a regular file` }
-    }
   } catch (error) {
     if (isMissing(error)) return { kind: 'absent' }
     return { kind: 'skipped', warning: `${path}: skipped, ${errorMessage(error)}` }
   }
 
   try {
-    const handle = await open(realPath, 'r')
+    // O_NOFOLLOW: the resolved path must not have become a symlink since the check above.
+    const handle = await open(realPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     try {
-      const totalBytes = (await handle.stat()).size
+      const stats = await handle.stat()
+      if (!stats.isFile()) {
+        return { kind: 'skipped', warning: `${path}: skipped, not a regular file` }
+      }
+      const totalBytes = stats.size
       const buffer = Buffer.alloc(Math.min(totalBytes, maxBytes))
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
       const truncated = totalBytes > bytesRead

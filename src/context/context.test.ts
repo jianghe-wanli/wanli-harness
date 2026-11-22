@@ -159,6 +159,13 @@ describe('context files', () => {
     expect(context.warnings()).toEqual([])
   })
 
+  it('skips an AGENTS.md that is not a regular file, with a warning', async () => {
+    await mkdir(join(project, 'AGENTS.md'))
+    const context = loader()
+    expect(await prompt(context)).toContain('No AGENTS.md files were found.')
+    expect(context.warnings().join('\n')).toContain('not a regular file')
+  })
+
   it('refuses a project AGENTS.md that links outside the project', async () => {
     await put(join(base, 'secret.txt'), 'SECRET-KEY')
     await symlink(join(base, 'secret.txt'), join(project, 'AGENTS.md'))
