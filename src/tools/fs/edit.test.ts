@@ -242,6 +242,12 @@ describe('edit', () => {
     )
   })
 
+  it('converts nested tabs to spaces when the file is indented with spaces', async () => {
+    await seeded('a.py', 'def f():\n    go()\n    done()\n')
+    await edit('a.py', '\tgo()\n\tdone()\n', '\tif y:\n\t\tgo()\n\tdone()\n')
+    expect(text('a.py')).toBe('def f():\n    if y:\n        go()\n    done()\n')
+  })
+
   describe('permission preview', () => {
     it('does not include content the session has not read', () => {
       box.file('a.txt', 'secret two\n')

@@ -88,18 +88,28 @@ function lineOf(text: string, offset: number): number {
 
 function reindent(text: string, from: string, to: string): string {
   if (from === to) return text
-  // Space-indented input for a tab-indented file: convert deeper levels to tabs too.
-  const unit = /^ +$/.test(from) && /^\t+$/.test(to) ? from.length / to.length : 0
+  // When one side uses tabs and the other spaces, deeper levels are converted too,
+  // so the result does not mix both inside one block.
+  const spacesPerTab =
+    /^ +$/.test(from) && /^\t+$/.test(to)
+      ? from.length / to.length
+      : /^\t+$/.test(from) && /^ +$/.test(to)
+        ? to.length / from.length
+        : 0
+  const toTabs = to.startsWith('\t')
   return text
     .split('\n')
     .map((line) => {
       if (line.trim() === '' || !line.startsWith(from)) return line
       const rest = line.slice(from.length)
-      const extra = /^ */.exec(rest)![0].length
-      if (Number.isInteger(unit) && unit > 0 && extra > 0 && extra % unit === 0) {
-        return to + '\t'.repeat(extra / unit) + rest.slice(extra)
+      if (!Number.isInteger(spacesPerTab) || spacesPerTab === 0) return to + rest
+      if (toTabs) {
+        const extra = /^ */.exec(rest)![0].length
+        if (extra % spacesPerTab !== 0) return to + rest
+        return to + '\t'.repeat(extra / spacesPerTab) + rest.slice(extra)
       }
-      return to + rest
+      const extra = /^\t*/.exec(rest)![0].length
+      return to + ' '.repeat(extra * spacesPerTab) + rest.slice(extra)
     })
     .join('\n')
 }
