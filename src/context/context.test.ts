@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -165,6 +166,17 @@ describe('context files', () => {
     expect(await prompt(context)).toContain('No AGENTS.md files were found.')
     expect(context.warnings().join('\n')).toContain('not a regular file')
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'skips a named pipe instead of waiting on it',
+    async () => {
+      execFileSync('mkfifo', [join(project, 'AGENTS.md')])
+      const context = loader()
+      expect(await prompt(context)).toContain('No AGENTS.md files were found.')
+      expect(context.warnings().join('\n')).toContain('not a regular file')
+    },
+    5_000,
+  )
 
   it('refuses a project AGENTS.md that links outside the project', async () => {
     await put(join(base, 'secret.txt'), 'SECRET-KEY')

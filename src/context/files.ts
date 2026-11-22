@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { open, realpath } from 'node:fs/promises'
+import { open, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { errorMessage } from '../core/errors.ts'
 
@@ -54,14 +54,20 @@ export async function readCapped(
     if (confineTo !== undefined && !isInside(await realpath(confineTo), realPath)) {
       return { kind: 'skipped', warning: `${path}: skipped, it links outside the project` }
     }
+    // Checked before opening: opening a FIFO would block until a writer appears.
+    if (!(await stat(realPath)).isFile()) {
+      return { kind: 'skipped', warning: `${path}: skipped, not a regular file` }
+    }
   } catch (error) {
     if (isMissing(error)) return { kind: 'absent' }
     return { kind: 'skipped', warning: `${path}: skipped, ${errorMessage(error)}` }
   }
 
   try {
-    // O_NOFOLLOW: the resolved path must not have become a symlink since the check above.
-    const handle = await open(realPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    // The path may have been swapped since the checks above: O_NOFOLLOW refuses a
+    // symlink, O_NONBLOCK keeps a FIFO from blocking, and the handle is checked again.
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+    const handle = await open(realPath, flags)
     try {
       const stats = await handle.stat()
       if (!stats.isFile()) {
