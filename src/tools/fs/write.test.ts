@@ -206,6 +206,16 @@ describe('write', () => {
       expect(JSON.stringify(request)).not.toContain('secret')
     })
 
+    it('says so when only the final newline changes', async () => {
+      box.file('a.txt', 'one\ntwo')
+      await box.run('read', { path: 'a.txt' })
+      const [request] = box.requests('write', { path: 'a.txt', content: 'one\ntwo\n' })
+      expect(request).toHaveProperty(
+        'preview',
+        'No line of a.txt changes, but a final newline is added.',
+      )
+    })
+
     it('is a unified diff against the current content', async () => {
       box.file('a.txt', 'one\ntwo\nthree\n')
       await box.run('read', { path: 'a.txt' })

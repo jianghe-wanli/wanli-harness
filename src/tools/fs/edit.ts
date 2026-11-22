@@ -13,7 +13,7 @@ import {
   target,
   type FsEnv,
 } from './common.ts'
-import { truncateDiff, unifiedDiff } from './diff.ts'
+import { invisibleChange, truncateDiff, unifiedDiff } from './diff.ts'
 import { planEdit, type EditPlan } from './match.ts'
 import { freshnessError } from './state.ts'
 import { decodeText, encodeText, isBinary, plural } from './text.ts'
@@ -30,7 +30,14 @@ interface EditArgs {
 }
 
 function diffOf(shown: string, before: string, after: string, context: number): string {
-  return unifiedDiff(before, after, { oldLabel: `a/${shown}`, newLabel: `b/${shown}`, context })
+  const diff = unifiedDiff(before, after, {
+    oldLabel: `a/${shown}`,
+    newLabel: `b/${shown}`,
+    context,
+  })
+  if (diff !== '') return diff
+  const change = invisibleChange(before, after)
+  return change === undefined ? '' : `No line of ${shown} changes, but ${change}.`
 }
 
 export function createEditTool(env: FsEnv): Tool {

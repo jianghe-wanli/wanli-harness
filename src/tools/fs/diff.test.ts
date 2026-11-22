@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { diffStats, truncateDiff, unifiedDiff } from './diff.ts'
+import { diffStats, invisibleChange, truncateDiff, unifiedDiff } from './diff.ts'
 
 const labels = { oldLabel: 'a/f', newLabel: 'b/f' }
 const lines = (count: number): string[] => Array.from({ length: count }, (_, i) => `line ${i + 1}`)
@@ -43,6 +43,16 @@ describe('unifiedDiff', () => {
       .map((line) => `${line}!`)
       .join('\n')
     expect(diffStats(before, after)).toEqual({ added: 3000, removed: 3000 })
+  })
+})
+
+describe('invisibleChange', () => {
+  it('names what differs between texts with equal lines', () => {
+    expect(unifiedDiff('a\nb', 'a\nb\n', labels)).toBe('')
+    expect(invisibleChange('a\nb', 'a\nb\n')).toBe('a final newline is added')
+    expect(invisibleChange('a\nb\n', 'a\nb')).toBe('the final newline is removed')
+    expect(invisibleChange('a\r\nb\r\n', 'a\nb\n')).toBe('line endings change from CRLF to LF')
+    expect(invisibleChange('a\nb\n', 'a\nb\n')).toBeUndefined()
   })
 })
 

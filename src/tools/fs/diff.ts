@@ -71,7 +71,10 @@ function middleOps(a: string[], b: string[]): Op[] {
   return ops
 }
 
-/** Line-based unified diff. Returns an empty string when the texts are equal. */
+/**
+ * Line-based unified diff. Returns an empty string when the lines are equal;
+ * `invisibleChange` names what can still differ then.
+ */
 export function unifiedDiff(oldText: string, newText: string, options: DiffOptions): string {
   const context = options.context ?? 3
   const ops = diffOps(splitLines(oldText), splitLines(newText))
@@ -126,4 +129,20 @@ export function truncateDiff(diff: string, maxLines: number, maxLineChars = 300)
     .map((line) => (line.length > maxLineChars ? `${line.slice(0, maxLineChars)}…` : line))
   if (lines.length > maxLines) kept.push(`[... ${lines.length - maxLines} more diff lines ...]`)
   return kept.join('\n')
+}
+
+/** What differs between two texts whose lines are equal, or `undefined` when nothing does. */
+export function invisibleChange(oldText: string, newText: string): string | undefined {
+  if (oldText === newText) return undefined
+  const changes: string[] = []
+  const lineEnding = (text: string): string => (text.includes('\r\n') ? 'CRLF' : 'LF')
+  if (lineEnding(oldText) !== lineEnding(newText)) {
+    changes.push(`line endings change from ${lineEnding(oldText)} to ${lineEnding(newText)}`)
+  }
+  if (oldText.endsWith('\n') !== newText.endsWith('\n')) {
+    changes.push(
+      newText.endsWith('\n') ? 'a final newline is added' : 'the final newline is removed',
+    )
+  }
+  return changes.length > 0 ? changes.join('; ') : 'whitespace at line ends changes'
 }

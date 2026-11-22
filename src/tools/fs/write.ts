@@ -12,7 +12,7 @@ import {
   target,
   type FsEnv,
 } from './common.ts'
-import { diffStats, truncateDiff, unifiedDiff } from './diff.ts'
+import { diffStats, invisibleChange, truncateDiff, unifiedDiff } from './diff.ts'
 import { freshnessError } from './state.ts'
 import { decodeText, encodeText, isBinary, plural, splitLines, toCrlf, usesCrlf } from './text.ts'
 
@@ -39,12 +39,14 @@ function previewFor(shown: string, content: string, previous: Uint8Array | undef
   if (isBinary(previous)) {
     return `Replace binary file ${shown} (${previous.length} bytes) with ${plural(splitLines(content).length, 'line')} of text.`
   }
+  const before = decodeText(previous).text
   const next = decodeText(encodeLike(content, previous)).text
-  const diff = unifiedDiff(decodeText(previous).text, next, {
-    oldLabel: `a/${shown}`,
-    newLabel: `b/${shown}`,
-  })
-  return diff === '' ? `No changes to ${shown}` : truncateDiff(diff, PREVIEW_DIFF_LINES)
+  const diff = unifiedDiff(before, next, { oldLabel: `a/${shown}`, newLabel: `b/${shown}` })
+  if (diff !== '') return truncateDiff(diff, PREVIEW_DIFF_LINES)
+  const change = invisibleChange(before, next)
+  return change === undefined
+    ? `No changes to ${shown}`
+    : `No line of ${shown} changes, but ${change}.`
 }
 
 export function createWriteTool(env: FsEnv): Tool {
