@@ -104,6 +104,8 @@ export interface PermissionVerdict {
   reason: string
   /** True when a non-overridable safety floor produced this verdict. */
   hardFloor?: boolean
+  /** True when the request is allowed because a remembered answer of a person said so, not the mode or a rule. */
+  answered?: boolean
 }
 
 export type RememberScope = 'session' | 'project'
@@ -117,8 +119,15 @@ export interface ApprovalAnswer {
 }
 
 export interface PermissionEngine {
-  /** Pure and synchronous. Paths in requests are absolute. */
-  evaluate(request: PermissionRequest): PermissionVerdict
+  /**
+   * Pure and synchronous. Paths in requests are absolute.
+   *
+   * `approved` lists the requests a person approved for the tool call in
+   * progress. A read found below an approved read is allowed when it asks for
+   * the same reason the approved one did; it still asks when the reason
+   * differs, such as a file that may hold secrets below an approved directory.
+   */
+  evaluate(request: PermissionRequest, approved?: readonly PermissionRequest[]): PermissionVerdict
   /** Records a user answer. Must never weaken a hard floor. */
   remember(
     request: PermissionRequest,
@@ -143,6 +152,19 @@ export interface ToolContext {
   cwd: string
   sessionId: string
   signal: AbortSignal
+  /**
+   * What the permission engine decides for a request right now, without
+   * asking anyone and knowing what a person approved for this call. Tools
+   * that find paths while running (search, listing) use it to leave out what
+   * their declared requests did not cover.
+   */
+  decide?: (request: PermissionRequest) => Decision
+  /**
+   * The requests the loop authorised for this call. A tool that resolves its
+   * path again in `execute` uses it to notice that the path now leads
+   * somewhere else.
+   */
+  granted?: readonly PermissionRequest[]
 }
 
 export interface ToolResult {

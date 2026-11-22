@@ -45,13 +45,13 @@ src/testing/      测试用内存替身
 
 `runTurn(deps, session, input, options)`：
 
-1. 追加 user 消息。
+1. 上一回合若因进程中断留下没有结果的工具调用，先为它们补上错误结果；然后追加 user 消息。
 2. 每一步：检查中止 → `shouldCompact` 为真则压缩 → 用 `session.messages()` 请求模型；遇到 `ContextOverflowError` 压缩一次后重试。
-3. 追加 assistant 消息和 usage 事件。没有工具调用则结束（`done` 或 `length`）。
+3. 追加 assistant 消息和 usage 事件。没有工具调用则结束（`done` 或 `length`）。响应因输出上限被截断（`length`）而带有工具调用时，这些调用不执行，各返回一条错误结果，让模型缩短后重试。
 4. 逐个执行工具调用（顺序执行）：解码 JSON → `tool.parse` → `tool.permissions` → 对每个请求 `evaluate`（`ask` 时问 `Approver`，带 `remember` 则调用 `permissions.remember`）→ `tool.execute` → 对 read/write 请求的路径调用 `context.onPathAccess`，把返回的文本追加到工具结果后面。
 5. 触达 `maxSteps`、`maxTurnTokens` 或被中止时结束。
 
-不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）。非 allow 的权限判定会写入日志。
+不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）；`onPathAccess` 返回的文本在截断之后追加，不会被截掉。压缩或请求期间被中止，回合以 `aborted` 结束。非 allow 的权限判定会写入日志。
 
 ### 投影（`src/core/projection.ts`）
 
@@ -105,6 +105,8 @@ src/testing/      测试用内存替身
 
 「本会话读过哪些文件」的状态保存在工具实例内，按 `ctx.sessionId` 区分。
 
+- grep 和 glob 只为搜索根目录声明权限请求；执行中发现的每个文件再用 `ctx.decide` 询问权限引擎，只返回判定为 allow 的，其余不返回，并在结果里说明略过了几个。循环把这次调用里由人批准的请求（当场批准或记住的答案）一并交给引擎：人批准了一个目录，只回答了引擎针对这个目录问的那一个问题，所以目录下因同一原因需要审批的文件算已批准；原因不同的仍需单独审批，例如项目外目录下的 `.env`、另有 ask 规则的子目录、指向目录之外的符号链接。
+
 ### tools/bash
 
 `createBashTool(options): Tool`、`sandboxStatus(options): Promise<SandboxStatus>`。
@@ -115,7 +117,7 @@ src/testing/      测试用内存替身
 - 超时和中止信号都要杀掉整个进程组（先 SIGTERM 后 SIGKILL），不留孤儿进程。
 - `permissions()` 返回一条 `{ kind: 'exec', command, cwd }`。
 - 沙箱（Linux，bubblewrap）：
-  - `workspace-write`：文件系统只读挂载，只有 `projectRoot`、`sandbox.writableRoots` 和私有 `/tmp` 可写；`<projectRoot>/.wanli` 保持只读；harness 的 `home` 目录不可写。
+  - `workspace-write`：文件系统只读挂载，只有 `projectRoot`、`sandbox.writableRoots` 和私有 `/tmp` 可写；`<projectRoot>/.wanli` 保持只读；harness 的 `home` 目录不可写；`<projectRoot>/.git/hooks` 和 `<projectRoot>/.git/config` 只读（它们会让 git 之后在沙箱外执行命令，且不出现在 diff 里），提交、分支、暂存区仍可写。
   - `read-only`：只有私有 `/tmp` 可写。
   - `sandbox.network` 为 false 时断网（`--unshare-net`）。
   - 隔离 PID 命名空间，父进程退出时一并结束。
@@ -132,6 +134,7 @@ src/testing/      测试用内存替身
 
 1. **硬性底线**（`hardFloor: true`，任何模式、规则、记住的回答都不能覆盖），以数据表形式集中定义：
    - 写入 harness `home`、`<projectRoot>/.wanli/`；
+   - 写入 git 钩子和仓库 git 配置（`.git/hooks/**`、`.git/config`，子模块的 `.git/modules/**` 下同样）；
    - 读写私钥等凭据文件（如 `~/.ssh/id_*`）；
    - 灾难性命令（如 `rm -rf /`、`rm -rf ~`、`mkfs`、写裸块设备、fork 炸弹）。
 2. 之后按「最后匹配生效」叠加三层：模式默认值 → 配置规则（`config.rules`，按顺序）→ 记住的回答。
@@ -151,6 +154,7 @@ src/testing/      测试用内存替身
 - 规则的 `match` 是 glob：对 read/write 匹配绝对路径（支持 `~` 和相对项目根的写法），对 exec 匹配命令行。`kind`、`tool` 为可选过滤条件。
 - 复合命令（`&&`、`||`、`;`、`|`、子 shell、`$()`、反引号）：`allow` 要求每个简单命令段都被允许；`deny` 和硬性底线只要任一段命中就生效。解析没有把握时不视为 allow。
 - 「已知只读命令」是保守的内置清单（如 `ls`、`cat`、`git status`、`git diff`），带重定向或不确定参数时不算。
+- 已知只读命令点名的文件同时按「读」判定一次（和重定向的文件一样），取两者中更严的：读规则 deny 的文件 `cat` 也读不了，要审批的会提示；批准并记住时，被问到的文件一并记为可读。
 - `remember`：`session` 只存内存；`project` 写入 `rememberedRulesFile`（YAML，原子写入，权限 0600）。泛化方式（精确命令还是前缀）在实现里定清楚并写进测试。对硬性底线调用 `remember` 不产生任何效果。
 - `evaluate` 必须同步、无副作用；`reason` 要让用户和模型都看得懂是哪条规则。
 - 测试：表驱动，覆盖每种模式 × 请求类别、规则顺序、复合命令、符号链接和 `..` 路径、底线不可覆盖、持久化往返。
@@ -199,3 +203,10 @@ src/testing/      测试用内存替身
 - 退出码：0 完成，1 出错，2 用法错误，130 被中止。
 - 不引入 TUI 框架；颜色遵守 `NO_COLOR` 和非 TTY。
 - 测试：注入假的 `App`（其他模块在并行开发中，不能依赖它们的实现）和内存输入输出。
+
+## 已知限制
+
+- **一个会话只能有一个写入者。** 追加前会比对文件大小，另一个进程写过就报 `session_conflict`；但比对和写入之间没有锁，两个进程在同一瞬间追加仍可能写出重复的 `seq`。不要同时在两个进程里续同一个会话。
+- **压缩的中间摘要不落日志。** 历史太长时摘要分多段生成，前一段的摘要会作为后一段请求的输入，日志里只有最终摘要（`compaction` 事件）和每次请求的 `usage`。主对话的每条模型输入仍可从日志重建，摘要请求不行。
+- **文件工具的路径检查和打开文件之间仍有极短的空档。** 执行时会重新解析路径，和循环授权的请求（`ctx.granted`）比对，不一致且权限引擎不直接放行就拒绝；但比对之后、打开文件之前再把路径换成符号链接仍会被跟过去。只有能同时在项目里跑命令的一方才能利用，而 bash 默认在沙箱里。
+- **读规则只管得到命令行上点名的文件。** `cat`、`head` 这类已知只读命令点名的文件会按读规则判定；通配符展开出来的文件、`grep -r` 之类递归读到的文件，以及 `python -c`、脚本等其他命令读什么都无法分析，只按命令规则判定。

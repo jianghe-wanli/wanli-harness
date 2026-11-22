@@ -98,7 +98,7 @@ export const DEFAULT_CONFIG: Config = {
   provider: {
     baseUrl: 'https://api.deepseek.com',
     apiKeyEnv: 'DEEPSEEK_API_KEY',
-    model: 'deepseek-chat',
+    model: 'deepseek-flash',
     contextWindow: 128_000,
     maxOutputTokens: 8_192,
     maxRetries: 4,

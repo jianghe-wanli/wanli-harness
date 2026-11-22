@@ -1,22 +1,16 @@
-import type { CompactionConfig } from '../core/config.ts'
-import { NotImplementedError } from '../core/errors.ts'
 import type { Compactor, SessionStore } from '../core/types.ts'
+import { createIncrementalCompactor, type CompactorOptions } from './compaction.ts'
+import { createJsonlSessionStore, type SessionStoreOptions } from './store.ts'
 
-export interface SessionStoreOptions {
-  /** Directory holding one append-only JSONL file per session. */
-  sessionsDir: string
-}
-
-export interface CompactorOptions {
-  config: CompactionConfig
-}
+export type { CompactorOptions } from './compaction.ts'
+export { SESSION_FORMAT_VERSION, type SessionStoreOptions } from './store.ts'
 
 /** JSONL session store. See docs/architecture.md#session. */
-export function createSessionStore(_options: SessionStoreOptions): SessionStore {
-  throw new NotImplementedError('createSessionStore')
+export function createSessionStore(options: SessionStoreOptions): SessionStore {
+  return createJsonlSessionStore(options)
 }
 
 /** Threshold-triggered incremental summariser. See docs/architecture.md#session. */
-export function createCompactor(_options: CompactorOptions): Compactor {
-  throw new NotImplementedError('createCompactor')
+export function createCompactor(options: CompactorOptions): Compactor {
+  return createIncrementalCompactor(options)
 }

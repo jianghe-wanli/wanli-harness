@@ -12,7 +12,7 @@ import { DEFAULT_CONFIG } from './config.ts'
 import { ContextOverflowError } from './errors.ts'
 import { runTurn, type LoopDeps } from './loop.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from './tool.ts'
-import type { AgentEvent, Compactor, Message, ToolCall } from './types.ts'
+import type { AgentEvent, Compactor, Message, PermissionVerdict, Tool, ToolCall } from './types.ts'
 
 const echo = defineTool<{ text: string }>({
   spec: {
@@ -21,7 +21,9 @@ const echo = defineTool<{ text: string }>({
     parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
   },
   parse: (raw) => ({ text: requireString(asObject(raw), 'text') }),
-  permissions: (args) => [{ kind: 'read', tool: 'echo', path: `/workspace/${args.text}` }],
+  permissions: (args) => [
+    { kind: 'read', tool: 'echo', path: `/workspace/${(args as { text: string }).text}` },
+  ],
   execute: async (args) => ({ content: `echo:${args.text}` }),
 })
 
@@ -189,6 +191,138 @@ describe('runTurn', () => {
     expect(content.length).toBeLessThan(200)
   })
 
+  it('keeps nested context notes whole when the tool output is capped', async () => {
+    const note = `note ${'n'.repeat(300)}`
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'x'.repeat(500) })] }, { text: 'ok' }],
+      {
+        limits: { ...DEFAULT_CONFIG.limits, maxToolResultChars: 100 },
+        context: { ...noContext, onPathAccess: async () => note },
+      },
+    )
+    await run('go')
+    const content = toolMessages(session.messages())[0]!.content
+    expect(content).toContain('characters truncated')
+    expect(content.endsWith(`\n\n${note}`)).toBe(true)
+  })
+
+  it('does not run tool calls cut off by the output limit and lets the model retry', async () => {
+    let executed = 0
+    const counting: Tool = {
+      ...echo,
+      spec: { ...echo.spec, name: 'counting' },
+      execute: async () => {
+        executed += 1
+        return { content: 'ran' }
+      },
+    }
+    const { run, session } = setup(
+      [
+        { toolCalls: [call('c1', 'counting', '{"text":"par')], finishReason: 'length' },
+        { toolCalls: [call('c2', 'counting', '{}')], finishReason: 'length' },
+        { text: 'ok' },
+      ],
+      { tools: new ToolRegistry([counting]) },
+    )
+    const result = await run('go')
+
+    expect(executed).toBe(0)
+    expect(result).toMatchObject({ reason: 'done', steps: 3 })
+    const results = toolMessages(session.messages())
+    expect(results.map((message) => message.toolCallId)).toEqual(['c1', 'c2'])
+    for (const message of results) {
+      expect(message).toMatchObject({ isError: true })
+      expect(message.content).toContain('output limit')
+    }
+  })
+
+  it('tells a tool which requests were authorised for the call', async () => {
+    let granted: unknown
+    const probe: Tool = {
+      ...echo,
+      permissions: () => [{ kind: 'read', tool: 'echo', path: '/workspace/a' }],
+      execute: async (_args, ctx) => {
+        granted = ctx.granted
+        return { content: 'ok' }
+      },
+    }
+    const { run } = setup([{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }], {
+      tools: new ToolRegistry([probe]),
+    })
+    await run('go')
+    expect(granted).toEqual([{ kind: 'read', tool: 'echo', path: '/workspace/a' }])
+  })
+
+  it('tells the permission engine what a person approved when a tool asks about a path it found', async () => {
+    const seen: unknown[] = []
+    const probe: Tool = {
+      ...echo,
+      permissions: (args) => [
+        { kind: 'read', tool: 'echo', path: `/workspace/${(args as { text: string }).text}` },
+      ],
+      execute: async (_args, ctx) => {
+        ctx.decide?.({ kind: 'read', tool: 'echo', path: '/workspace/found' })
+        return { content: 'ok' }
+      },
+    }
+    const verdicts: Record<string, PermissionVerdict> = {
+      '/workspace/policy': { decision: 'allow', reason: 'rule' },
+      '/workspace/remembered': { decision: 'allow', reason: 'answer', answered: true },
+      '/workspace/asked': { decision: 'ask', reason: 'mode' },
+    }
+    const { run } = setup(
+      [
+        {
+          toolCalls: ['policy', 'remembered', 'asked'].map((text, index) =>
+            call(`c${index}`, 'echo', { text }),
+          ),
+        },
+        { text: 'ok' },
+      ],
+      {
+        tools: new ToolRegistry([probe]),
+        permissions: {
+          evaluate: (request, approved) => {
+            if (request.kind === 'exec') return { decision: 'deny', reason: 'no' }
+            if (request.path !== '/workspace/found')
+              return verdicts[request.path] as PermissionVerdict
+            seen.push(approved)
+            return { decision: 'ask', reason: 'mode' }
+          },
+          remember: async () => {},
+        },
+        approver: { ask: async () => ({ decision: 'allow' }) },
+      },
+    )
+    await run('go')
+    expect(seen).toEqual([
+      [],
+      [{ kind: 'read', tool: 'echo', path: '/workspace/remembered' }],
+      [{ kind: 'read', tool: 'echo', path: '/workspace/asked' }],
+    ])
+  })
+
+  it('lets a tool ask what the permission engine decides for a path it found', async () => {
+    let seen: string | undefined
+    const probe: Tool = {
+      ...echo,
+      execute: async (_args, ctx) => {
+        seen = ctx.decide?.({ kind: 'read', tool: 'echo', path: '/workspace/found' })
+        return { content: 'ok' }
+      },
+    }
+    const { run } = setup([{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }], {
+      tools: new ToolRegistry([probe]),
+      permissions: new StaticPermissions((request) =>
+        request.kind !== 'exec' && request.path === '/workspace/found'
+          ? { decision: 'deny', reason: 'found' }
+          : { decision: 'allow', reason: 'rest' },
+      ),
+    })
+    await run('go')
+    expect(seen).toBe('deny')
+  })
+
   it('stops at maxSteps', async () => {
     const loopForever = () => ({ toolCalls: [call('c', 'echo', { text: 'a' })] })
     const { run } = setup([loopForever, loopForever, loopForever], {
@@ -230,6 +364,35 @@ describe('runTurn', () => {
     expect(results[1]).toMatchObject({ isError: true })
   })
 
+  it('answers tool calls left without a result by an earlier crash before starting the turn', async () => {
+    const { run, session, llm } = setup([{ text: 'ok' }])
+    await session.append({ type: 'message', message: { role: 'user', content: 'earlier' } })
+    await session.append({
+      type: 'message',
+      message: {
+        role: 'assistant',
+        content: '',
+        toolCalls: [call('c1', 'echo', { text: 'a' }), call('c2', 'echo', { text: 'b' })],
+      },
+    })
+    await session.append({
+      type: 'message',
+      message: { role: 'tool', toolCallId: 'c1', name: 'echo', content: 'echo:a' },
+    })
+    await run('continue')
+
+    const sent = llm.requests[0]!.messages
+    expect(sent.map((message) => message.role)).toEqual([
+      'user',
+      'assistant',
+      'tool',
+      'tool',
+      'user',
+    ])
+    expect(sent[3]).toMatchObject({ role: 'tool', toolCallId: 'c2', isError: true })
+    expect(sent[3]!.content).toContain('stopped before this tool call finished')
+  })
+
   it('compacts before the request when the compactor asks for it', async () => {
     let compactions = 0
     const compactor: Compactor = {
@@ -250,6 +413,21 @@ describe('runTurn', () => {
     expect(compactions).toBe(1)
     expect(events.some((event) => event.type === 'compaction')).toBe(true)
     expect(llm.requests[0]!.messages[0]!.content).toContain('earlier work')
+  })
+
+  it('ends the turn as aborted when the signal fires during compaction', async () => {
+    const controller = new AbortController()
+    const compactor: Compactor = {
+      shouldCompact: () => true,
+      compact: async () => {
+        controller.abort()
+        throw new Error('summary request aborted')
+      },
+    }
+    const { run, llm } = setup([{ text: 'never sent' }], { compactor })
+
+    expect(await run('go', controller.signal)).toMatchObject({ reason: 'aborted' })
+    expect(llm.requests).toHaveLength(0)
   })
 
   it('compacts and retries once on context overflow', async () => {
