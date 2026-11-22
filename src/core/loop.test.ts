@@ -254,10 +254,10 @@ describe('runTurn', () => {
   })
 
   it('ends the turn as empty when the reminder gets no answer either', async () => {
-    const { run, events } = setup([{ text: '  \n' }, {}])
+    const { run, events } = setup([{}, { text: '  \n' }])
     const result = await run('go')
 
-    expect(result).toMatchObject({ reason: 'empty', steps: 2 })
+    expect(result).toMatchObject({ reason: 'empty', text: '', steps: 2 })
     expect(events.at(-1)).toEqual({ type: 'turn_end', reason: 'empty' })
   })
 
