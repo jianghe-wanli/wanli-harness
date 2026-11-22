@@ -1,6 +1,5 @@
 import { errorMessage } from '../../core/errors.ts'
 import type { ToolContext, ToolResult } from '../../core/types.ts'
-import { join } from 'node:path'
 import { displayPath, resolveToolPath } from './paths.ts'
 import type { ReadTracker } from './state.ts'
 
@@ -52,10 +51,10 @@ export function movedTarget(shown: string): ToolResult {
 
 /**
  * A search is authorised by its root alone. A file found below it is shown
- * only if reading it is allowed outright, or needs no more approval than an
- * ordinary file there does, which approving the search covered. Anything
- * stricter (a deny rule, a sensitive file inside an allowed directory) is
- * left out.
+ * if reading it is allowed outright, or if it needs asking and a person
+ * approved the search of this root, now or by a remembered answer. Anything
+ * else (a deny rule, a file that needs asking below a root nobody was asked
+ * about) is left out.
  */
 export function visibleUnder(
   ctx: ToolContext,
@@ -64,16 +63,13 @@ export function visibleUnder(
 ): (path: string) => boolean {
   const decide = ctx.decide
   if (decide === undefined) return () => true
-  // Judged on an ordinary file inside the root, not on the root itself: a
-  // remembered approval of the root allows the root's own path only.
-  const ordinary = decide({ kind: 'read', tool, path: join(root, ORDINARY_FILE) })
+  const approved =
+    ctx.approved?.some((request) => request.kind === 'read' && request.path === root) === true
   return (path) => {
     const decision = decide({ kind: 'read', tool, path })
-    return decision === 'allow' || (decision === 'ask' && ordinary === 'ask')
+    return decision === 'allow' || (decision === 'ask' && approved)
   }
 }
-
-const ORDINARY_FILE = 'wanli-ordinary-file'
 
 export function hiddenNote(count: number): string {
   const left =

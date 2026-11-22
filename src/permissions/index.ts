@@ -144,6 +144,8 @@ const RANK: Record<Decision, number> = { allow: 0, ask: 1, deny: 2 }
 interface Outcome {
   decision: Decision
   reason: string
+  /** A remembered allow turned an ask into this outcome. */
+  answered?: boolean
 }
 
 interface CompiledRule {
@@ -267,9 +269,17 @@ export async function createPermissionEngine(
       outcome = {
         decision: answer.action,
         reason: `remembered answer (${describeAnswer(answer)}) matched`,
+        answered: answer.action === 'allow',
       }
     }
     return outcome
+  }
+
+  /** The strictest outcome; when that is an allow, it is `answered` if any part needed an answer. */
+  function combine<T extends Outcome>(outcomes: readonly T[]): T {
+    const outcome = strictest(outcomes)
+    const answered = outcome.decision === 'allow' && outcomes.some((part) => part.answered === true)
+    return { ...outcome, answered }
   }
 
   function floorVerdict(hit: FloorHit, subject: string): PermissionVerdict {
@@ -282,7 +292,11 @@ export async function createPermissionEngine(
 
   function finish(outcome: Outcome, subject: string): PermissionVerdict {
     const reason = outcome.reason.charAt(0).toUpperCase() + outcome.reason.slice(1)
-    return { decision: outcome.decision, reason: `${reason}: ${subject}` }
+    return {
+      decision: outcome.decision,
+      reason: `${reason}: ${subject}`,
+      ...(outcome.answered === true ? { answered: true } : {}),
+    }
   }
 
   // ───────────────────────── read / write ─────────────────────────
@@ -298,7 +312,7 @@ export async function createPermissionEngine(
     const hit = pathFloorHit(floors, forms, [request.kind])
     if (hit !== undefined) return floorVerdict(hit, hit.path)
 
-    const outcome = strictest(
+    const outcome = combine(
       forms.map((form) => {
         const category = pathCategory(request.kind, form)
         const ruled = applyRules(modeDefault(category), request, (r) => r.matchesPath(form), true)
@@ -535,7 +549,7 @@ export async function createPermissionEngine(
       else outcomes.unshift(entry)
     }
 
-    const outcome = strictest(outcomes)
+    const outcome = combine(outcomes)
     return finish(outcome, outcome.subject)
   }
 
@@ -558,6 +572,7 @@ export async function createPermissionEngine(
     return {
       decision: verdict.decision,
       reason: `the command redirects to or from a file (${verdict.reason})`,
+      ...(verdict.answered === true ? { answered: true } : {}),
     }
   }
 

@@ -12,7 +12,7 @@ import { DEFAULT_CONFIG } from './config.ts'
 import { ContextOverflowError } from './errors.ts'
 import { runTurn, type LoopDeps } from './loop.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from './tool.ts'
-import type { AgentEvent, Compactor, Message, Tool, ToolCall } from './types.ts'
+import type { AgentEvent, Compactor, Message, PermissionVerdict, Tool, ToolCall } from './types.ts'
 
 const echo = defineTool<{ text: string }>({
   spec: {
@@ -21,7 +21,9 @@ const echo = defineTool<{ text: string }>({
     parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
   },
   parse: (raw) => ({ text: requireString(asObject(raw), 'text') }),
-  permissions: (args) => [{ kind: 'read', tool: 'echo', path: `/workspace/${args.text}` }],
+  permissions: (args) => [
+    { kind: 'read', tool: 'echo', path: `/workspace/${(args as { text: string }).text}` },
+  ],
   execute: async (args) => ({ content: `echo:${args.text}` }),
 })
 
@@ -249,6 +251,52 @@ describe('runTurn', () => {
     })
     await run('go')
     expect(granted).toEqual([{ kind: 'read', tool: 'echo', path: '/workspace/a' }])
+  })
+
+  it('tells a tool which of those requests a person approved', async () => {
+    const seen: unknown[] = []
+    const probe: Tool = {
+      ...echo,
+      permissions: (args) => [
+        { kind: 'read', tool: 'echo', path: `/workspace/${(args as { text: string }).text}` },
+      ],
+      execute: async (_args, ctx) => {
+        seen.push(ctx.approved)
+        return { content: 'ok' }
+      },
+    }
+    const verdicts: Record<string, PermissionVerdict> = {
+      '/workspace/policy': { decision: 'allow', reason: 'rule' },
+      '/workspace/remembered': { decision: 'allow', reason: 'answer', answered: true },
+      '/workspace/asked': { decision: 'ask', reason: 'mode' },
+    }
+    const { run } = setup(
+      [
+        {
+          toolCalls: ['policy', 'remembered', 'asked'].map((text, index) =>
+            call(`c${index}`, 'echo', { text }),
+          ),
+        },
+        { text: 'ok' },
+      ],
+      {
+        tools: new ToolRegistry([probe]),
+        permissions: {
+          evaluate: (request) =>
+            request.kind === 'exec'
+              ? { decision: 'deny', reason: 'no' }
+              : (verdicts[request.path] as PermissionVerdict),
+          remember: async () => {},
+        },
+        approver: { ask: async () => ({ decision: 'allow' }) },
+      },
+    )
+    await run('go')
+    expect(seen).toEqual([
+      [],
+      [{ kind: 'read', tool: 'echo', path: '/workspace/remembered' }],
+      [{ kind: 'read', tool: 'echo', path: '/workspace/asked' }],
+    ])
   })
 
   it('lets a tool ask what the permission engine decides for a path it found', async () => {

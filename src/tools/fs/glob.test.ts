@@ -1,6 +1,7 @@
 import { mkdirSync, symlinkSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { ToolContext } from '../../core/types.ts'
 import { createSandbox, type Sandbox } from './testkit.ts'
 
 let box: Sandbox
@@ -126,15 +127,21 @@ describe('glob', () => {
     expect(() => box.requests('glob', { pattern: '' })).toThrow(/must not be empty/)
   })
 
-  it('shows the files of a root whose approval was remembered for the root only', async () => {
+  it('shows files that need asking only below a root a person approved', async () => {
     aged('src/a.ts')
     const tool = box.tools.find((candidate) => candidate.spec.name === 'glob')!
-    const result = await tool.execute(tool.parse({ pattern: '**/*.ts' }), {
-      ...box.ctx(),
-      decide: (request) =>
-        request.kind !== 'exec' && request.path === box.project ? 'allow' : 'ask',
-    })
-    expect(result.content).toBe('src/a.ts')
+    // A remembered approval makes the root itself "allow" while the files below it still ask.
+    const decide: ToolContext['decide'] = (request) =>
+      request.kind !== 'exec' && request.path === box.project ? 'allow' : 'ask'
+    const find = (approved: ToolContext['approved']) =>
+      tool.execute(tool.parse({ pattern: '**/*.ts' }), { ...box.ctx(), decide, approved })
+
+    const approved = await find([{ kind: 'read', tool: 'glob', path: box.project }])
+    expect(approved.content).toBe('src/a.ts')
+
+    const allowedByPolicy = await find([])
+    expect(allowedByPolicy.content).not.toContain('src/a.ts')
+    expect(allowedByPolicy.content).toContain('1 file was left out')
   })
 
   it('leaves out files below the root that need stricter approval than the root', async () => {

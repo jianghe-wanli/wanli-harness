@@ -180,14 +180,19 @@ export async function runTurn(
       return fail(`Invalid arguments for "${call.name}": ${errorMessage(error)}`)
     }
 
+    const approved: PermissionRequest[] = []
     for (const request of requests) {
-      const denial = await authorize(request)
-      if (denial !== undefined) return fail(denial)
+      const outcome = await authorize(request)
+      if (typeof outcome !== 'string') return fail(outcome.denial)
+      if (outcome === 'person') approved.push(request)
     }
 
     let result: ToolResult
     try {
-      result = capResult(await tool.execute(args, { ...toolContext, granted: requests }), maxChars)
+      result = capResult(
+        await tool.execute(args, { ...toolContext, granted: requests, approved }),
+        maxChars,
+      )
     } catch (error) {
       if (signal.aborted) return fail(INTERRUPTED)
       return fail(`Tool "${call.name}" failed: ${errorMessage(error)}`)
@@ -207,22 +212,24 @@ export async function runTurn(
     return { ...result, content: [result.content, ...notes].join('\n\n') }
   }
 
-  /** Returns a denial message, or `undefined` when the request may proceed. */
-  async function authorize(request: PermissionRequest): Promise<string | undefined> {
+  /** Tells who let the request through, the mode and rules or a person, or why it may not proceed. */
+  async function authorize(
+    request: PermissionRequest,
+  ): Promise<'policy' | 'person' | { denial: string }> {
     const verdict = deps.permissions.evaluate(request)
-    if (verdict.decision === 'allow') return undefined
+    if (verdict.decision === 'allow') return verdict.answered === true ? 'person' : 'policy'
 
     if (verdict.decision === 'deny') {
       await session.append({ type: 'permission', request, verdict })
       emit({ type: 'permission', request, verdict })
-      return `Permission denied: ${verdict.reason}`
+      return { denial: `Permission denied: ${verdict.reason}` }
     }
 
     let answer
     try {
       answer = await deps.approver.ask(request, verdict, signal)
     } catch (error) {
-      if (signal.aborted) return INTERRUPTED
+      if (signal.aborted) return { denial: INTERRUPTED }
       throw error
     }
     if (answer.remember !== undefined) {
@@ -230,9 +237,9 @@ export async function runTurn(
     }
     await session.append({ type: 'permission', request, verdict, answer })
     emit({ type: 'permission', request, verdict, answer })
-    if (answer.decision === 'allow') return undefined
+    if (answer.decision === 'allow') return 'person'
     const feedback = answer.feedback ? ` User feedback: ${answer.feedback}` : ''
-    return `Permission denied by the user.${feedback}`
+    return { denial: `Permission denied by the user.${feedback}` }
   }
 }
 

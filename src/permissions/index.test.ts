@@ -452,6 +452,17 @@ describe('read rules and shell commands that read files', () => {
   })
 })
 
+describe('verdicts allowed by a remembered answer', () => {
+  it('are marked, so they can be told from what the mode or a rule allows', async () => {
+    const subject = await engine('default')
+    const outside = read(`${userHome}/notes/todo.md`)
+    expect(subject.evaluate(outside).decision).toBe('ask')
+    await subject.remember(outside, 'allow', 'session')
+    expect(subject.evaluate(outside)).toMatchObject({ decision: 'allow', answered: true })
+    expect(subject.evaluate(read(`${project}/src/a.ts`)).answered).toBeUndefined()
+  })
+})
+
 describe('known read-only commands', () => {
   it.each<[string, Decision]>([
     ['ls -la src', 'allow'],

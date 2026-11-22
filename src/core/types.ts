@@ -104,6 +104,8 @@ export interface PermissionVerdict {
   reason: string
   /** True when a non-overridable safety floor produced this verdict. */
   hardFloor?: boolean
+  /** True when the request is allowed because a remembered answer of a person said so, not the mode or a rule. */
+  answered?: boolean
 }
 
 export type RememberScope = 'session' | 'project'
@@ -155,6 +157,11 @@ export interface ToolContext {
    * somewhere else.
    */
   granted?: readonly PermissionRequest[]
+  /**
+   * Those of `granted` that a person approved, now or by a remembered answer,
+   * rather than the mode or a rule allowing them.
+   */
+  approved?: readonly PermissionRequest[]
 }
 
 export interface ToolResult {

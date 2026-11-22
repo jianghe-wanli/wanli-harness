@@ -29,8 +29,11 @@ describe.each(engines)('grep with $engine', ({ rgPath, available }) => {
       box.file('config/secrets.ts', 'TOKEN=alpha-secret\n')
       box.file('src/private/key.ts', 'const alpha = "denied"\n')
       const tool = box.tools.find((candidate) => candidate.spec.name === 'grep')!
-      const search = (decide: ToolContext['decide'], args: Record<string, unknown>) =>
-        tool.execute(tool.parse(args), { ...box.ctx(), decide })
+      const search = (
+        decide: ToolContext['decide'],
+        args: Record<string, unknown>,
+        approved: ToolContext['approved'] = [],
+      ) => tool.execute(tool.parse(args), { ...box.ctx(), decide, approved })
       const strict: ToolContext['decide'] = (request) =>
         request.kind === 'exec' || request.path.endsWith('secrets.ts')
           ? 'ask'
@@ -44,15 +47,20 @@ describe.each(engines)('grep with $engine', ({ rgPath, available }) => {
       expect(result.content).not.toContain('denied')
       expect(result.content).toContain('2 files were left out')
 
-      // The user approved the search of a root that itself needed asking: files needing the same approval show.
-      const approvedRoot = await search(
-        (request) =>
-          request.kind !== 'exec' && request.path.includes('/private/') ? 'deny' : 'ask',
-        { pattern: 'alpha', glob: '**/*.ts' },
-      )
+      // A person approved the search of this root: files that need asking show, denied ones do not.
+      const asking: ToolContext['decide'] = (request) =>
+        request.kind !== 'exec' && request.path.includes('/private/') ? 'deny' : 'ask'
+      const approvedRoot = await search(asking, { pattern: 'alpha', glob: '**/*.ts' }, [
+        { kind: 'read', tool: 'grep', path: box.project },
+      ])
       expect(approvedRoot.content).toContain('alpha-secret')
       expect(approvedRoot.content).not.toContain('denied')
       expect(approvedRoot.content).toContain('1 file was left out')
+
+      // Nobody was asked about the root, so a verdict of "ask" for every file below it shows nothing.
+      const unapproved = await search(asking, { pattern: 'alpha', glob: '**/*.ts' })
+      expect(unapproved.content).not.toContain('alpha')
+      expect(unapproved.content).toContain('files were left out')
 
       // Naming the file itself goes through its own permission request, so nothing is filtered.
       const direct = await search(strict, { pattern: 'alpha', path: 'config/secrets.ts' })
