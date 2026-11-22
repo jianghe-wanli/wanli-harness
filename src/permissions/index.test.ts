@@ -717,6 +717,13 @@ describe('remembered answers', () => {
     expect(readdirSync(join(rememberedFile, '..'))).toEqual(['permissions.yaml'])
   })
 
+  it('saves a project answer for parts already allowed for the session', async () => {
+    const subject = await engine()
+    await subject.remember(exec('make a > a.log'), 'allow', 'session')
+    await subject.remember(exec('make a > a.log && make b'), 'allow', 'project')
+    expect((await engine()).evaluate(exec('make a > a.log && make b')).decision).toBe('allow')
+  })
+
   it('remembers a denial for exactly that command line', async () => {
     const subject = await engine('yolo')
     await subject.remember(exec('npm test && git push'), 'deny', 'session')

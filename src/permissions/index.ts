@@ -457,6 +457,7 @@ export async function createPermissionEngine(
     request: Extract<PermissionRequest, { kind: 'exec' }>,
     segment: Segment,
     confident: boolean,
+    withAnswers = true,
   ): Outcome {
     const { command } = segment
     const readOnly = confident && isKnownReadOnly(segment)
@@ -468,6 +469,7 @@ export async function createPermissionEngine(
       (rule) => [...texts].some((text) => rule.matchesCommand(text)),
       confident,
     )
+    if (!withAnswers) return ruled
     return applyAnswers(ruled, (answer) => answerMatchesCommand(answer, command), confident)
   }
 
@@ -574,14 +576,14 @@ export async function createPermissionEngine(
     if (!parsed.confident || cwd === undefined) return []
     return segments.flatMap((segment) => {
       const additions: RememberedAnswer[] = []
-      if (segmentOutcome(request, segment, true).decision !== 'allow') {
+      // Judged without earlier answers: a session answer must not hide this one from the project file.
+      if (segmentOutcome(request, segment, true, false).decision !== 'allow') {
         additions.push(generaliseCommand(segment.command))
       }
       for (const redirect of segment.command.redirects) {
         if (isHarmlessRedirect(redirect) || redirect.target.dynamic || segment.cwd === undefined) {
           continue
         }
-        if (redirectOutcome(request.tool, redirect, segment.cwd).decision === 'allow') continue
         const kind = redirect.op.includes('>') ? 'write' : 'read'
         for (const path of allPathForms(redirect.target.text, userHome, segment.cwd)) {
           additions.push({ action: 'allow', kind, path })
