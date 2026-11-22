@@ -9,6 +9,8 @@ export interface HttpOptions {
   fetch: typeof fetch
   /** Largest response body or SSE event accepted, in characters. */
   maxMessageChars: number
+  /** Blanks out secrets in text the server or the platform supplied, before it is shortened. */
+  redact: (text: string) => string
 }
 
 const SESSION_ID = /^[\x21-\x7e]{1,1024}$/
@@ -66,6 +68,12 @@ export class HttpTransport implements Transport {
     if (url === undefined || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
       throw new McpError('mcp_config', 'the url must be an http:// or https:// address')
     }
+    if (url.username !== '' || url.password !== '') {
+      throw new McpError(
+        'mcp_config',
+        'the url must not carry a user name or password; send credentials in "headers"',
+      )
+    }
     for (const [name, value] of Object.entries(options.headers)) {
       try {
         new Headers([[name, value]])
@@ -102,7 +110,10 @@ export class HttpTransport implements Transport {
         redirect: 'manual',
       })
     } catch (error) {
-      throw new McpError('mcp_transport', `the request failed: ${fetchFailure(error)}`)
+      throw new McpError(
+        'mcp_transport',
+        `the request failed: ${this.#options.redact(fetchFailure(error))}`,
+      )
     }
 
     if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
@@ -212,7 +223,9 @@ export class HttpTransport implements Transport {
     try {
       const body: unknown = JSON.parse(await readText(response, ERROR_BODY_CHARS))
       const error = (body as { error?: { message?: unknown } } | null)?.error
-      if (typeof error?.message === 'string') detail = `: ${oneLine(error.message, 200)}`
+      if (typeof error?.message === 'string') {
+        detail = `: ${oneLine(this.#options.redact(error.message), 200)}`
+      }
     } catch {
       // Only a JSON-RPC error is worth quoting; an HTML error page is not.
     }

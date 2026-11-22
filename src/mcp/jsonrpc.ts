@@ -46,6 +46,13 @@ interface Pending {
 
 const MAX_ERROR_TEXT = 300
 
+export interface RpcClientOptions {
+  /** Limit for sending a notification or a reply, which have no answer to wait for. */
+  sendTimeoutMs: number
+  /** Blanks out secrets in text a server supplied, before it is shortened. */
+  redact: (text: string) => string
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -59,10 +66,12 @@ export class RpcClient {
   readonly #transport: Transport
   readonly #pending = new Map<number, Pending>()
   #nextId = 1
+  readonly #options: RpcClientOptions
   #closed: string | undefined
 
-  constructor(transport: Transport) {
+  constructor(transport: Transport, options: RpcClientOptions) {
     this.#transport = transport
+    this.#options = options
     transport.onMessage = (message) => this.#receive(message)
     transport.onClose = (reason) => this.#closeWith(reason)
   }
@@ -124,15 +133,35 @@ export class RpcClient {
     })
   }
 
-  /** Sends a notification: nothing comes back. */
-  async notify(method: string, params?: unknown): Promise<void> {
+  /** Sends a notification: nothing comes back. Gives up after `timeoutMs`. */
+  async notify(method: string, params?: unknown, timeoutMs?: number): Promise<void> {
     if (this.#closed !== undefined) throw new McpError('mcp_disconnected', this.#closed)
     const message: JsonRpcMessage = { jsonrpc: '2.0', method }
     if (params !== undefined) message.params = params
+    await this.#send(message, `"${method}"`, timeoutMs ?? this.#options.sendTimeoutMs)
+  }
+
+  /** Sends a message nothing answers; a server that does not take it must not hold the caller up. */
+  async #send(message: JsonRpcMessage, what: string, timeoutMs: number): Promise<void> {
+    const exchange = new AbortController()
+    let timer: NodeJS.Timeout | undefined
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new McpError('mcp_timeout', `the server did not take ${what} within ${timeoutMs} ms`),
+        )
+        exchange.abort()
+      }, timeoutMs)
+    })
+    const sent = this.#transport.send(message, exchange.signal)
+    // Loses the race when the timer fires first; the rejection that follows the abort is expected.
+    sent.catch(() => undefined)
     try {
-      await this.#transport.send(message)
+      await Promise.race([sent, expired])
     } catch (error) {
       throw asMcpError(error)
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -154,7 +183,7 @@ export class RpcClient {
       const code = typeof message.error.code === 'number' ? message.error.code : 0
       const text =
         typeof message.error.message === 'string'
-          ? oneLine(message.error.message, MAX_ERROR_TEXT)
+          ? oneLine(this.#options.redact(message.error.message), MAX_ERROR_TEXT)
           : 'no message'
       pending.reject(new McpError('mcp_rpc', text === '' ? 'no message' : text, code))
     } else if ('result' in message) {
@@ -170,7 +199,8 @@ export class RpcClient {
       method === 'ping'
         ? { jsonrpc: '2.0', id, result: {} }
         : { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }
-    if (this.#closed === undefined) this.#transport.send(reply).catch(() => undefined)
+    if (this.#closed !== undefined) return
+    this.#send(reply, 'a reply', this.#options.sendTimeoutMs).catch(() => undefined)
   }
 
   #closeWith(reason: string): void {

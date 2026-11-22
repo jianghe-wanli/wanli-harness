@@ -436,6 +436,47 @@ describe('secrets', () => {
     expect(error).not.toContain('literal-secret-9')
   })
 
+  it('leaves no part of a value the server logs across the point where the log is cut', async () => {
+    for (const padding of [280, 290, 295, 299]) {
+      const hub = await connect(
+        {
+          s: fake(
+            { initialize: 'exit', stderr: `${'e'.repeat(padding)}${secret}\n` },
+            { env: { API_TOKEN: '${WANLI_SECRET}' } },
+          ),
+        },
+        { env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', WANLI_SECRET: secret } },
+      )
+      const error = hub.status()[0]?.error ?? ''
+      expect(error).toContain('eeee')
+      expect(error).not.toMatch(/tok-|5ecr3t|value-xyz/)
+    }
+  })
+
+  it('leaves no part of a value a JSON-RPC error repeats across the point where it is cut', async () => {
+    const message = `${'m'.repeat(290)} ${secret}`
+    const hub = await connect(
+      {
+        s: fake({ initialize: 'error', errorMessage: message }, { env: { T: '${WANLI_SECRET}' } }),
+      },
+      { env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', WANLI_SECRET: secret } },
+    )
+    const error = hub.status()[0]?.error ?? ''
+    expect(error).toContain('mmmm')
+    expect(error).not.toMatch(/tok-|5ecr3t/)
+  })
+
+  it('does not quote a value the server cannot be started with', async () => {
+    const hub = await connect(
+      { s: fake({}, { env: { API_TOKEN: 'bad\0${WANLI_SECRET}', OTHER: 'literal-secret-9' } }) },
+      { env: { PATH: process.env.PATH, WANLI_SECRET: secret } },
+    )
+    const [status] = hub.status()
+    expect(status?.state).toBe('failed')
+    expect(status?.error).not.toContain(secret)
+    expect(status?.error).not.toContain('literal-secret-9')
+  })
+
   it('blanks out a configured value a tool result repeats', async () => {
     const hub = await connect(
       { s: fake({ pages: tools('env', 'echo') }, { env: { API_TOKEN: '${WANLI_SECRET}' } }) },

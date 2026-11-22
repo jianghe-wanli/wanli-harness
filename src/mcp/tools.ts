@@ -128,9 +128,13 @@ function placeholder(block: Record<string, unknown>): string {
 
 /**
  * Turns a `tools/call` result into model-visible text: text blocks joined,
- * everything else as a one-line placeholder, cut to `maxChars`.
+ * everything else as a one-line placeholder, secrets blanked out, cut to `maxChars`.
  */
-export function renderResult(result: unknown, maxChars: number): ToolResult {
+export function renderResult(
+  result: unknown,
+  maxChars: number,
+  redact: (text: string) => string = (text) => text,
+): ToolResult {
   const object = isObject(result) ? result : {}
   const blocks = Array.isArray(object.content) ? object.content : []
   const parts: string[] = []
@@ -149,7 +153,8 @@ export function renderResult(result: unknown, maxChars: number): ToolResult {
       // Falls through to the note about an empty result.
     }
   }
-  let content = parts.join('\n')
+  // Before cutting: a secret cut in half would no longer be recognised.
+  let content = redact(parts.join('\n'))
   if (content === '') content = '(The tool returned no text.)'
   if (content.length > maxChars) {
     const omitted = content.length - maxChars

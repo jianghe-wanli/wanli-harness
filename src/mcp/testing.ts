@@ -15,6 +15,8 @@ interface Scenario {
   pages?: unknown[][]
   protocolVersion?: string
   initialize?: 'hang' | 'error' | 'exit' | 'garbage'
+  /** Message of the error `initialize: 'error'` answers with. */
+  errorMessage?: string
   noToolsCapability?: boolean
   /** Repeats the same cursor for ever. */
   endlessPages?: boolean
@@ -109,7 +111,11 @@ lines.on('line', (line) => {
     if (scenario.initialize === 'exit') return process.exit(7)
     if (scenario.initialize === 'garbage') return reply(id, { hello: 'world' })
     if (scenario.initialize === 'error') {
-      return send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Not today' } })
+      return send({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32600, message: scenario.errorMessage ?? 'Not today' },
+      })
     }
     return reply(id, {
       protocolVersion: scenario.protocolVersion ?? params.protocolVersion,

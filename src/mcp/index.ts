@@ -4,7 +4,7 @@ import type { McpServerStatus, Tool, ToolResult } from '../core/types.ts'
 import { McpError, oneLine } from './errors.ts'
 import { HttpTransport } from './http.ts'
 import { RpcClient, type Transport } from './jsonrpc.ts'
-import { createRedactor, expandValues, type Redactor } from './secrets.ts'
+import { createRedactor, expandValues, urlSecrets, type Redactor } from './secrets.ts'
 import { StdioTransport } from './stdio.ts'
 import {
   MAX_RESULT_CHARS,
@@ -74,10 +74,16 @@ function timeoutOf(config: McpServerConfig): number {
   return Math.min(Math.ceil(value), MAX_TIMEOUT_MS)
 }
 
-function openTransport(
-  config: McpServerConfig,
-  options: McpOptions,
-): { transport: Transport; redact: Redactor } {
+/** What the configuration of a server may give away, known before anything that can fail runs. */
+function redactorFor(config: McpServerConfig, options: McpOptions): Redactor {
+  const secrets: string[] = config.url === undefined ? [] : urlSecrets(config.url)
+  // Lenient: a reference that cannot be resolved fails the server later; the rest still counts.
+  secrets.push(...expandValues(config.env, options.env, 'env', true).secrets)
+  secrets.push(...expandValues(config.headers, options.env, 'header', true).secrets)
+  return createRedactor(secrets)
+}
+
+function openTransport(config: McpServerConfig, options: McpOptions, redact: Redactor): Transport {
   if (config.command !== undefined) {
     const expanded = expandValues(config.env, options.env, 'env')
     const hidden = new Set(options.hiddenEnv)
@@ -86,7 +92,7 @@ function openTransport(
       if (value !== undefined && !hidden.has(name)) env[name] = value
     }
     Object.assign(env, expanded.values)
-    const transport = new StdioTransport({
+    return new StdioTransport({
       command: config.command,
       args: config.args,
       env,
@@ -94,20 +100,19 @@ function openTransport(
       maxMessageChars: MAX_MESSAGE_CHARS,
       stdinGraceMs: STDIN_GRACE_MS,
       termGraceMs: options.killGraceMs ?? DEFAULT_KILL_GRACE_MS,
+      redact,
     })
-    return { transport, redact: createRedactor(expanded.secrets) }
   }
   if (config.url === undefined) {
     throw new McpError('mcp_config', 'the server has neither "command" nor "url"')
   }
-  const expanded = expandValues(config.headers, options.env, 'header')
-  const transport = new HttpTransport({
+  return new HttpTransport({
     url: config.url,
-    headers: expanded.values,
+    headers: expandValues(config.headers, options.env, 'header').values,
     fetch: options.fetch ?? fetch,
     maxMessageChars: MAX_MESSAGE_CHARS,
+    redact,
   })
-  return { transport, redact: createRedactor(expanded.secrets) }
 }
 
 /** The handshake and the tool list, all within `timeoutMs` and each request within it too. */
@@ -140,7 +145,7 @@ async function handshake(
     )
   }
   transport.setProtocolVersion?.(version)
-  await rpc.notify('notifications/initialized')
+  await rpc.notify('notifications/initialized', undefined, remaining())
 
   const capabilities = isObject(initialized.capabilities) ? initialized.capabilities : {}
   if (!isObject(capabilities.tools)) return []
@@ -173,11 +178,25 @@ async function connectServer(
   options: McpOptions,
 ): Promise<Server> {
   const timeoutMs = timeoutOf(config)
-  let redact: Redactor = (text) => text
+  let redact: Redactor
+  try {
+    redact = redactorFor(config, options)
+  } catch {
+    const status: McpServerStatus = {
+      name,
+      state: 'failed',
+      tools: [],
+      error: 'the configuration of the server could not be read',
+    }
+    return { tools: [], notes: [], status: () => status, close: async () => {} }
+  }
   let transport: Transport | undefined
+  // Redacted before it is shortened: a secret cut in half would no longer be recognised.
+  const describe = (error: unknown): string =>
+    oneLine(redact(errorMessage(error)), MAX_REASON_CHARS)
   const failed = (error: unknown): Server => {
     const log = transport?.diagnostics?.() ?? ''
-    const reason = oneLine(errorMessage(error), MAX_REASON_CHARS)
+    const reason = describe(error)
     const detail = log === '' ? reason : `${reason}; the server logged: ${log}`
     const status: McpServerStatus = { name, state: 'failed', tools: [], error: redact(detail) }
     return { tools: [], notes: [], status: () => status, close: async () => {} }
@@ -186,10 +205,8 @@ async function connectServer(
   let rpc: RpcClient
   let listed: unknown[]
   try {
-    const opened = openTransport(config, options)
-    transport = opened.transport
-    redact = opened.redact
-    rpc = new RpcClient(transport)
+    transport = openTransport(config, options, redact)
+    rpc = new RpcClient(transport, { sendTimeoutMs: timeoutMs, redact })
     listed = await handshake(rpc, transport, options, timeoutMs)
   } catch (error) {
     await transport?.close().catch(() => undefined)
@@ -216,7 +233,7 @@ async function connectServer(
       )
     } catch (error) {
       const code = error instanceof McpError ? error.code : ''
-      const message = oneLine(errorMessage(error), MAX_REASON_CHARS)
+      const message = describe(error)
       if (code === 'mcp_aborted') {
         return fail(
           `The call to "${tool}" of MCP server "${name}" was cancelled before the server answered. The server may still have carried it out.`,
@@ -236,8 +253,7 @@ async function connectServer(
       }
       return fail(`The call to "${tool}" of MCP server "${name}" failed: ${message}.`)
     }
-    const rendered = renderResult(result, MAX_RESULT_CHARS)
-    return { ...rendered, content: redact(rendered.content) }
+    return renderResult(result, MAX_RESULT_CHARS, redact)
   }
 
   const selected = selectTools(name, listed)

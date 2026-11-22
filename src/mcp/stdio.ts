@@ -17,6 +17,8 @@ export interface StdioOptions {
   stdinGraceMs: number
   /** How long the server gets to exit after SIGTERM, before SIGKILL. */
   termGraceMs: number
+  /** Blanks out secrets in what the server logged. */
+  redact: (text: string) => string
 }
 
 const STDERR_TAIL_CHARS = 2000
@@ -139,9 +141,10 @@ export class StdioTransport implements Transport {
     })
   }
 
-  /** The end of what the server wrote to stderr, on one line. */
+  /** The end of what the server wrote to stderr, on one line, with secrets blanked out before it is cut. */
   diagnostics(): string {
-    return oneLine(this.#stderr.slice(-STDERR_SHOWN_CHARS * 2), STDERR_SHOWN_CHARS)
+    const text = this.#options.redact(this.#stderr)
+    return oneLine(text.slice(-STDERR_SHOWN_CHARS * 2), STDERR_SHOWN_CHARS)
   }
 
   async close(): Promise<void> {

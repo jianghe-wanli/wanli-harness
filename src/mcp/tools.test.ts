@@ -86,6 +86,30 @@ describe('renderResult', () => {
   })
 })
 
+describe('renderResult with secrets', () => {
+  const secret = 'tok-5ecr3t-value-xyz'
+  const redact = (text: string): string => text.replaceAll(secret, '[redacted]')
+
+  it.each([0, 1, 5, 10, 19, 20, 25])(
+    'leaves no part of a secret that lies %i characters before the cut',
+    (before) => {
+      const text = `${'x'.repeat(2000 - before)}${secret} tail`
+      const { content } = renderResult({ content: [{ type: 'text', text }] }, 2000, redact)
+      expect(content).not.toContain('tok-')
+      expect(content).not.toContain('5ecr3t')
+    },
+  )
+
+  it('blanks out a secret split over two text blocks joined by nothing else', () => {
+    const { content } = renderResult(
+      { content: [{ type: 'text', text: `a ${secret} b` }] },
+      100,
+      redact,
+    )
+    expect(content).toBe('a [redacted] b')
+  })
+})
+
 describe('selectTools', () => {
   it('builds names the permission engine and the model interface accept', () => {
     const { tools, notes } = selectTools('my-server_2', [

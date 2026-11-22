@@ -475,6 +475,31 @@ describe('secrets over HTTP', () => {
     expect(server.requests).toEqual([])
   })
 
+  it('refuses an address with a user name or password, without quoting it', async () => {
+    const server = fakeServer()
+    const hub = await connect(
+      server.fetch,
+      http({ url: 'https://user:pass-in-url-1@mcp.example.test/mcp' }),
+    )
+    const error = hub.status()[0]?.error ?? ''
+    expect(error).toContain('must not carry a user name or password')
+    expect(error).not.toContain('pass-in-url-1')
+    expect(server.requests).toEqual([])
+  })
+
+  it('blanks out the address and its query values when the platform quotes them in an error', async () => {
+    const url = 'https://mcp.example.test/mcp?key=in-url-secret&team=core'
+    const server = fakeServer({
+      intercept: () =>
+        Promise.reject(new TypeError(`Failed to parse URL from ${url} (in-url-secret)`)),
+    })
+    const hub = await connect(server.fetch, http({ url }))
+    const error = hub.status()[0]?.error ?? ''
+    expect(error).toContain('the request failed')
+    expect(error).not.toContain('in-url-secret')
+    expect(error).not.toContain('mcp.example.test')
+  })
+
   it('does not put the address, which may carry a key, into a failure reason', async () => {
     const server = fakeServer({ intercept: () => new Response(null, { status: 500 }) })
     const hub = await connect(
