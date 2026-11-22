@@ -114,8 +114,13 @@ export class OutputCollector {
     const slice = bytes.length > room ? bytes.subarray(0, room) : bytes
     if (bytes.length > room) this.#spillCapped = true
     try {
-      writeSync(this.#fd, slice)
-      this.#spillBytes += slice.length
+      // writeSync may write less than asked, e.g. when the disk is nearly full.
+      for (let written = 0; written < slice.length;) {
+        const count = writeSync(this.#fd, slice, written)
+        if (count === 0) throw new Error('no space left to save the output')
+        written += count
+        this.#spillBytes += count
+      }
     } catch (error) {
       this.#spillError = errorMessage(error)
     }
