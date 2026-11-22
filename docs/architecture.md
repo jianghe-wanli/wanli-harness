@@ -45,13 +45,13 @@ src/testing/      测试用内存替身
 
 `runTurn(deps, session, input, options)`：
 
-1. 追加 user 消息。
+1. 上一回合若因进程中断留下没有结果的工具调用，先为它们补上错误结果；然后追加 user 消息。
 2. 每一步：检查中止 → `shouldCompact` 为真则压缩 → 用 `session.messages()` 请求模型；遇到 `ContextOverflowError` 压缩一次后重试。
-3. 追加 assistant 消息和 usage 事件。没有工具调用则结束（`done` 或 `length`）。
+3. 追加 assistant 消息和 usage 事件。没有工具调用则结束（`done` 或 `length`）。响应因输出上限被截断（`length`）而带有工具调用时，这些调用不执行，各返回一条错误结果，让模型缩短后重试。
 4. 逐个执行工具调用（顺序执行）：解码 JSON → `tool.parse` → `tool.permissions` → 对每个请求 `evaluate`（`ask` 时问 `Approver`，带 `remember` 则调用 `permissions.remember`）→ `tool.execute` → 对 read/write 请求的路径调用 `context.onPathAccess`，把返回的文本追加到工具结果后面。
 5. 触达 `maxSteps`、`maxTurnTokens` 或被中止时结束。
 
-不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）。非 allow 的权限判定会写入日志。
+不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）；`onPathAccess` 返回的文本在截断之后追加，不会被截掉。压缩或请求期间被中止，回合以 `aborted` 结束。非 allow 的权限判定会写入日志。
 
 ### 投影（`src/core/projection.ts`）
 
@@ -105,6 +105,8 @@ src/testing/      测试用内存替身
 
 「本会话读过哪些文件」的状态保存在工具实例内，按 `ctx.sessionId` 区分。
 
+- grep 和 glob 只为搜索根目录声明权限请求；执行中发现的每个文件再用 `ctx.decide` 询问权限引擎：判定为 allow 的文件照常返回，判定比根目录更严的（deny 规则命中、允许目录里的敏感文件如 `.env`）不返回，并在结果里说明略过了几个。
+
 ### tools/bash
 
 `createBashTool(options): Tool`、`sandboxStatus(options): Promise<SandboxStatus>`。
@@ -115,7 +117,7 @@ src/testing/      测试用内存替身
 - 超时和中止信号都要杀掉整个进程组（先 SIGTERM 后 SIGKILL），不留孤儿进程。
 - `permissions()` 返回一条 `{ kind: 'exec', command, cwd }`。
 - 沙箱（Linux，bubblewrap）：
-  - `workspace-write`：文件系统只读挂载，只有 `projectRoot`、`sandbox.writableRoots` 和私有 `/tmp` 可写；`<projectRoot>/.wanli` 保持只读；harness 的 `home` 目录不可写。
+  - `workspace-write`：文件系统只读挂载，只有 `projectRoot`、`sandbox.writableRoots` 和私有 `/tmp` 可写；`<projectRoot>/.wanli` 保持只读；harness 的 `home` 目录不可写；`<projectRoot>/.git/hooks` 和 `<projectRoot>/.git/config` 只读（它们会让 git 之后在沙箱外执行命令，且不出现在 diff 里），提交、分支、暂存区仍可写。
   - `read-only`：只有私有 `/tmp` 可写。
   - `sandbox.network` 为 false 时断网（`--unshare-net`）。
   - 隔离 PID 命名空间，父进程退出时一并结束。
@@ -132,6 +134,7 @@ src/testing/      测试用内存替身
 
 1. **硬性底线**（`hardFloor: true`，任何模式、规则、记住的回答都不能覆盖），以数据表形式集中定义：
    - 写入 harness `home`、`<projectRoot>/.wanli/`；
+   - 写入 git 钩子和仓库 git 配置（`.git/hooks/**`、`.git/config`）；
    - 读写私钥等凭据文件（如 `~/.ssh/id_*`）；
    - 灾难性命令（如 `rm -rf /`、`rm -rf ~`、`mkfs`、写裸块设备、fork 炸弹）。
 2. 之后按「最后匹配生效」叠加三层：模式默认值 → 配置规则（`config.rules`，按顺序）→ 记住的回答。

@@ -87,7 +87,7 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string): BwrapArgs {
     }
     for (const root of writable) mounts.push({ path: root, rank: 0, kind: 'bind' })
 
-    const targets = [join(projectRoot, '.wanli'), resolve(layout.home)]
+    const targets = [join(projectRoot, '.wanli'), resolve(layout.home), ...gitTargets(projectRoot)]
     for (const target of targets) {
       // A deeper writable mount would win over the read-only carve-out above it.
       const inside = writable.find((root) => isInside(root, resolveExisting(target)))
@@ -156,6 +156,31 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string): BwrapArgs {
   }
   args.push('--chdir', cwd)
   return { ok: true, args }
+}
+
+/**
+ * The parts of the project's git directory that make git run commands later,
+ * outside the sandbox, and that no diff shows: hooks and the repository
+ * config. Commits, branches and the index stay writable. A `.git` file
+ * (worktree or submodule) is kept as it is so it cannot be pointed elsewhere.
+ */
+function gitTargets(projectRoot: string): string[] {
+  const git = join(projectRoot, '.git')
+  const kind = entryKind(git)
+  if (kind === 'file') return [git]
+  if (kind !== 'directory') return []
+  const config = join(git, 'config')
+  // A missing config is left alone: covering it would put a directory where git expects a file.
+  return [join(git, 'hooks'), ...(entryKind(config) === 'file' ? [config] : [])]
+}
+
+function entryKind(path: string): 'file' | 'directory' | undefined {
+  try {
+    const stat = lstatSync(path)
+    return stat.isFile() ? 'file' : stat.isDirectory() ? 'directory' : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**

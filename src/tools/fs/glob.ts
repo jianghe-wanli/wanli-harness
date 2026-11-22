@@ -3,7 +3,15 @@ import picomatch from 'picomatch'
 import { ToolInputError } from '../../core/errors.ts'
 import { asObject, defineTool, optionalString, requireString } from '../../core/tool.ts'
 import type { Tool } from '../../core/types.ts'
-import { describeFsError, fail, ok, target, type FsEnv } from './common.ts'
+import {
+  describeFsError,
+  fail,
+  hiddenNote,
+  ok,
+  target,
+  visibleUnder,
+  type FsEnv,
+} from './common.ts'
 import { displayPath } from './paths.ts'
 import { walkFiles, type WalkState } from './walk.ts'
 
@@ -79,13 +87,20 @@ export function createGlobTool(env: FsEnv): Tool {
         },
         state,
       )
+      const visible = visibleUnder(ctx, 'glob', root)
+      let hidden = 0
       for await (const entry of walk) {
         if (!matches(entry.rel)) continue
+        if (!visible(entry.path)) {
+          hidden += 1
+          continue
+        }
         const stats = await lstat(entry.path).catch(() => undefined)
         if (stats !== undefined) found.push({ path: entry.path, mtimeMs: stats.mtimeMs })
       }
 
       const notes: string[] = []
+      if (hidden > 0) notes.push(hiddenNote(hidden))
       if (state.truncated) {
         notes.push(
           `[Stopped after scanning ${MAX_WALK_ENTRIES} files; results are incomplete. ` +

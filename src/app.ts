@@ -6,7 +6,6 @@ import { ToolRegistry } from './core/tool.ts'
 import type {
   Approver,
   Compactor,
-  ContextLoader,
   LLMProvider,
   PermissionEngine,
   Session,
@@ -37,6 +36,7 @@ export interface AppOptions {
 export interface App {
   readonly config: Config
   readonly paths: Paths
+  /** Non-fatal problems: config at start-up, then skipped skills and unreadable sessions as they are found. */
   readonly warnings: string[]
   readonly llm: LLMProvider
   readonly tools: ToolRegistry
@@ -64,6 +64,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     bash: config.bash,
     sandbox: config.sandbox,
     projectRoot: paths.projectRoot,
+    home: paths.home,
     env,
     hiddenEnv: [config.provider.apiKeyEnv],
   }
@@ -77,12 +78,12 @@ export async function createApp(options: AppOptions): Promise<App> {
     home: paths.home,
     rememberedRulesFile: join(paths.projectStateDir, 'permissions.yaml'),
   })
-  const sessions = createSessionStore({ sessionsDir: paths.sessionsDir })
-  const compactor: Compactor = createCompactor({ config: config.compaction })
-  const context: ContextLoader = createContextLoader({
-    projectRoot: paths.projectRoot,
-    home: paths.home,
+  const sessions = createSessionStore({
+    sessionsDir: paths.sessionsDir,
+    onWarning: (warning) => pushOnce(warnings, warning),
   })
+  const compactor: Compactor = createCompactor({ config: config.compaction })
+  const context = createContextLoader({ projectRoot: paths.projectRoot, home: paths.home })
 
   return {
     config,
@@ -99,6 +100,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         model: llm.model,
       })
       await session.append({ type: 'message', message: { role: 'system', content } })
+      for (const warning of context.warnings()) pushOnce(warnings, warning)
       return session
     },
     async compact(session, signal) {
@@ -122,4 +124,8 @@ export async function createApp(options: AppOptions): Promise<App> {
       )
     },
   }
+}
+
+function pushOnce(warnings: string[], warning: string): void {
+  if (!warnings.includes(warning)) warnings.push(warning)
 }

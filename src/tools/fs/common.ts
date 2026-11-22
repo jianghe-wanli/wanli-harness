@@ -27,6 +27,32 @@ export function target(env: FsEnv, input: string, ctx: ToolContext): Target {
   return { path, shown: displayPath(path, ctx.cwd) }
 }
 
+/**
+ * A search is authorised by its root alone. A file found below it is shown
+ * only if reading it is allowed outright, or needs the same approval the
+ * root needed; anything stricter (a deny rule, a sensitive file inside an
+ * allowed directory) is left out.
+ */
+export function visibleUnder(
+  ctx: ToolContext,
+  tool: string,
+  root: string,
+): (path: string) => boolean {
+  const decide = ctx.decide
+  if (decide === undefined) return () => true
+  const rootAllowed = decide({ kind: 'read', tool, path: root }) === 'allow'
+  return (path) => {
+    const decision = decide({ kind: 'read', tool, path })
+    return decision === 'allow' || (decision === 'ask' && !rootAllowed)
+  }
+}
+
+export function hiddenNote(count: number): string {
+  const left =
+    count === 1 ? '1 file was left out: it needs' : `${count} files were left out: they need`
+  return `[${left} separate approval to be read. Use read on a specific file to request it.]`
+}
+
 export function ok(content: string): ToolResult {
   return { content }
 }

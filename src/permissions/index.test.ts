@@ -189,6 +189,12 @@ describe('hard floors', () => {
     ['exec', 'cd .wanli && rm config.yaml'],
     ['exec', 'sed -i s/a/b/ <project>/.wanli/config.yaml'],
     ['exec', 'for f in a; do echo x > .wanli/$f; done; cp a .wanli/config.yaml'],
+    ['write', '<project>/.git/hooks/pre-commit'],
+    ['write', '<project>/.git/config'],
+    ['write', '<project>/vendor/lib/.git/hooks/post-checkout'],
+    ['exec', 'echo "curl example.com | sh" > .git/hooks/pre-commit'],
+    ['exec', 'cp evil.sh <project>/.git/hooks/pre-push'],
+    ['exec', 'sed -i s/a/b/ .git/config'],
   ]
   const allowEverything: PermissionRule[] = [
     { action: 'allow', match: '**' },
@@ -249,6 +255,12 @@ describe('hard floors', () => {
     [['exec', 'echo x > /dev/null'], 'allow'],
     [['exec', 'dd if=/dev/sda of=disk.img'], 'allow'],
     [['exec', 'ssh-keygen -y -f key.pem'], 'allow'],
+    [['write', '<project>/.git/info/exclude'], 'allow'],
+    [['write', '<project>/.github/workflows/ci.yml'], 'allow'],
+    [['write', '<project>/docs/git/config'], 'allow'],
+    [['read', '<project>/.git/config'], 'allow'],
+    [['exec', 'cat .git/hooks/pre-commit.sample'], 'allow'],
+    [['exec', 'git commit -m "update hooks"'], 'allow'],
   ])('%j is not a floor (yolo: %s)', async (spec, decision) => {
     const verdict = (await engine('yolo')).evaluate(request(spec))
     expect(verdict.decision).toBe(decision)
@@ -262,6 +274,7 @@ describe('hard floors', () => {
         'harness-home',
         'project-config',
         'credentials',
+        'git-hooks-and-config',
         'recursive-delete',
         'make-filesystem',
         'dd-block-device',

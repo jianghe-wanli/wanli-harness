@@ -143,6 +143,12 @@ export interface ToolContext {
   cwd: string
   sessionId: string
   signal: AbortSignal
+  /**
+   * What the permission engine decides for a request right now, without
+   * asking anyone. Tools that find paths while running (search, listing) use
+   * it to leave out what their declared requests did not cover.
+   */
+  decide?: (request: PermissionRequest) => Decision
 }
 
 export interface ToolResult {

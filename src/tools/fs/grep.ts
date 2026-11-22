@@ -13,7 +13,16 @@ import {
   requireString,
 } from '../../core/tool.ts'
 import type { Tool, ToolResult } from '../../core/types.ts'
-import { describeFsError, fail, ok, target, throwIfAborted, type FsEnv } from './common.ts'
+import {
+  describeFsError,
+  fail,
+  hiddenNote,
+  ok,
+  target,
+  throwIfAborted,
+  visibleUnder,
+  type FsEnv,
+} from './common.ts'
 import { displayPath } from './paths.ts'
 import { clipLine, decodeText, isBinary, MAX_OUTPUT_CHARS, splitLines } from './text.ts'
 import { walkFiles, type WalkState } from './walk.ts'
@@ -64,21 +73,34 @@ interface SearchInput {
   rootIsFile: boolean
   projectRoot: string
   signal: AbortSignal
+  /** False for files whose content must not be shown. */
+  visible: (path: string) => boolean
 }
 
 /** Collects hits and enforces the result limit for both search back ends. */
 class Collector {
   readonly files: FileHits[] = []
   truncated = false
+  /** Files with hits that were left out. */
+  hidden = 0
   #matches = 0
   readonly #args: GrepArgs
+  readonly #visible: (path: string) => boolean
+  readonly #discarded = new WeakSet<FileHits>()
 
-  constructor(args: GrepArgs) {
-    this.#args = args
+  constructor(input: SearchInput) {
+    this.#args = input.args
+    this.#visible = input.visible
   }
 
   /** Returns `undefined` once the limit is reached; the caller should stop. */
   open(path: string): FileHits | undefined {
+    if (!this.#visible(path)) {
+      this.hidden += 1
+      const discarded: FileHits = { path, lines: [], matchCount: 0 }
+      this.#discarded.add(discarded)
+      return discarded
+    }
     if (this.#args.mode !== 'content' && this.files.length >= this.#args.limit) {
       this.truncated = true
       return undefined
@@ -90,6 +112,7 @@ class Collector {
 
   /** Returns false once the limit is reached; the caller should stop. */
   add(file: FileHits, line: Line): boolean {
+    if (this.#discarded.has(file)) return true
     if (this.#args.mode !== 'content') {
       if (line.isMatch) file.matchCount += 1
       return true
@@ -143,7 +166,7 @@ function rgText(value: { text?: string; bytes?: string } | undefined): string {
 /** Resolves `undefined` when the ripgrep binary cannot be started. */
 function searchWithRg(rgPath: string, input: SearchInput): Promise<Search | undefined> {
   return new Promise((resolve, reject) => {
-    const collector = new Collector(input.args)
+    const collector = new Collector(input)
     // ripgrep matches --glob relative to its working directory.
     const searchDir = input.rootIsFile ? dirname(input.root) : input.root
     const child = spawn(rgPath, rgArguments(input), {
@@ -195,6 +218,7 @@ function searchWithRg(rgPath: string, input: SearchInput): Promise<Search | unde
       input.signal.removeEventListener('abort', onAbort)
       if (input.signal.aborted) return reject(new Error('Aborted.'))
       const search: Search = { files: collector.files, truncated: collector.truncated, notes: [] }
+      if (collector.hidden > 0) search.notes.push(hiddenNote(collector.hidden))
       if (!stopped && code !== 0 && code !== 1) {
         const detail = stderr.trim() || `ripgrep exited with code ${String(code)}`
         if (collector.files.length === 0) search.error = detail
@@ -207,7 +231,7 @@ function searchWithRg(rgPath: string, input: SearchInput): Promise<Search | unde
 
 async function searchWithJs(input: SearchInput): Promise<Search> {
   const { args } = input
-  const collector = new Collector(args)
+  const collector = new Collector(input)
   const search: Search = { files: collector.files, truncated: false, notes: [] }
 
   let regex: RegExp
@@ -297,6 +321,7 @@ async function searchWithJs(input: SearchInput): Promise<Search> {
   }
 
   search.truncated = collector.truncated
+  if (collector.hidden > 0) search.notes.push(hiddenNote(collector.hidden))
   if (state.truncated) {
     search.notes.push(
       `[Stopped after scanning ${MAX_WALK_ENTRIES} files; results are incomplete. ` +
@@ -448,6 +473,7 @@ export function createGrepTool(env: FsEnv): Tool {
         rootIsFile,
         projectRoot: env.projectRoot,
         signal: ctx.signal,
+        visible: rootIsFile ? () => true : visibleUnder(ctx, 'grep', root),
       }
       let search = rgPath === undefined ? undefined : await searchWithRg(rgPath, input)
       let engine = 'ripgrep'

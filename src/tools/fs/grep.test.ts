@@ -1,3 +1,4 @@
+import type { ToolContext } from '../../core/types.ts'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -21,6 +22,43 @@ describe.each(engines)('grep with $engine', ({ rgPath, available }) => {
     box.file('docs/readme.md', 'About alpha.\nNothing else.\n')
   })
   afterEach(() => box.cleanup())
+
+  it.skipIf(!available)(
+    'leaves out files below the root that need stricter approval than the root',
+    async () => {
+      box.file('config/secrets.ts', 'TOKEN=alpha-secret\n')
+      box.file('src/private/key.ts', 'const alpha = "denied"\n')
+      const tool = box.tools.find((candidate) => candidate.spec.name === 'grep')!
+      const search = (decide: ToolContext['decide'], args: Record<string, unknown>) =>
+        tool.execute(tool.parse(args), { ...box.ctx(), decide })
+      const strict: ToolContext['decide'] = (request) =>
+        request.kind === 'exec' || request.path.endsWith('secrets.ts')
+          ? 'ask'
+          : request.path.includes('/private/')
+            ? 'deny'
+            : 'allow'
+
+      const result = await search(strict, { pattern: 'alpha', glob: '**/*.ts' })
+      expect(result.content).toContain('src/a.ts')
+      expect(result.content).not.toContain('alpha-secret')
+      expect(result.content).not.toContain('denied')
+      expect(result.content).toContain('2 files were left out')
+
+      // The user approved the search of a root that itself needed asking: files needing the same approval show.
+      const approvedRoot = await search(
+        (request) =>
+          request.kind !== 'exec' && request.path.includes('/private/') ? 'deny' : 'ask',
+        { pattern: 'alpha', glob: '**/*.ts' },
+      )
+      expect(approvedRoot.content).toContain('alpha-secret')
+      expect(approvedRoot.content).not.toContain('denied')
+      expect(approvedRoot.content).toContain('1 file was left out')
+
+      // Naming the file itself goes through its own permission request, so nothing is filtered.
+      const direct = await search(strict, { pattern: 'alpha', path: 'config/secrets.ts' })
+      expect(direct.content).toContain('alpha-secret')
+    },
+  )
 
   const grep = async (args: Record<string, unknown>): Promise<string> => {
     const result = await box.run('grep', args)

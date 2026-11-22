@@ -141,6 +141,13 @@ export const HARD_FLOORS: {
       except: ['**/.ssh/*.pub'],
     },
     {
+      id: 'git-hooks-and-config',
+      // Both make git run commands later, outside the sandbox, and neither shows up in a diff.
+      label: 'writing git hooks or the repository git config',
+      access: ['write'],
+      globs: ['**/.git/hooks', '**/.git/hooks/**', '**/.git/config'],
+    },
+    {
       id: 'ssh-directory',
       label: 'writing inside ~/.ssh',
       access: ['write'],

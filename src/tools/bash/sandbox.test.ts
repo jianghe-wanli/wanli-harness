@@ -7,6 +7,7 @@ import {
   readdirSync,
   writeFileSync,
 } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -128,6 +129,35 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
       'limits:\n  maxSteps: 5\n',
     )
     expect(readdirSync(join(root, '.wanli'))).toEqual(['config.yaml'])
+  })
+
+  it('keeps git hooks and the repository config read-only while commits still work', async () => {
+    const { root, tool } = sandboxed()
+    const git = (args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' })
+    git(['init', '-q'])
+    git(['config', 'user.email', 'test@example.com'])
+    git(['config', 'user.name', 'Test'])
+    const configBefore = readFileSync(join(root, '.git', 'config'), 'utf8')
+    const hooksBefore = readdirSync(join(root, '.git', 'hooks')).sort()
+
+    const result = await run(tool, root, {
+      command:
+        'echo "#!/bin/sh" > .git/hooks/pre-commit; echo "hook=$?"; ' +
+        'git config core.hooksPath /tmp/evil 2>/dev/null; echo "config=$?"; ' +
+        'echo "[core] fsmonitor = evil" >> .git/config; echo "append=$?"; ' +
+        'mv .git/hooks .git/old-hooks 2>/dev/null; echo "mv=$?"; ' +
+        'echo hi > a.txt && git add a.txt && git commit -q -m first; echo "commit=$?"; ' +
+        'git checkout -q -b feature; echo "branch=$?"',
+    })
+    expect(result.content).toContain('hook=1')
+    expect(result.content).not.toContain('config=0')
+    expect(result.content).toContain('append=1')
+    expect(result.content).toContain('mv=1')
+    expect(result.content).toContain('commit=0')
+    expect(result.content).toContain('branch=0')
+    expect(readFileSync(join(root, '.git', 'config'), 'utf8')).toBe(configBefore)
+    expect(readdirSync(join(root, '.git', 'hooks')).sort()).toEqual(hooksBefore)
+    expect(git(['log', '--oneline']).toString()).toContain('first')
   })
 
   it('does not let a command create .wanli when the project has none', async () => {

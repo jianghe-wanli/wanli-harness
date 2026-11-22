@@ -36,6 +36,10 @@ export interface RunOptions {
 }
 
 const INTERRUPTED = 'Interrupted by the user before this tool call completed.'
+const LOST =
+  'No result: the session stopped before this tool call finished. It may or may not have taken effect; check before repeating it.'
+const CUT_OFF =
+  'Not run: the response hit the output limit, so the arguments of this tool call may be incomplete. Call the tool again with a shorter payload, for example by writing a large file in several steps.'
 
 /**
  * Runs one user turn: append the input, then alternate model requests and
@@ -53,7 +57,13 @@ export async function runTurn(
 ): Promise<TurnResult> {
   const signal = options.signal ?? new AbortController().signal
   const emit = options.onEvent ?? (() => {})
-  const toolContext: ToolContext = { cwd: session.meta.cwd, sessionId: session.meta.id, signal }
+  const toolContext: ToolContext = {
+    cwd: session.meta.cwd,
+    sessionId: session.meta.id,
+    signal,
+    decide: (request) => deps.permissions.evaluate(request).decision,
+  }
+  const maxChars = deps.limits.maxToolResultChars
 
   let usage = emptyUsage()
   let lastUsage: Usage | undefined
@@ -82,6 +92,7 @@ export async function runTurn(
       ),
     )
 
+  await answerUnansweredCalls(session)
   await session.append({ type: 'message', message: { role: 'user', content: input } })
 
   while (steps < deps.limits.maxSteps) {
@@ -89,10 +100,9 @@ export async function runTurn(
 
     const messages = session.messages()
     const contextWindow = deps.llm.contextWindow
-    if (deps.compactor.shouldCompact({ messages, lastUsage, contextWindow })) await compact()
-
     let response: ChatResponse
     try {
+      if (deps.compactor.shouldCompact({ messages, lastUsage, contextWindow })) await compact()
       steps += 1
       try {
         response = await requestModel()
@@ -118,12 +128,16 @@ export async function runTurn(
       return finish(response.finishReason === 'length' ? 'length' : 'done')
     }
 
+    // The output limit may have cut the arguments short; running them could do something unintended.
+    const cutOff = response.finishReason === 'length'
     for (const call of calls) {
       emit({ type: 'tool_start', call })
       const startedAt = Date.now()
       const result = signal.aborted
-        ? { content: INTERRUPTED, isError: true }
-        : capResult(await runToolCall(call).catch(toolCrash(call)), deps.limits.maxToolResultChars)
+        ? failure(INTERRUPTED)
+        : cutOff
+          ? failure(CUT_OFF)
+          : await runToolCall(call).catch((error) => capResult(toolCrash(call)(error), maxChars))
       await session.append({
         type: 'message',
         message: {
@@ -146,13 +160,14 @@ export async function runTurn(
   return finish('max_steps')
 
   async function runToolCall(call: ToolCall): Promise<ToolResult> {
+    const fail = (content: string): ToolResult => capResult(failure(content), maxChars)
     const tool = deps.tools.get(call.name)
     if (tool === undefined) {
       const known = deps.tools
         .specs()
         .map((spec) => spec.name)
         .join(', ')
-      return failure(`Unknown tool "${call.name}". Available tools: ${known}.`)
+      return fail(`Unknown tool "${call.name}". Available tools: ${known}.`)
     }
 
     let args: unknown
@@ -162,20 +177,20 @@ export async function runTurn(
       args = tool.parse(decoded)
       requests = tool.permissions(args, toolContext)
     } catch (error) {
-      return failure(`Invalid arguments for "${call.name}": ${errorMessage(error)}`)
+      return fail(`Invalid arguments for "${call.name}": ${errorMessage(error)}`)
     }
 
     for (const request of requests) {
       const denial = await authorize(request)
-      if (denial !== undefined) return failure(denial)
+      if (denial !== undefined) return fail(denial)
     }
 
     let result: ToolResult
     try {
-      result = await tool.execute(args, toolContext)
+      result = capResult(await tool.execute(args, toolContext), maxChars)
     } catch (error) {
-      if (signal.aborted) return failure(INTERRUPTED)
-      return failure(`Tool "${call.name}" failed: ${errorMessage(error)}`)
+      if (signal.aborted) return fail(INTERRUPTED)
+      return fail(`Tool "${call.name}" failed: ${errorMessage(error)}`)
     }
 
     const notes: string[] = []
@@ -218,6 +233,29 @@ export async function runTurn(
     if (answer.decision === 'allow') return undefined
     const feedback = answer.feedback ? ` User feedback: ${answer.feedback}` : ''
     return `Permission denied by the user.${feedback}`
+  }
+}
+
+/**
+ * A process killed mid-turn leaves tool calls without results in the log, and
+ * providers reject such a history. Closes them before the next turn starts.
+ */
+async function answerUnansweredCalls(session: Session): Promise<void> {
+  const messages = session.messages()
+  const last = messages.findLastIndex((message) => message.role === 'assistant')
+  const assistant = messages[last]
+  if (assistant?.role !== 'assistant' || assistant.toolCalls === undefined) return
+  const answered = new Set(
+    messages
+      .slice(last + 1)
+      .flatMap((message) => (message.role === 'tool' ? [message.toolCallId] : [])),
+  )
+  for (const call of assistant.toolCalls) {
+    if (answered.has(call.id)) continue
+    await session.append({
+      type: 'message',
+      message: { role: 'tool', toolCallId: call.id, name: call.name, content: LOST, isError: true },
+    })
   }
 }
 

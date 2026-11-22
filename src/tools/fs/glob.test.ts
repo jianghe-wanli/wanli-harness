@@ -125,4 +125,22 @@ describe('glob', () => {
     expect(() => box.requests('glob', { pattern: '/etc/*' })).toThrow(/must be relative/)
     expect(() => box.requests('glob', { pattern: '' })).toThrow(/must not be empty/)
   })
+
+  it('leaves out files below the root that need stricter approval than the root', async () => {
+    aged('src/a.ts', 'src/private/key.ts', 'config/secrets.ts')
+    const tool = box.tools.find((candidate) => candidate.spec.name === 'glob')!
+    const result = await tool.execute(tool.parse({ pattern: '**/*.ts' }), {
+      ...box.ctx(),
+      decide: (request) =>
+        request.kind === 'exec' || request.path.endsWith('secrets.ts')
+          ? 'ask'
+          : request.path.includes('/private/')
+            ? 'deny'
+            : 'allow',
+    })
+    expect(result.content.split('\n')[0]).toBe('src/a.ts')
+    expect(result.content).not.toContain('key.ts')
+    expect(result.content).not.toContain('secrets.ts')
+    expect(result.content).toContain('2 files were left out')
+  })
 })

@@ -32,7 +32,7 @@ describe('interactive mode', () => {
     expect(await t.run([], 'check the notes\n/exit\nnever read\n')).toBe(0)
 
     const out = t.out()
-    expect(out).toMatch(/model\s+deepseek-chat/)
+    expect(out).toMatch(/model\s+deepseek-flash/)
     expect(out).toContain('Looking.\n')
     expect(out).toMatch(/✓ read \/work\/notes\.md \(\d+ms\)\n/)
     expect(out).toContain('All good.\n')
