@@ -6,7 +6,6 @@ export {
   rebuildSummaryRequests,
   type CompactorOptions,
   type RebuiltSummaryRequest,
-  type SummaryRequestRecord,
 } from './compaction.ts'
 export type { LockHolder } from './lock.ts'
 export { SESSION_FORMAT_VERSION, type SessionStoreOptions } from './store.ts'

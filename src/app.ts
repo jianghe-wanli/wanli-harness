@@ -106,6 +106,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       warnings.push(`MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}`)
     }
   }
+  warnings.push(...mcp.notes())
   const baseTools = [
     ...createFsTools({ projectRoot: paths.projectRoot }),
     createBashTool(bashOptions),

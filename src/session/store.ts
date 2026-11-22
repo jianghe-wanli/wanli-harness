@@ -63,7 +63,7 @@ export function createJsonlSessionStore(options: SessionStoreOptions): SessionSt
 
   /** Creates the file exclusively and writes the header plus any initial events durably. */
   async function createFile(
-    input: { cwd: string; parentId?: string },
+    input: { cwd: string; parentId?: string; kind?: 'subagent' },
     events: readonly SessionEvent[],
   ): Promise<LoadedLog> {
     await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -74,6 +74,7 @@ export function createJsonlSessionStore(options: SessionStoreOptions): SessionSt
         cwd: resolve(input.cwd),
         createdAt: createdAt.toISOString(),
         ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
+        ...(input.kind !== undefined ? { kind: input.kind } : {}),
       }
       const lines = [
         JSON.stringify({ format: FORMAT, version: SESSION_FORMAT_VERSION, meta }),
@@ -328,7 +329,8 @@ function parseHeader(line: string, path: string): SessionMeta {
     typeof meta.id !== 'string' ||
     typeof meta.cwd !== 'string' ||
     typeof meta.createdAt !== 'string' ||
-    (meta.parentId !== undefined && typeof meta.parentId !== 'string')
+    (meta.parentId !== undefined && typeof meta.parentId !== 'string') ||
+    (meta.kind !== undefined && meta.kind !== 'subagent')
   ) {
     throw corrupt(path, 1, 'header has no valid session meta')
   }
@@ -337,6 +339,7 @@ function parseHeader(line: string, path: string): SessionMeta {
     cwd: meta.cwd,
     createdAt: meta.createdAt,
     ...(meta.parentId !== undefined ? { parentId: meta.parentId } : {}),
+    ...(meta.kind !== undefined ? { kind: meta.kind } : {}),
   }
 }
 

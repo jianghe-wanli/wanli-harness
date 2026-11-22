@@ -212,7 +212,27 @@ export interface SessionMeta {
   /** Absolute working directory the session was created in. */
   cwd: string
   createdAt: string
+  /** The session this one was forked from, or the session whose `task` call started it. */
   parentId?: string
+  /** `subagent` for a session a `task` call ran; such sessions are not offered for resuming. */
+  kind?: 'subagent'
+}
+
+/**
+ * What is needed, besides the log itself, to rebuild the summary request
+ * behind a `compaction` or `compaction_part` event.
+ */
+export interface SummaryRequestRecord {
+  /** `seq` of the compaction or compaction_part event whose summary was the previous summary; absent when there was none. */
+  previousSeq?: number
+  /** `seq` of the first message event the run keeps verbatim; the transcript ends before it. */
+  cutSeq: number
+  /** Degrade level of the request that produced the summary: each level halves excerpt caps and segment size. */
+  level: number
+  /** Requests for the same segment, at the levels just below, that the provider refused as too long. */
+  overflows: number
+  /** Context window the segment was sized for. */
+  contextWindow: number
 }
 
 export type SessionEventBody =
@@ -241,6 +261,8 @@ export type SessionEventBody =
       /** `seq` of the first message event kept verbatim. */
       firstKeptSeq: number
       tokensBefore: number
+      /** Absent on events written before summary requests were recorded. */
+      request?: SummaryRequestRecord
     }
   | {
       /**
@@ -252,6 +274,7 @@ export type SessionEventBody =
       type: 'compaction_part'
       summary: string
       throughSeq: number
+      request?: SummaryRequestRecord
     }
   | {
       /** The workspace files were recorded as checkpoint `id` at this point of the log. */
@@ -289,7 +312,7 @@ export interface Session {
 }
 
 export interface SessionStore {
-  create(input: { cwd: string; parentId?: string }): Promise<Session>
+  create(input: { cwd: string; parentId?: string; kind?: 'subagent' }): Promise<Session>
   /** Throws `HarnessError('session_not_found')` when missing. */
   open(id: string): Promise<Session>
   /** Newest first. Filters by working directory when given. */

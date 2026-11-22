@@ -8,6 +8,7 @@ import type {
   Session,
   SessionEvent,
   SessionEventBody,
+  SummaryRequestRecord,
   SystemMessage,
 } from '../core/types.ts'
 
@@ -23,24 +24,6 @@ type PartEvent = Extract<SessionEvent, { type: 'compaction_part' }>
 type SummaryEvent = CompactionEvent | PartEvent
 type Summarisable = Exclude<Message, SystemMessage>
 type SummarisableEvent = MessageEvent & { message: Summarisable }
-
-/**
- * Logged on every `compaction` and `compaction_part` event as `request`: what
- * is needed, besides the log itself, to rebuild the summary requests behind
- * the event. See `rebuildSummaryRequests`.
- */
-export interface SummaryRequestRecord {
-  /** `seq` of the compaction or compaction_part event whose summary was the previous summary; absent when there was none. */
-  previousSeq?: number
-  /** `seq` of the first message event the run keeps verbatim; the transcript ends before it. */
-  cutSeq: number
-  /** Degrade level of the request that produced the summary: each level halves excerpt caps and segment size. */
-  level: number
-  /** Requests for the same segment, at the levels just below, that the provider refused as too long. */
-  overflows: number
-  /** Context window the segment was sized for. */
-  contextWindow: number
-}
 
 /** One summary request as it was sent, rebuilt from the log. */
 export interface RebuiltSummaryRequest {
@@ -281,7 +264,7 @@ async function summarise(input: {
     }
     const throughSeq = old[end - 1]?.seq
     if (end >= old.length || throughSeq === undefined) {
-      const body: SessionEventBody & { request: SummaryRequestRecord } = {
+      const body: SessionEventBody = {
         type: 'compaction',
         summary,
         firstKeptSeq,
@@ -291,7 +274,7 @@ async function summarise(input: {
       return session.append(body)
     }
     // Logged so the next request, which takes this summary as input, can be rebuilt from the log.
-    const body: SessionEventBody & { request: SummaryRequestRecord } = {
+    const body: SessionEventBody = {
       type: 'compaction_part',
       summary,
       throughSeq,

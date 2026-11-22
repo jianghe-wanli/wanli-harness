@@ -215,7 +215,9 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
   }
 
   const resume = async (arg: string, app: App): Promise<void> => {
-    const recent = (await app.sessions.list(runtime.cwd)).slice(0, RESUME_LIST_LIMIT)
+    const recent = (await app.sessions.list(runtime.cwd))
+      .filter((meta) => meta.kind !== 'subagent')
+      .slice(0, RESUME_LIST_LIMIT)
     if (arg === '') {
       if (recent.length === 0) {
         out.line('No earlier sessions in this directory.')

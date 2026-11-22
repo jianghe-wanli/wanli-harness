@@ -107,7 +107,11 @@ export function createTaskTool(options: TaskToolOptions): Tool {
 
       let session: Session
       try {
-        session = await options.sessions.create({ cwd: ctx.cwd, parentId: ctx.sessionId })
+        session = await options.sessions.create({
+          cwd: ctx.cwd,
+          parentId: ctx.sessionId,
+          kind: 'subagent',
+        })
       } catch (error) {
         return {
           content: `The subagent could not be started: ${clip(errorMessage(error), MAX_ERROR_CHARS)}\nNothing was done. Do the task yourself.`,

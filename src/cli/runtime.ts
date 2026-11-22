@@ -43,7 +43,7 @@ export async function sessionFromOptions(app: App, runtime: Runtime): Promise<Se
   const { options, cwd } = runtime
   if (options.resume !== undefined) return app.sessions.open(options.resume)
   if (!options.continue) return undefined
-  const [latest] = await app.sessions.list(cwd)
+  const latest = (await app.sessions.list(cwd)).find((meta) => meta.kind !== 'subagent')
   if (latest === undefined) {
     throw new HarnessError('session_not_found', `--continue: no earlier session in ${cwd}`)
   }

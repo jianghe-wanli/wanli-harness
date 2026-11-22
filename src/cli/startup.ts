@@ -80,7 +80,7 @@ export function printBanner(
 export function describeError(error: unknown, session?: Session): string {
   const message = oneLine(errorMessage(error), 600)
   if (!(error instanceof HarnessError) || error.code !== 'session_locked') return message
-  const pid = /\bpid\D{0,3}(\d{1,10})\b/i.exec(message)?.[1]
+  const pid = /\b(?:pid|process)\D{0,3}(\d{1,10})\b/i.exec(message)?.[1]
   const which = session === undefined ? 'This session' : `Session ${oneLine(session.meta.id, 80)}`
   const who = pid === undefined ? 'another wanli process' : `another wanli process (pid ${pid})`
   return `${which} is in use by ${who}, and only one process may write to a session at a time. Close that process, or start a new session. Details: ${message}`
