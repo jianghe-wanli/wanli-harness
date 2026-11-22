@@ -17,6 +17,8 @@ export function summarizeRequest(request: PermissionRequest): string {
   return `${request.kind} ${oneLine(request.path, 160)}`
 }
 
+const COMMAND_MAX_LINES = 50
+
 function previewLines(preview: string, style: Style): string[] {
   const all = sanitize(preview).replace(/\n$/, '').split('\n')
   const shown = all.slice(0, PREVIEW_MAX_LINES).map((raw) => {
@@ -43,8 +45,16 @@ export function describeRequest(
   const tool = oneLine(request.tool, 40)
   if (request.kind === 'exec') {
     lines.push(`${style.yellow('Permission required')} — ${tool} wants to run a command:`)
-    for (const line of sanitize(request.command).split('\n').slice(0, 20)) {
+    const all = sanitize(request.command).split('\n')
+    for (const line of all.slice(0, COMMAND_MAX_LINES)) {
       lines.push(`  $ ${style.bold(line)}`)
+    }
+    if (all.length > COMMAND_MAX_LINES) {
+      lines.push(
+        style.yellow(
+          `  ! ${all.length - COMMAND_MAX_LINES} more command lines are NOT shown; allowing runs the whole command`,
+        ),
+      )
     }
     lines.push(`  in ${oneLine(request.cwd, 200)}`)
   } else {
