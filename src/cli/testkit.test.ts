@@ -230,7 +230,14 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         ),
       async compact(session) {
         compactCalls.push(session)
-        return spec.compacts ?? false
+        if (spec.compacts !== true) return false
+        await session.append({
+          type: 'compaction',
+          summary: 'earlier',
+          firstKeptSeq: 1,
+          tokensBefore: 10,
+        })
+        return true
       },
       async sandboxStatus() {
         if (spec.sandbox instanceof Error) throw spec.sandbox

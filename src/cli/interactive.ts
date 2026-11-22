@@ -150,8 +150,15 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     const last = usages.at(-1)
     if (last === undefined) return
     const window = app.llm.contextWindow
-    const percent = window > 0 ? ` (${Math.round((last.usage.inputTokens / window) * 100)}%)` : ''
-    out.line(`  context  ${last.usage.inputTokens} of ${window} tokens${percent}`)
+    const compactedSince = session
+      .events()
+      .some((event) => event.type === 'compaction' && event.seq > last.seq)
+    if (compactedSince) {
+      out.line('  context  compacted; measured again on the next request')
+    } else {
+      const percent = window > 0 ? ` (${Math.round((last.usage.inputTokens / window) * 100)}%)` : ''
+      out.line(`  context  ${last.usage.inputTokens} of ${window} tokens${percent}`)
+    }
     const total = usages.reduce<Usage>((sum, event) => addUsage(sum, event.usage), emptyUsage())
     out.line(`  tokens   ${formatUsage(total)} this session`)
   }

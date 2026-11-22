@@ -137,6 +137,18 @@ describe('approval prompt', () => {
     )
   })
 
+  it('says how many lines of a long command are hidden', async () => {
+    const command = Array.from({ length: 53 }, (_, i) => `echo ${i}`).join('\n')
+    const t = cli({
+      decide: askWrites,
+      steps: [{ toolCalls: [call('c1', 'bash', { command })] }, { text: 'done' }],
+    })
+    await t.run([], 'go\nn\n')
+    expect(t.out()).toContain('$ echo 49')
+    expect(t.out()).not.toContain('$ echo 50')
+    expect(t.out()).toContain('3 more command lines are NOT shown')
+  })
+
   it('shows the command and its directory for exec requests', async () => {
     const t = cli({
       decide: askWrites,
@@ -415,6 +427,14 @@ describe('slash commands', () => {
     expect(t.out()).toContain('Nothing to compact: no session yet.')
     expect(t.out()).toContain('(context compacted)')
     expect(t.world.compactCalls.map((session) => session.meta.id)).toEqual(['session-1'])
+  })
+
+  it('/status does not report the pre-compaction context size after /compact', async () => {
+    const t = cli({ steps: [{ text: 'hi' }], compacts: true })
+    await t.run([], 'hello\n/compact\n/status\n')
+    const after = t.out().slice(t.out().indexOf('(context compacted)'))
+    expect(after).toContain('context  compacted; measured again on the next request')
+    expect(after).not.toContain('context  10 of')
   })
 
   it('/compact says when there was nothing to compact', async () => {
