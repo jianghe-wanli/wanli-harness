@@ -24,7 +24,9 @@ import {
   answerMatchesCommand,
   describeAnswer,
   generaliseCommand,
+  isMcpSubject,
   loadAnswers,
+  mcpToolName,
   saveAnswers,
   withFileLock,
   upsertAnswer,
@@ -69,6 +71,7 @@ export type RequestCategory =
   | 'write-outside'
   | 'exec-read-only'
   | 'exec-other'
+  | 'mcp'
 
 /** What each mode decides before config rules and remembered answers apply. */
 export const MODE_DEFAULTS: Readonly<Record<RequestCategory, Record<PermissionMode, Decision>>> = {
@@ -89,6 +92,7 @@ export const MODE_DEFAULTS: Readonly<Record<RequestCategory, Record<PermissionMo
     yolo: 'allow',
   },
   'exec-other': { default: 'ask', 'accept-edits': 'ask', 'read-only': 'deny', yolo: 'allow' },
+  mcp: { default: 'ask', 'accept-edits': 'ask', 'read-only': 'deny', yolo: 'allow' },
 }
 
 const CATEGORY_TEXT: Record<RequestCategory, string> = {
@@ -99,6 +103,7 @@ const CATEGORY_TEXT: Record<RequestCategory, string> = {
   'write-outside': 'writing outside the project',
   'exec-read-only': 'running a known read-only command',
   'exec-other': 'running a command that is not on the read-only list',
+  mcp: 'calling a tool of an MCP server',
 }
 
 const DECISION_TEXT: Record<Decision, string> = {
@@ -155,6 +160,8 @@ interface CompiledRule {
   label: string
   matchesPath(path: string): boolean
   matchesCommand(text: string): boolean
+  /** Matches `<server>/<tool name>`; `*` stays within one of the two parts. */
+  matchesMcp(subject: string): boolean
 }
 
 interface Segment {
@@ -224,6 +231,7 @@ export async function createPermissionEngine(
       label: `config rule #${index + 1} (${rule.action}${filter === '' ? '' : ` ${filter}`} "${rule.match}")`,
       matchesPath: picomatch(globs, { dot: true }),
       matchesCommand: commandGlob(pattern),
+      matchesMcp: picomatch(pattern, { dot: true }),
     }
   }
 
@@ -652,6 +660,53 @@ export async function createPermissionEngine(
     return cwd === undefined ? 'working directory is not absolute' : 'empty command'
   }
 
+  // ───────────────────────── mcp ─────────────────────────
+
+  type McpRequest = Extract<PermissionRequest, { kind: 'mcp' }>
+
+  /** The server and tool a request names, or nothing when it does not name one the loop could have registered. */
+  function mcpSubject(request: McpRequest): { server: string; name: string } | undefined {
+    const { server, name } = request
+    if (!isMcpSubject(server, name)) return undefined
+    return request.tool === mcpToolName(server, name) ? { server, name } : undefined
+  }
+
+  /**
+   * A rule written before MCP existed must not start allowing MCP calls: an
+   * allow applies only when the rule says `kind: mcp` or names the tool. Ask
+   * and deny rules without a kind apply, since they can only tighten.
+   */
+  function ruleCoversMcp(compiled: CompiledRule, subject: string): boolean {
+    const { rule } = compiled
+    if (rule.kind !== 'mcp' && rule.tool === undefined && rule.action === 'allow') return false
+    return compiled.matchesMcp(subject)
+  }
+
+  function evaluateMcp(request: McpRequest): PermissionVerdict {
+    const subject = mcpSubject(request)
+    if (subject === undefined) {
+      return {
+        decision: 'deny',
+        reason:
+          'The MCP request is malformed: it must name a configured server and one of its tools.',
+      }
+    }
+    const { server, name } = subject
+    const target = `${server}/${name}`
+    const ruled = applyRules(
+      modeDefault('mcp'),
+      request,
+      (rule) => ruleCoversMcp(rule, target),
+      true,
+    )
+    const answered = applyAnswers(
+      ruled,
+      (answer) => answer.kind === 'mcp' && answer.server === server && answer.name === name,
+      true,
+    )
+    return finish(answered, `tool "${name}" of MCP server "${server}"`)
+  }
+
   // ───────────────────────── remember ─────────────────────────
 
   function evaluate(
@@ -662,6 +717,7 @@ export async function createPermissionEngine(
       return evaluatePath(request, true, approved)
     }
     if (request.kind === 'exec') return evaluateExec(request)
+    if (request.kind === 'mcp') return evaluateMcp(request)
     return { decision: 'deny', reason: 'Unknown kind of permission request.' }
   }
 
@@ -673,10 +729,13 @@ export async function createPermissionEngine(
    *   files it redirects to or from and the files a read-only command names.
    *   Commands that could not be fully analysed are not remembered.
    * - exec deny: exactly that command line.
+   * - mcp: exactly that tool of that server, whatever the arguments.
    */
   function answersFor(request: PermissionRequest, decision: 'allow' | 'deny'): RememberedAnswer[] {
-    // Placeholder: answers about MCP calls are not remembered yet.
-    if (request.kind === 'mcp') return []
+    if (request.kind === 'mcp') {
+      const subject = mcpSubject(request)
+      return subject === undefined ? [] : [{ action: decision, kind: 'mcp', ...subject }]
+    }
     if (request.kind !== 'exec') {
       const forms = allPathForms(request.path, userHome, projectRoot)
       return forms.map((path) => ({ action: decision, kind: request.kind, path }))
