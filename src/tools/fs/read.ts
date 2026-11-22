@@ -2,7 +2,16 @@ import { readFile, stat } from 'node:fs/promises'
 import { ToolInputError } from '../../core/errors.ts'
 import { asObject, defineTool, optionalInteger, requireString } from '../../core/tool.ts'
 import type { Tool } from '../../core/types.ts'
-import { describeFsError, fail, MAX_FILE_BYTES, ok, target, type FsEnv } from './common.ts'
+import {
+  describeFsError,
+  fail,
+  MAX_FILE_BYTES,
+  movedTarget,
+  ok,
+  stillAuthorised,
+  target,
+  type FsEnv,
+} from './common.ts'
 import { clipLine, decodeText, isBinary, MAX_OUTPUT_CHARS, splitLines } from './text.ts'
 
 export const DEFAULT_READ_LINES = 2000
@@ -49,6 +58,7 @@ export function createReadTool(env: FsEnv): Tool {
     },
     async execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
+      if (!stillAuthorised(ctx, 'read', 'read', path)) return movedTarget(shown)
       let bytes: Buffer
       try {
         const stats = await stat(path)

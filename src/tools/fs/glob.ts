@@ -10,6 +10,8 @@ import {
   ok,
   target,
   visibleUnder,
+  movedTarget,
+  stillAuthorised,
   type FsEnv,
 } from './common.ts'
 import { displayPath } from './paths.ts'
@@ -58,6 +60,7 @@ export function createGlobTool(env: FsEnv): Tool {
     },
     async execute(args, ctx) {
       const { path: root, shown } = target(env, args.path, ctx)
+      if (!stillAuthorised(ctx, 'read', 'glob', root)) return movedTarget(shown)
       try {
         const stats = await stat(root)
         if (!stats.isDirectory()) {

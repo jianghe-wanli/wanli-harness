@@ -11,6 +11,8 @@ import {
   MAX_FILE_BYTES,
   ok,
   target,
+  movedTarget,
+  stillAuthorised,
   type FsEnv,
 } from './common.ts'
 import { invisibleChange, truncateDiff, unifiedDiff } from './diff.ts'
@@ -107,8 +109,9 @@ export function createEditTool(env: FsEnv): Tool {
       }
       return [{ kind: 'write', tool: 'edit', path, ...(preview !== undefined ? { preview } : {}) }]
     },
-    execute(args, ctx) {
+    async execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
+      if (!stillAuthorised(ctx, 'write', 'edit', path)) return movedTarget(shown)
       return withPathLock(path, async () => {
         let bytes: Buffer
         try {

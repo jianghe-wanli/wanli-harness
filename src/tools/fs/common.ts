@@ -29,6 +29,28 @@ export function target(env: FsEnv, input: string, ctx: ToolContext): Target {
 }
 
 /**
+ * `permissions` and `execute` each resolve the path. When a symlink changed
+ * in between, `execute` holds a path nobody authorised; it may go on only if
+ * the engine allows that path without asking.
+ */
+export function stillAuthorised(
+  ctx: ToolContext,
+  kind: 'read' | 'write',
+  tool: string,
+  path: string,
+): boolean {
+  if (ctx.granted === undefined) return true
+  if (ctx.granted.some((request) => request.kind === kind && request.path === path)) return true
+  return ctx.decide?.({ kind, tool, path }) === 'allow'
+}
+
+export function movedTarget(shown: string): ToolResult {
+  return fail(
+    `${shown} now leads to a different file than the one that was authorised, so nothing was done. Call the tool again to request the new target.`,
+  )
+}
+
+/**
  * A search is authorised by its root alone. A file found below it is shown
  * only if reading it is allowed outright, or needs no more approval than an
  * ordinary file there does, which approving the search covered. Anything

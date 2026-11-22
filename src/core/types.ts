@@ -149,6 +149,12 @@ export interface ToolContext {
    * it to leave out what their declared requests did not cover.
    */
   decide?: (request: PermissionRequest) => Decision
+  /**
+   * The requests the loop authorised for this call. A tool that resolves its
+   * path again in `execute` uses it to notice that the path now leads
+   * somewhere else.
+   */
+  granted?: readonly PermissionRequest[]
 }
 
 export interface ToolResult {

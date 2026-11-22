@@ -21,6 +21,8 @@ import {
   target,
   throwIfAborted,
   visibleUnder,
+  movedTarget,
+  stillAuthorised,
   type FsEnv,
 } from './common.ts'
 import { displayPath } from './paths.ts'
@@ -456,6 +458,7 @@ export function createGrepTool(env: FsEnv): Tool {
     },
     async execute(args, ctx) {
       const { path: root, shown } = target(env, args.path, ctx)
+      if (!stillAuthorised(ctx, 'read', 'grep', root)) return movedTarget(shown)
       let rootIsFile: boolean
       try {
         const stats = await stat(root)

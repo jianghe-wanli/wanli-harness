@@ -1,3 +1,5 @@
+import { rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createSandbox, type Sandbox } from './testkit.ts'
 
@@ -113,5 +115,27 @@ describe('read', () => {
     const result = await box.run('read', { path: 'latin1.txt' })
     expect(result.isError).toBeUndefined()
     expect(result.content).toContain('not valid UTF-8')
+  })
+
+  it('refuses a path that leads somewhere else than when it was authorised', async () => {
+    const secret = join(box.outside, 'secret.txt')
+    writeFileSync(secret, 'S3CRET\n')
+    box.file('real.txt', 'fine\n')
+    const link = join(box.project, 'link.txt')
+    symlinkSync(join(box.project, 'real.txt'), link)
+    const tool = box.tools.find((candidate) => candidate.spec.name === 'read')!
+    const args = tool.parse({ path: 'link.txt' })
+    const granted = tool.permissions(args, box.ctx())
+
+    rmSync(link)
+    symlinkSync(secret, link)
+    const swapped = await tool.execute(args, { ...box.ctx(), granted, decide: () => 'ask' })
+    expect(swapped.isError).toBe(true)
+    expect(swapped.content).toContain('different file')
+    expect(swapped.content).not.toContain('S3CRET')
+
+    // A new target the engine allows outright needs no second approval.
+    const allowed = await tool.execute(args, { ...box.ctx(), granted, decide: () => 'allow' })
+    expect(allowed.content).toContain('S3CRET')
   })
 })

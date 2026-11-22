@@ -187,7 +187,7 @@ export async function runTurn(
 
     let result: ToolResult
     try {
-      result = capResult(await tool.execute(args, toolContext), maxChars)
+      result = capResult(await tool.execute(args, { ...toolContext, granted: requests }), maxChars)
     } catch (error) {
       if (signal.aborted) return fail(INTERRUPTED)
       return fail(`Tool "${call.name}" failed: ${errorMessage(error)}`)

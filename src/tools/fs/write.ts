@@ -10,6 +10,8 @@ import {
   MAX_FILE_BYTES,
   ok,
   target,
+  movedTarget,
+  stillAuthorised,
   type FsEnv,
 } from './common.ts'
 import { diffStats, invisibleChange, truncateDiff, unifiedDiff } from './diff.ts'
@@ -92,8 +94,9 @@ export function createWriteTool(env: FsEnv): Tool {
       }
       return [{ kind: 'write', tool: 'write', path, preview }]
     },
-    execute(args, ctx) {
+    async execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
+      if (!stillAuthorised(ctx, 'write', 'write', path)) return movedTarget(shown)
       return withPathLock(path, async () => {
         let previous: Buffer | undefined
         try {

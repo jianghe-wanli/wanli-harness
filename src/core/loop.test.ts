@@ -234,6 +234,23 @@ describe('runTurn', () => {
     }
   })
 
+  it('tells a tool which requests were authorised for the call', async () => {
+    let granted: unknown
+    const probe: Tool = {
+      ...echo,
+      permissions: () => [{ kind: 'read', tool: 'echo', path: '/workspace/a' }],
+      execute: async (_args, ctx) => {
+        granted = ctx.granted
+        return { content: 'ok' }
+      },
+    }
+    const { run } = setup([{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }], {
+      tools: new ToolRegistry([probe]),
+    })
+    await run('go')
+    expect(granted).toEqual([{ kind: 'read', tool: 'echo', path: '/workspace/a' }])
+  })
+
   it('lets a tool ask what the permission engine decides for a path it found', async () => {
     let seen: string | undefined
     const probe: Tool = {
