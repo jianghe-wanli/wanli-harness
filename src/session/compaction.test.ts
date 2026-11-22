@@ -333,6 +333,19 @@ describe('compact', () => {
     expect(session.events().some((event) => event.type === 'compaction')).toBe(false)
   })
 
+  it('marks a summary that hit the output limit as incomplete', async () => {
+    const session = new MemorySession()
+    await seed(session, 3)
+    const llm = new ScriptedLLM([{ text: '## Goal\nship', finishReason: 'length' }])
+
+    const event = await createCompactor({ config }).compact({ session, llm })
+
+    if (event?.type !== 'compaction') throw new Error('expected a compaction event')
+    expect(event.summary.startsWith('## Goal\nship\n\n[')).toBe(true)
+    expect(event.summary).toContain('cut off')
+    expect(session.messages()[1]?.content).toContain('cut off')
+  })
+
   it('forwards the abort signal and stops when already aborted', async () => {
     const session = new MemorySession()
     await seed(session, 3)

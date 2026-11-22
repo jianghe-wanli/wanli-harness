@@ -37,6 +37,9 @@ const MIN_CAPS: Caps = { text: 400, toolResult: 200, toolArguments: 100 }
 /** Each level halves the caps and the transcript budget of the one before. */
 const MAX_DEGRADE_LEVEL = 4
 
+const CUT_OFF_NOTE =
+  '[This summary was cut off at the model output limit; later sections may be missing. Re-read files or ask the user before relying on details it does not state.]'
+
 export const SUMMARY_SYSTEM_PROMPT = `You maintain the running summary of a coding agent session. Older history is about to be dropped from the agent's context, and your summary is all the agent will remember of it.
 
 You receive the previous summary (if any) and the transcript recorded after it. Merge them into one updated summary: keep what still matters, update what changed, drop what is obsolete. Never discard a fact from the previous summary only because the new transcript does not repeat it.
@@ -210,7 +213,8 @@ async function summarise(input: {
         'The model returned an empty summary; the session was left uncompacted.',
       )
     }
-    summary = text
+    // A cut-off summary still beats failing the turn, but the agent must know it is incomplete.
+    summary = response.finishReason === 'length' ? `${text}\n\n${CUT_OFF_NOTE}` : text
     next = end
   }
 
