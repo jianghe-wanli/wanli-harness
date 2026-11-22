@@ -126,6 +126,17 @@ describe('glob', () => {
     expect(() => box.requests('glob', { pattern: '' })).toThrow(/must not be empty/)
   })
 
+  it('shows the files of a root whose approval was remembered for the root only', async () => {
+    aged('src/a.ts')
+    const tool = box.tools.find((candidate) => candidate.spec.name === 'glob')!
+    const result = await tool.execute(tool.parse({ pattern: '**/*.ts' }), {
+      ...box.ctx(),
+      decide: (request) =>
+        request.kind !== 'exec' && request.path === box.project ? 'allow' : 'ask',
+    })
+    expect(result.content).toBe('src/a.ts')
+  })
+
   it('leaves out files below the root that need stricter approval than the root', async () => {
     aged('src/a.ts', 'src/private/key.ts', 'config/secrets.ts')
     const tool = box.tools.find((candidate) => candidate.spec.name === 'glob')!
