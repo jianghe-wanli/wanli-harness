@@ -48,16 +48,17 @@ export function createContextLoader(options: ContextLoaderOptions): ContextLoade
   /** Returns the rendered file the first time it is asked for, else `undefined`. */
   async function take(path: string, confineTo: string | undefined): Promise<string | undefined> {
     if (delivered.has(path)) return undefined
-    delivered.add(path)
     const outcome = await readCapped(path, maxBytes, confineTo)
     if (outcome.kind === 'absent') return undefined
     if (outcome.kind === 'skipped') {
       warnings.add(outcome.warning)
       return undefined
     }
-    if (delivered.has(outcome.realPath) && outcome.realPath !== path) return undefined
-    delivered.add(outcome.realPath)
+    // Absent, unreadable and empty files stay eligible: they may gain content later.
     if (outcome.file.content.trim() === '') return undefined
+    if (delivered.has(outcome.realPath)) return undefined
+    delivered.add(path)
+    delivered.add(outcome.realPath)
     if (outcome.file.truncated) {
       warnings.add(`${path}: truncated to ${maxBytes} of ${outcome.file.totalBytes} bytes`)
     }

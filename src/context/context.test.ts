@@ -245,6 +245,20 @@ describe('onPathAccess', () => {
     expect(await context.onPathAccess(join(project, 'missing', 'x.ts'))).toBeUndefined()
   })
 
+  it('delivers a context file created after its directory was first accessed', async () => {
+    const target = join(project, 'pkg', 'x.ts')
+    await put(target, '')
+    const context = loader()
+    await prompt(context)
+    expect(await context.onPathAccess(target)).toBeUndefined()
+
+    await put(join(project, 'pkg', 'AGENTS.md'), '  \n')
+    expect(await context.onPathAccess(target)).toBeUndefined()
+    await put(join(project, 'pkg', 'AGENTS.md'), 'RULE-ADDED-LATER')
+    expect(await context.onPathAccess(target)).toContain('RULE-ADDED-LATER')
+    expect(await context.onPathAccess(target)).toBeUndefined()
+  })
+
   it('truncates nested files too', async () => {
     await put(join(project, 'pkg', 'AGENTS.md'), `HEAD ${'y'.repeat(300)} TAIL-MARKER`)
     const context = loader({ maxContextFileBytes: 50 })
