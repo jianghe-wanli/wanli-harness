@@ -178,6 +178,14 @@ describe('request', () => {
     ])
   })
 
+  it('keeps a query string on the base URL after the route', async () => {
+    const { provider, calls } = setup([textStream()], {
+      config: { ...config, baseUrl: 'https://llm.test/openai/?api-version=2024-10-21' },
+    })
+    await provider.chat(ask)
+    expect(calls[0]!.url).toBe('https://llm.test/openai/chat/completions?api-version=2024-10-21')
+  })
+
   it('exposes the configured model and context window', () => {
     const { provider } = setup([])
     expect(provider.model).toBe('test-model')
@@ -500,6 +508,16 @@ describe('retries', () => {
     expect(calls).toHaveLength(2)
   })
 
+  it('retries a stream that completes without any completion', async () => {
+    const { provider, calls } = setup([
+      streamOf(['data: [DONE]\n\n']),
+      streamOf([sse([{ id: 'x', choices: [] }, { choices: [null] }])]),
+      textStream(),
+    ])
+    expect((await provider.chat(ask)).message.content).toBe('ok')
+    expect(calls).toHaveLength(3)
+  })
+
   it('retries a malformed chunk before any delta', async () => {
     const { provider, calls } = setup([streamOf(['data: {"choices":[{\n\n']), textStream()])
     expect((await provider.chat(ask)).message.content).toBe('ok')
@@ -533,6 +551,17 @@ describe('context overflow', () => {
       streamOf([sse([{ error: { code: 'context_length_exceeded', message: 'too big' } }], false)]),
     ])
     expect(await rejection(provider.chat(ask))).toBeInstanceOf(ContextOverflowError)
+  })
+
+  it('retries a token rate limit reported inside the stream', async () => {
+    const { provider, calls } = setup([
+      streamOf([
+        sse([{ error: { message: 'Too many tokens per minute', code: 'rate_limit_exceeded' } }]),
+      ]),
+      textStream(),
+    ])
+    expect((await provider.chat(ask)).message.content).toBe('ok')
+    expect(calls).toHaveLength(2)
   })
 
   it('treats a token rate limit as retryable, not as overflow', async () => {

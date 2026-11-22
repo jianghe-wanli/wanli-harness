@@ -125,6 +125,16 @@ export class ResponseAssembler {
     return this.#finishReason !== undefined
   }
 
+  /** True when no choice carried any content, tool call or finish reason. */
+  get empty(): boolean {
+    return (
+      this.#finishReason === undefined &&
+      this.#content === '' &&
+      this.#reasoning === '' &&
+      this.#calls.size === 0
+    )
+  }
+
   get rawFinishReason(): string | undefined {
     return this.#finishReason
   }

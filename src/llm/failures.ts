@@ -29,9 +29,13 @@ const OVERFLOW_MESSAGE = new RegExp(
 /** Statuses on which an error body may describe an oversized prompt. */
 const OVERFLOW_STATUSES = new Set([400, 413, 422])
 
+/** Throttling errors mention token counts too, but shrinking the prompt does not help. */
+const RATE_LIMIT = /rate[ _-]?limit|per[ _-](minute|day)|\b[tr]pm\b|throttl/i
+
 export function isContextOverflow(status: number | undefined, code: string, message: string) {
   if (status !== undefined && !OVERFLOW_STATUSES.has(status)) return false
   if (OVERFLOW_CODES.has(code)) return true
+  if (RATE_LIMIT.test(code) || RATE_LIMIT.test(message)) return false
   if (OVERFLOW_MESSAGE.test(message)) return true
   return status === 413
 }

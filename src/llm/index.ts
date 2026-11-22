@@ -62,13 +62,21 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
+/** Appends the route to the path, keeping any query string (e.g. `?api-version=`) intact. */
+function endpointUrl(baseUrl: string): string {
+  const queryAt = baseUrl.search(/[?#]/)
+  const path = queryAt === -1 ? baseUrl : baseUrl.slice(0, queryAt)
+  const rest = queryAt === -1 ? '' : baseUrl.slice(queryAt)
+  return `${path.replace(/\/+$/, '')}/chat/completions${rest}`
+}
+
 /** OpenAI-compatible chat-completions provider. See docs/architecture.md#llm. */
 export function createProvider(options: ProviderOptions): LLMProvider {
   const { config } = options
   const env = options.env ?? process.env
   const sleep = options.sleep ?? defaultSleep
   const random = options.random ?? Math.random
-  const url = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`
+  const url = endpointUrl(config.baseUrl)
 
   function backoffMs(attempt: number, error: RetryableProviderError): number | undefined {
     const exponential = Math.min(MAX_DELAY_MS, BASE_DELAY_MS * 2 ** attempt)
@@ -181,6 +189,9 @@ export function createProvider(options: ProviderOptions): LLMProvider {
 
       if (!done && !assembler.finished) {
         throw new RetryableProviderError('The model stream ended before the response completed.')
+      }
+      if (assembler.empty) {
+        throw new RetryableProviderError('The model provider returned a stream with no completion.')
       }
       if (assembler.rawFinishReason === 'insufficient_system_resource') {
         throw new RetryableProviderError(
