@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { SandboxConfig } from '../../core/config.ts'
 import { errorMessage } from '../../core/errors.ts'
@@ -169,9 +169,41 @@ function gitTargets(projectRoot: string): string[] {
   const kind = entryKind(git)
   if (kind === 'file') return [git]
   if (kind !== 'directory') return []
-  const config = join(git, 'config')
-  // A missing config is left alone: covering it would put a directory where git expects a file.
-  return [join(git, 'hooks'), ...(entryKind(config) === 'file' ? [config] : [])]
+  return gitDirs(git).flatMap((dir) => {
+    const config = join(dir, 'config')
+    // A missing config is left alone: covering it would put a directory where git expects a file.
+    return [join(dir, 'hooks'), ...(entryKind(config) === 'file' ? [config] : [])]
+  })
+}
+
+const MAX_GIT_DIRS = 200
+const MAX_VISITED = 2000
+
+/** `git` and the git directories of its submodules, which live below `modules/` under their (possibly nested) names. */
+function gitDirs(git: string): string[] {
+  const found = [git]
+  const pending = [join(git, 'modules')]
+  let visited = 0
+  while (pending.length > 0 && found.length < MAX_GIT_DIRS && visited < MAX_VISITED) {
+    const dir = pending.pop() as string
+    visited += 1
+    if (entryKind(dir) !== 'directory') continue
+    if (entryKind(join(dir, 'HEAD')) === 'file') {
+      found.push(dir)
+      pending.push(join(dir, 'modules'))
+      continue
+    }
+    for (const name of listDir(dir)) pending.push(join(dir, name))
+  }
+  return found
+}
+
+function listDir(dir: string): string[] {
+  try {
+    return readdirSync(dir)
+  } catch {
+    return []
+  }
 }
 
 function entryKind(path: string): 'file' | 'directory' | undefined {

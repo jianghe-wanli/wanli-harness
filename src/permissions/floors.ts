@@ -145,7 +145,15 @@ export const HARD_FLOORS: {
       // Both make git run commands later, outside the sandbox, and neither shows up in a diff.
       label: 'writing git hooks or the repository git config',
       access: ['write'],
-      globs: ['**/.git/hooks', '**/.git/hooks/**', '**/.git/config'],
+      globs: [
+        '**/.git/hooks',
+        '**/.git/hooks/**',
+        '**/.git/config',
+        // Submodule git directories.
+        '**/.git/modules/**/hooks',
+        '**/.git/modules/**/hooks/**',
+        '**/.git/modules/**/config',
+      ],
     },
     {
       id: 'ssh-directory',

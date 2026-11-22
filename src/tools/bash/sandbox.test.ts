@@ -160,6 +160,26 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
     expect(git(['log', '--oneline']).toString()).toContain('first')
   })
 
+  it('keeps the hooks and config of submodule git directories read-only', async () => {
+    const { root, tool } = sandboxed()
+    const submodule = join(root, '.git', 'modules', 'libs', 'sub')
+    mkdirSync(join(submodule, 'hooks'), { recursive: true })
+    writeFileSync(join(submodule, 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(submodule, 'config'), '[core]\n')
+
+    const result = await run(tool, root, {
+      command:
+        'echo x > .git/modules/libs/sub/hooks/pre-commit; echo "hook=$?"; ' +
+        'echo x >> .git/modules/libs/sub/config; echo "config=$?"; ' +
+        'echo x > .git/modules/libs/sub/index; echo "index=$?"',
+    })
+    expect(result.content).toContain('hook=1')
+    expect(result.content).toContain('config=1')
+    expect(result.content).toContain('index=0')
+    expect(readdirSync(join(submodule, 'hooks'))).toEqual([])
+    expect(readFileSync(join(submodule, 'config'), 'utf8')).toBe('[core]\n')
+  })
+
   it('does not let a command create .wanli when the project has none', async () => {
     const { root, tool } = sandboxed()
     const result = await run(tool, root, {
