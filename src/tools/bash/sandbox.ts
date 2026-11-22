@@ -106,10 +106,12 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string): BwrapArgs {
   // Sockets of host daemons (Docker, D-Bus, ...) live under /run and would reach around --unshare-net.
   if (!sandbox.network && isDirectory('/run')) mounts.push({ path: '/run', rank: 1, kind: 'tmpfs' })
 
-  // The private /tmp would otherwise hide a project or working directory that lives under /tmp.
+  // The empty mounts would otherwise hide a project or working directory that lives under them.
+  const emptied = mounts.filter((mount) => mount.kind === 'tmpfs').map((mount) => mount.path)
   const visible = mounts.filter((mount) => mount.kind === 'bind').map((mount) => mount.path)
   for (const dir of [resolveExisting(layout.projectRoot), resolveExisting(cwd)]) {
-    if (isInside(dir, '/tmp') && !visible.some((root) => isInside(dir, root)) && isDirectory(dir)) {
+    const hidden = emptied.some((root) => dir !== root && isInside(dir, root))
+    if (hidden && !visible.some((root) => isInside(dir, root)) && isDirectory(dir)) {
       mounts.push({ path: dir, rank: 2, kind: 'ro-bind' })
       visible.push(dir)
     }

@@ -1,6 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { SandboxConfig } from '../../core/config.ts'
 import { createBashTool, sandboxStatus, type BashToolOptions } from './index.ts'
@@ -22,6 +30,25 @@ function visibleOutsideDir(): string {
   const nodeModules = join(process.cwd(), 'node_modules')
   return tempDir('.wanli-sandbox-test-', existsSync(nodeModules) ? nodeModules : process.cwd())
 }
+
+/** A directory directly under /run that this user can enter, if the host has one. */
+const runDir = ((): string | undefined => {
+  try {
+    return readdirSync('/run', { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join('/run', entry.name))
+      .find((dir) => {
+        try {
+          accessSync(dir, constants.R_OK | constants.X_OK)
+          return true
+        } catch {
+          return false
+        }
+      })
+  } catch {
+    return undefined
+  }
+})()
 
 function sandboxed(extra: Partial<BashToolOptions> = {}, sandbox: Partial<SandboxConfig> = {}) {
   const root = tempDir()
@@ -312,6 +339,13 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: network', () => {
     const offline = sandboxed({}, { network: false })
     const hidden = await run(offline.tool, offline.root, { command: 'ls -A /run | wc -l' })
     expect(hidden.content.startsWith('0\n')).toBe(true)
+  })
+
+  it.skipIf(runDir === undefined)('still runs in a project that lives under /run', async () => {
+    const options = baseOptions(runDir!, { sandbox: { ...workspaceWrite, mode: 'read-only' } })
+    const result = await run(createBashTool(options), runDir!, { command: 'pwd; ls -A /run' })
+    expect(result.isError).toBeFalsy()
+    expect(result.content.startsWith(`${runDir}\n${basename(runDir!)}\n`)).toBe(true)
   })
 
   it('keeps the host network when sandbox.network is true', async () => {
