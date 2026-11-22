@@ -44,6 +44,20 @@ export function sanitize(text: string): string {
   return text.replace(CONTROL_CHARS, '')
 }
 
+// Characters that draw nothing or reorder what is drawn: controls, soft hyphen,
+// zero-width and bidirectional marks, line and paragraph separators, tags.
+const HIDDEN_CHARS =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|[\u{e0000}-\u{e007f}]/gu
+
+/** Replaces characters a terminal would act on or hide with a visible `\u` escape. */
+export function visible(text: string): string {
+  return text.replace(HIDDEN_CHARS, (char) => {
+    const code = char.codePointAt(0) ?? 0
+    const hex = code.toString(16)
+    return code > 0xffff ? `\\u{${hex}}` : `\\u${hex.padStart(4, '0')}`
+  })
+}
+
 /** Collapses text to one sanitised line of at most `max` characters. */
 export function oneLine(text: string, max: number): string {
   const flat = sanitize(text).replace(/\s+/g, ' ').trim()

@@ -1,13 +1,12 @@
 import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createApp, type App, type AppOptions } from '../app.ts'
-import { errorMessage } from '../core/errors.ts'
 import { HELP_TEXT, UsageError, parseArgs, type ParsedArgs } from './args.ts'
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE, runHeadless } from './headless.ts'
 import { runInteractive } from './interactive.ts'
 import type { Runtime } from './runtime.ts'
-import { readVersion } from './startup.ts'
-import { oneLine, type Env, type TtyLike } from './style.ts'
+import { describeError, readVersion } from './startup.ts'
+import type { Env, TtyLike } from './style.ts'
 
 /** Injection points for tests; every field defaults to the real process. */
 export interface CliIO {
@@ -50,7 +49,7 @@ export async function main(argv: string[], io: CliIO = {}): Promise<number> {
       stderr.write(`wanli: ${error.message}\nRun "wanli --help" for usage.\n`)
       return EXIT_USAGE
     }
-    stderr.write(`wanli: error: ${oneLine(errorMessage(error), 1000)}\n`)
+    stderr.write(`wanli: error: ${describeError(error)}\n`)
     return EXIT_ERROR
   }
 

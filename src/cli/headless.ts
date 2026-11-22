@@ -1,11 +1,13 @@
+import type { App } from '../app.ts'
 import { errorMessage } from '../core/errors.ts'
-import type { AgentEvent, TurnEndReason } from '../core/types.ts'
+import type { AgentEvent, Session, TurnEndReason } from '../core/types.ts'
 import { createHeadlessApprover } from './approval.ts'
 import { UsageError } from './args.ts'
 import { Printer } from './printer.ts'
 import { createRenderer } from './render.ts'
 import { openApp, sessionFromOptions, type Runtime } from './runtime.ts'
-import { printBanner, probeSandbox } from './startup.ts'
+import { closeQuietly, printBanner, probeSandbox } from './startup.ts'
+import { lastSeq, summarizeUsage, usageEvents, usageText } from './usage.ts'
 import { colorEnabled, createStyle, sanitize } from './style.ts'
 
 export const EXIT_OK = 0
@@ -43,12 +45,14 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
 
   const controller = new AbortController()
   const unsubscribe = runtime.onInterrupt(() => controller.abort())
+  let app: App | undefined
+  let session: Session | undefined
   try {
-    const app = await openApp(runtime, createHeadlessApprover())
+    app = await openApp(runtime, createHeadlessApprover())
     const status = await probeSandbox(app)
     printBanner(err, style, { app, cwd: runtime.cwd, version: runtime.version, status })
 
-    const session = (await sessionFromOptions(app, runtime)) ?? (await app.newSession())
+    session = (await sessionFromOptions(app, runtime)) ?? (await app.newSession())
     err.line(style.dim(`  session  ${session.meta.id}`))
     if (controller.signal.aborted) return EXIT_INTERRUPTED
 
@@ -57,7 +61,24 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
       if (options.json) stdout.write(`${JSON.stringify(event)}\n`)
       render(event)
     }
-    const result = await app.run(session, prompt, { signal: controller.signal, onEvent })
+    const before = lastSeq(session)
+    const { pricing } = app.config
+    const model = app.llm.model
+    /** The closing summary goes to stderr, so stdout stays the answer (or one event per line). */
+    const summary = (current: Session, steps?: number): void => {
+      const used = usageEvents(current, before)
+      if (used.length === 0 && steps === undefined) return
+      const text = usageText(summarizeUsage(used, pricing, model), pricing)
+      err.line(style.dim(`tokens ${text}${steps === undefined ? '' : ` · ${steps} step(s)`}`))
+    }
+    let result
+    try {
+      result = await app.run(session, prompt, { signal: controller.signal, onEvent })
+    } catch (error) {
+      summary(session)
+      throw error
+    }
+    summary(session, result.steps)
 
     if (!options.json && result.text !== '') {
       const text = stdout.isTTY === true ? sanitize(result.text) : result.text
@@ -70,5 +91,8 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
     return EXIT_INTERRUPTED
   } finally {
     unsubscribe()
+    const report = (warning: string): void => err.line(style.yellow(`! ${warning}`))
+    await closeQuietly('the session', session?.close.bind(session), report)
+    await closeQuietly('the app', app?.close.bind(app), report)
   }
 }

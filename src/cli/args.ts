@@ -50,7 +50,7 @@ Options:
   -v, --version          Print the version.
   -h, --help             Print this help.
 
-Interactive commands: /help /new /resume [id] /compact /status /exit
+Interactive commands: /help /new /resume [id] /compact /undo /status /mcp /exit
 Ctrl-C interrupts the running turn; press it twice when idle to exit.
 
 Exit codes: 0 completed, 1 error, 2 usage error, 130 interrupted.

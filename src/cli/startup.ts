@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import type { App } from '../app.ts'
-import { errorMessage } from '../core/errors.ts'
+import { HarnessError, errorMessage } from '../core/errors.ts'
+import type { Session } from '../core/types.ts'
+import { mcpSummary } from './mcp.ts'
 import type { Printer } from './printer.ts'
 import { oneLine, type Style } from './style.ts'
 
@@ -64,7 +66,36 @@ export function printBanner(
   out.line(`  cwd      ${cwd}`)
   out.line(`  mode     ${app.config.permissions.mode}`)
   out.line(`  sandbox  ${sandboxSummary(app, status)}`)
+  const mcp = mcpSummary(app)
+  if (mcp !== undefined) out.line(`  mcp      ${mcp}`)
   for (const warning of startupWarnings(app, status)) {
     out.line(style.bold(style.yellow(`! ${warning}`)))
+  }
+}
+
+/**
+ * An error as one line for the user. A session another process is writing to
+ * gets a sentence that says so and what to do, instead of the raw message.
+ */
+export function describeError(error: unknown, session?: Session): string {
+  const message = oneLine(errorMessage(error), 600)
+  if (!(error instanceof HarnessError) || error.code !== 'session_locked') return message
+  const pid = /\bpid\D{0,3}(\d{1,10})\b/i.exec(message)?.[1]
+  const which = session === undefined ? 'This session' : `Session ${oneLine(session.meta.id, 80)}`
+  const who = pid === undefined ? 'another wanli process' : `another wanli process (pid ${pid})`
+  return `${which} is in use by ${who}, and only one process may write to a session at a time. Close that process, or start a new session. Details: ${message}`
+}
+
+/** Runs one clean-up step; a failure is reported and never replaces the outcome of the run. */
+export async function closeQuietly(
+  what: string,
+  close: (() => Promise<void>) | undefined,
+  report: (warning: string) => void,
+): Promise<void> {
+  if (close === undefined) return
+  try {
+    await close()
+  } catch (error) {
+    report(`could not close ${what}: ${oneLine(errorMessage(error), 300)}`)
   }
 }
