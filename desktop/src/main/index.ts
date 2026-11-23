@@ -218,6 +218,15 @@ if (!app.requestSingleInstanceLock()) {
   if (app.commandLine.hasSwitch('no-sandbox') || app.commandLine.hasSwitch('disable-sandbox')) {
     process.stderr.write('Wanli does not run with the Chromium sandbox turned off.\n')
     app.exit(1)
+  } else if (
+    app.isPackaged &&
+    ['remote-debugging-port', 'remote-debugging-pipe', 'inspect', 'inspect-brk'].some((name) =>
+      app.commandLine.hasSwitch(name),
+    )
+  ) {
+    // A debugger attached to the page can call everything the page can, approvals included.
+    process.stderr.write('Wanli does not run with a debugging port open.\n')
+    app.exit(1)
   } else {
     void app.whenReady().then(start)
   }
