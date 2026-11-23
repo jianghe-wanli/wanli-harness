@@ -3,6 +3,7 @@ import { accessSync, constants, lstatSync, readdirSync, realpathSync, statSync }
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { SandboxConfig } from '../../core/config.ts'
 import { errorMessage } from '../../core/errors.ts'
+import { INTEROP_CHECK_SCRIPT, withoutInteropEnv, type WslHost } from './wsl.ts'
 
 export interface SandboxLayout {
   sandbox: SandboxConfig
@@ -61,9 +62,10 @@ const RUN_MEDIA = ['/run/media', '/run/mount']
  * The host filesystem is mounted read-only; writable roots, the private
  * `/tmp`, and the read-only carve-outs are layered on top, shallowest path
  * first, so a deeper mount always wins and a read-only carve-out beats a
- * writable root at the same path.
+ * writable root at the same path. On a WSL host the interop socket directory
+ * is hidden as well, whatever the network setting.
  */
-export function buildBwrapArgs(layout: SandboxLayout, cwd: string): BwrapArgs {
+export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost): BwrapArgs {
   const { sandbox } = layout
   const mounts: Mount[] = [
     { path: '/dev', rank: 1, kind: 'dev' },
@@ -130,6 +132,20 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string): BwrapArgs {
       mounts.push({ path: dir, rank: 2, kind: 'ro-bind' })
       visible.push(dir)
     }
+  }
+
+  if (wsl !== undefined) {
+    const interopDir = resolveExisting(wsl.interopDir)
+    // A bind below the hidden directory would bring the sockets, or a place to proxy them, back.
+    const exposed = [...visible, ...dirs].find((dir) => isInside(dir, interopDir))
+    if (exposed !== undefined) {
+      return {
+        ok: false,
+        reason: `${exposed} lies under ${interopDir}, which holds the WSL interop sockets and is hidden in the sandbox; work from a directory outside it`,
+      }
+    }
+    const gone = emptied.some((root) => interopDir !== root && isInside(interopDir, root))
+    if (!gone && isDirectory(interopDir)) mounts.push({ path: interopDir, rank: 2, kind: 'mask' })
   }
 
   if (layout.spillDir !== undefined && isDirectory(layout.spillDir)) {
@@ -274,7 +290,8 @@ export type Probe = { ok: true; bwrap: string } | { ok: false; reason: string }
 export interface ProbeInput {
   layout: SandboxLayout
   env: Record<string, string>
-  platform: NodeJS.Platform
+  /** Set on a WSL host: the probe then also proves Windows interop is out of reach. */
+  wsl?: WslHost
   /** Explicit bubblewrap binary; looked up on the harness `PATH` when omitted. */
   bwrapPath?: string
   timeoutMs?: number
@@ -288,14 +305,38 @@ const USERNS_HINT =
 const OFF_HINT =
   'To run commands unconfined instead, set `sandbox.mode: off` in the user config (~/.wanli/config.yaml).'
 
+/** Why bubblewrap cannot be used on a platform other than Linux. */
+export function unsupportedPlatform(platform: string): string {
+  const windows =
+    platform === 'win32' ? ' On Windows, run wanli from the desktop app or inside WSL2.' : ''
+  return `the bubblewrap sandbox needs Linux and this host is ${platform}.${windows} ${OFF_HINT}`
+}
+
+function runBwrap(
+  bwrap: string,
+  args: string[],
+  env: Record<string, string>,
+  timeoutMs: number,
+): Promise<{ ok: boolean; stdout: string; stderr: string; error: string }> {
+  return new Promise((done) => {
+    execFile(
+      bwrap,
+      args,
+      { env, timeout: timeoutMs, killSignal: 'SIGKILL' },
+      (error, stdout, stderr) => {
+        done({
+          ok: error === null,
+          stdout: String(stdout).trim().slice(0, 500),
+          stderr: String(stderr).trim().slice(0, 500),
+          error: error === null ? '' : errorMessage(error),
+        })
+      },
+    )
+  })
+}
+
 /** Starts a real, empty command under the exact mounts a call would get. */
 export async function probeSandbox(input: ProbeInput): Promise<Probe> {
-  if (input.platform !== 'linux') {
-    return {
-      ok: false,
-      reason: `the bubblewrap sandbox needs Linux and this host is ${input.platform}. ${OFF_HINT}`,
-    }
-  }
   const bwrap =
     input.bwrapPath === undefined
       ? findExecutable('bwrap', process.env.PATH)
@@ -311,27 +352,57 @@ export async function probeSandbox(input: ProbeInput): Promise<Probe> {
   if (!isDirectory(input.layout.projectRoot)) {
     return { ok: false, reason: `project root ${input.layout.projectRoot} is not a directory` }
   }
-  const built = buildBwrapArgs(input.layout, resolveExisting(input.layout.projectRoot))
+  const built = buildBwrapArgs(input.layout, resolveExisting(input.layout.projectRoot), input.wsl)
   if (!built.ok) return built
 
-  const failure = await new Promise<string | undefined>((done) => {
-    execFile(
-      bwrap,
-      [...built.args, '--', 'bash', '-c', 'exit 0'],
-      { env: input.env, timeout: input.timeoutMs ?? 10_000, killSignal: 'SIGKILL' },
-      (error, _stdout, stderr) => {
-        if (error === null) return done(undefined)
-        const detail = String(stderr).trim().slice(0, 500)
-        done(detail !== '' ? detail : errorMessage(error))
-      },
-    )
+  const env = input.wsl === undefined ? input.env : withoutInteropEnv(input.env)
+  const timeoutMs = input.timeoutMs ?? 10_000
+  const started = await runBwrap(
+    bwrap,
+    [...built.args, '--', 'bash', '-c', 'exit 0'],
+    env,
+    timeoutMs,
+  )
+  if (!started.ok) {
+    const failure = started.stderr !== '' ? started.stderr : started.error
+    const hint = /namespace|uid map|not permitted|permission denied/i.test(failure)
+      ? `${USERNS_HINT} `
+      : ''
+    return {
+      ok: false,
+      reason: `bubblewrap could not start a sandbox (${failure}). ${hint}${OFF_HINT}`,
+    }
+  }
+  if (input.wsl === undefined) return { ok: true, bwrap }
+
+  const { interopDir } = input.wsl
+  const uninspected = input.wsl.uninspected ?? []
+  if (input.wsl.windowsExecutables.length === 0 && uninspected.length > 0) {
+    return {
+      ok: false,
+      reason: `this host is WSL and the sandbox could not be shown to keep commands from starting Windows programs (${uninspected[0]} could not be read). ${OFF_HINT}`,
+    }
+  }
+  // The check starts these before any approval, so nothing a command could have written qualifies.
+  const writable = [input.layout.projectRoot, ...input.layout.sandbox.writableRoots]
+    .filter((root) => typeof root === 'string')
+    .map(resolveExisting)
+  const windowsExecutables = input.wsl.windowsExecutables.filter((exe) => {
+    const real = resolveExisting(exe)
+    return !writable.some((root) => isInside(exe, root) || isInside(real, root))
   })
-  if (failure === undefined) return { ok: true, bwrap }
-  const hint = /namespace|uid map|not permitted|permission denied/i.test(failure)
-    ? `${USERNS_HINT} `
-    : ''
+  const checked = await runBwrap(
+    bwrap,
+    [...built.args, '--', 'bash', '-c', INTEROP_CHECK_SCRIPT, 'bash', interopDir].concat(
+      windowsExecutables,
+    ),
+    env,
+    timeoutMs,
+  )
+  if (checked.ok) return { ok: true, bwrap }
+  const detail = [checked.stdout, checked.stderr].find((text) => text !== '') ?? checked.error
   return {
     ok: false,
-    reason: `bubblewrap could not start a sandbox (${failure}). ${hint}${OFF_HINT}`,
+    reason: `this host is WSL and the sandbox could not be shown to keep commands from starting Windows programs (${detail}). ${OFF_HINT}`,
   }
 }
