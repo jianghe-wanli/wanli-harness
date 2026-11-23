@@ -137,7 +137,7 @@ src/testing/      测试用内存替身
   - `sandbox.network` 为 false 时断网（`--unshare-net`）。
   - 隔离 PID 命名空间，父进程退出时一并结束。
   - 命令不带任何权能（`--cap-drop ALL`）。以 root 运行时 bubblewrap 不建用户命名空间，不丢权能的话命令可以卸载、重新挂载上面这些挂载点，沙箱形同虚设；探测时会在沙箱里核对权能确实为空，不为空就拒绝。root 在沙箱里仍是 uid 0，能读 root 才能读的文件。
-  - `/proc` 下 uid 0 不需要任何权能就能写的内核接口（`/proc/sys`、`/proc/fs`、`/proc/acpi`、`/proc/scsi`、`/proc/dynamic_debug`、`/proc/latency_stats`、`/proc/mtrr`）只读挂载。这些文件按属主位放行，丢掉权能挡不住；`/proc/sys/kernel/core_pattern`、`modprobe` 这类设置能让内核在沙箱外以 root 启动程序。bubblewrap 自己只在调用者对 `/proc/sys` 写权限检查失败时才遮盖它，root 恰好通过。探测时核对存在的每一项都在只读挂载上，不是就拒绝。
+  - `/proc` 下 uid 0 不需要任何权能就能写的内核接口（`/proc/sys`、`/proc/sysrq-trigger`、`/proc/bus`、`/proc/irq`、`/proc/fs`、`/proc/acpi`、`/proc/scsi`、`/proc/dynamic_debug`、`/proc/latency_stats`、`/proc/mtrr`）只读挂载。这些文件按属主位放行，丢掉权能挡不住；`/proc/sys/kernel/core_pattern`、`modprobe` 这类设置能让内核在沙箱外以 root 启动程序。向 `/proc/sysrq-trigger` 写一个字符就能让整台机器重启。bubblewrap 自己只在调用者对 `/proc/sys` 写权限检查失败时才遮盖它，root 恰好通过。探测时核对存在的每一项都在只读挂载上，不是就拒绝。
   - `off`：不加沙箱。
 - **失败即拒绝**：`mode` 不是 `off` 而沙箱无法启用（未安装、内核禁用用户命名空间、非 Linux）时，每次调用返回错误并说明原因和处理办法，绝不裸跑。`sandboxStatus` 用一次真实探测给出状态。
 - v1 不做后台进程和持久 shell。

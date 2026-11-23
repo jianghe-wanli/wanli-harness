@@ -63,6 +63,9 @@ const RUN_MEDIA = ['/run/media', '/run/mount']
  */
 export const KERNEL_SETTINGS = [
   '/proc/sys',
+  '/proc/sysrq-trigger',
+  '/proc/bus',
+  '/proc/irq',
   '/proc/fs',
   '/proc/acpi',
   '/proc/scsi',
