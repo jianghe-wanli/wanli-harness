@@ -111,7 +111,7 @@ export class ProtocolServer {
         input.pause()
         void this.#shutdown().then(() => {
           offSignal()
-          output.off('error', onOutputError)
+          // The output error handler stays: a write still buffered for a client that left must not crash the exit.
           resolveRun(code)
         })
       }
