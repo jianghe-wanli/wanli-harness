@@ -94,3 +94,14 @@ test('a bare link keeps balanced parentheses and code keeps its tabs', () => {
   const code = JSON.stringify(parseMarkdown('```make\nall:\n\tcc a.c\n```\n\tafter'))
   expect(code).toContain('all:\\n\\tcc a.c')
 })
+
+test('tabs indent lists and survive in code that is nested, quoted or indented', () => {
+  const nested = parseMarkdown('```` ```inline``` ````\n- a\n\t- b')
+  expect(nested.at(-1)).toMatchObject({ t: 'list', items: [[{}, { t: 'list' }]] })
+  const inList = JSON.stringify(parseMarkdown('- step\n\n  ```py\n  if x:\n  \treturn 1\n  ```'))
+  expect(inList).toContain('if x:\\n\\treturn 1')
+  const quoted = JSON.stringify(parseMarkdown('> ```make\n> all:\n> \tcc a.c\n> ```'))
+  expect(quoted).toContain('all:\\n\\tcc a.c')
+  const indented = JSON.stringify(parseMarkdown('  ```py\n  if x:\n  \treturn 1\n  ```'))
+  expect(indented).toContain('if x:\\n\\treturn 1')
+})

@@ -27,24 +27,29 @@ const TABLE_RULE = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/
 const MAX_DEPTH = 12
 
 export function parseMarkdown(source: string): Block[] {
-  // Tabs become spaces for indentation, but code keeps them: it is copied out as written.
-  let fence: string | undefined
-  const lines = source
-    .replaceAll('\r\n', '\n')
-    .split('\n')
-    .map((raw) => {
-      const mark = /^\s*(`{3,}|~{3,})/.exec(raw)?.[1]
-      if (fence === undefined) {
-        if (mark) fence = mark
-        return raw.replaceAll('\t', '    ')
-      }
-      if (mark && mark[0] === fence[0] && mark.length >= fence.length && raw.trim() === mark) {
-        fence = undefined
-        return raw.replaceAll('\t', '    ')
-      }
-      return raw
-    })
-  return parseBlocks(lines, 0)
+  return parseBlocks(source.replaceAll('\r\n', '\n').split('\n'), 0)
+}
+
+// Tabs count as four columns of indentation. Only the indentation is rewritten, and only where
+// structure is read: code keeps its tabs, because it is copied out as written.
+function lead(line: string): string {
+  return line.replace(/^[ \t]+/, (space) => space.replaceAll('\t', '    '))
+}
+
+/** Removes up to `columns` columns of indentation. */
+function cut(line: string, columns: number): string {
+  let i = 0
+  let left = columns
+  while (left > 0 && i < line.length) {
+    const ch = line[i]
+    if (ch === ' ') left--
+    else if (ch === '\t') {
+      if (left < 4) return ' '.repeat(4 - left) + line.slice(i + 1)
+      left -= 4
+    } else break
+    i++
+  }
+  return line.slice(i)
 }
 
 function splitRow(line: string): string[] {
@@ -78,8 +83,9 @@ function parseBlocks(lines: string[], depth: number): Block[] {
     return text ? [{ t: 'p', children: [{ t: 'text', text }] }] : []
   }
   let i = 0
+  const at = (index: number): string => lead(lines[index] ?? '')
   while (i < lines.length) {
-    const line = lines[i] ?? ''
+    const line = at(i)
     if (line.trim() === '') {
       i++
       continue
@@ -94,7 +100,7 @@ function parseBlocks(lines: string[], depth: number): Block[] {
         const l = lines[i] ?? ''
         const t = l.trim()
         if (t.startsWith(mark) && t.replaceAll(mark[0] ?? '`', '') === '') break
-        body.push(l.slice(Math.min(indent, l.length - l.trimStart().length)))
+        body.push(cut(l, indent))
         i++
       }
       i++
@@ -118,8 +124,8 @@ function parseBlocks(lines: string[], depth: number): Block[] {
     }
     if (/^ {0,3}>/.test(line)) {
       const body: string[] = []
-      while (i < lines.length && /^ {0,3}>/.test(lines[i] ?? '')) {
-        body.push((lines[i] ?? '').replace(/^ {0,3}> ?/, ''))
+      while (i < lines.length && /^ {0,3}>/.test(at(i))) {
+        body.push(at(i).replace(/^ {0,3}> ?/, ''))
         i++
       }
       blocks.push({ t: 'quote', children: parseBlocks(body, depth + 1) })
@@ -136,21 +142,21 @@ function parseBlocks(lines: string[], depth: number): Block[] {
         body = undefined
       }
       while (i < lines.length) {
-        const l = lines[i] ?? ''
+        const l = at(i)
         const m = ITEM.exec(l)
         const indent = l.length - l.trimStart().length
         if (m && indent <= base + 1 && /\d/.test(m[2] ?? '') === ordered) {
           flush()
           body = [m[4] ?? '']
         } else if (l.trim() === '') {
-          const next = lines[i + 1] ?? ''
+          const next = at(i + 1)
           const nextIndent = next.length - next.trimStart().length
           const nextItem = ITEM.exec(next)
           if (next.trim() === '' || (nextIndent <= base && !(nextItem && nextIndent === base)))
             break
           body?.push('')
         } else if (indent > base) {
-          body?.push(l.slice(Math.min(indent, base + 2)))
+          body?.push(cut(lines[i] ?? '', Math.min(indent, base + 2)))
         } else if (!m && !startsBlock(l)) {
           body?.push(l.trim())
         } else {
@@ -185,7 +191,7 @@ function parseBlocks(lines: string[], depth: number): Block[] {
     }
     const para: string[] = []
     while (i < lines.length) {
-      const l = lines[i] ?? ''
+      const l = at(i)
       if (l.trim() === '' || startsBlock(l)) break
       if (para.length > 0 && ITEM.test(l) && l.length - l.trimStart().length < 4) break
       para.push(l.trim())
