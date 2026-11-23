@@ -10,7 +10,12 @@
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "check": "npm run typecheck && npm run test"
+    "check": "npm run typecheck && npm run test",
+    "check:packaging": "tsc --noEmit -p scripts/tsconfig.json && vitest run --config scripts/vitest.config.ts",
+    "runtime": "node scripts/prepare-runtime.ts",
+    "runtime:verify": "node scripts/verify-runtime.ts",
+    "dist:win": "npm run build && npm run runtime && electron-builder --win nsis --x64 --publish never",
+    "dist:linux": "npm run build && npm run runtime && electron-builder --linux AppImage --x64 --publish never"
   },
   "dependencies": {
     "react": "^19.0.0",

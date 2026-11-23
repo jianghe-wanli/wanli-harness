@@ -1,0 +1,50 @@
+# Packaging of the desktop app. Run through `npm run dist:win` / `dist:linux`,
+# which bundle the app and prepare release/runtime first.
+appId: io.github.jianghe-wanli.wanli-desktop
+productName: Wanli
+copyright: Copyright © wanli-harness contributors
+
+directories:
+  output: release
+  buildResources: build
+
+# The bundles electron-vite writes, plus the production dependencies that
+# electron-builder adds on its own. Sources, design files and scripts stay out.
+files:
+  - out/**
+  - package.json
+
+asar: true
+
+# The Linux Node.js binary and the built kernel; see scripts/prepare-runtime.ts.
+# Lands in resources/runtime/ next to app.asar on both platforms.
+extraResources:
+  - from: release/runtime
+    to: runtime
+
+# Fails the build when resources/runtime/ is absent or differs from its manifest.
+afterPack: scripts/after-pack.mjs
+
+# No signing and no publishing.
+forceCodeSigning: false
+publish: null
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+
+nsis:
+  oneClick: false
+  perMachine: false
+  artifactName: Wanli-Setup-${version}-${arch}.${ext}
+
+linux:
+  target:
+    - target: AppImage
+      arch: [x64]
+  icon: build/icon.png
+  category: Development
+  executableName: wanli-desktop
+  artifactName: Wanli-${version}-${arch}.${ext}
