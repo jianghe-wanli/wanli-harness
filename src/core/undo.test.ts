@@ -87,6 +87,29 @@ describe('undoSpans', () => {
     expect(undoSpans(session.events(), { id: 'b', seq: second.seq })).toEqual([])
   })
 
+  it('spans up to now when the run died before a tool call was answered', async () => {
+    const session = new MemorySession()
+    const start = await session.append({ type: 'checkpoint', id: 'a', turnStart: true })
+    await session.append({
+      type: 'message',
+      message: {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c', name: 't', arguments: '{}' }],
+      },
+    })
+    const target = { id: 'a', seq: start.seq }
+    // The call may have changed files before its result could be logged.
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'a' }])
+
+    await session.append({ type: 'checkpoint', id: 'b' })
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'b' }])
+
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'c' })
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'b', to: 'c' }])
+  })
+
   it('ends a batch that was cut short at the next turn, or now when there is none', async () => {
     const session = new MemorySession()
     const start = await session.append({ type: 'checkpoint', id: 'a', turnStart: true })

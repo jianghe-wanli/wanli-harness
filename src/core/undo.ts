@@ -37,6 +37,8 @@ export function undoSpans(events: readonly SessionEvent[], target: UndoTarget): 
   let last = target.id
   /** Tool calls were answered since the last checkpoint. */
   let open = false
+  /** Calls the model made that have no result yet: they may have run without being logged. */
+  const unanswered = new Set<string>()
   for (const event of events) {
     if (event.seq <= target.seq) continue
     if (event.type === 'restore') break
@@ -46,9 +48,12 @@ export function undoSpans(events: readonly SessionEvent[], target: UndoTarget): 
       if (event.turnStart === true) return spans
       last = event.id
     } else if (event.type === 'message' && event.message.role === 'tool') {
+      unanswered.delete(event.message.toolCallId)
       open = true
+    } else if (event.type === 'message' && event.message.role === 'assistant') {
+      for (const call of event.message.toolCalls ?? []) unanswered.add(call.id)
     }
   }
-  if (open) spans.push({ from: last })
+  if (open || unanswered.size > 0) spans.push({ from: last })
   return spans
 }
