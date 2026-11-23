@@ -62,6 +62,19 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
     expect(probe).toEqual({ active: true, backend: 'bubblewrap' })
   })
 
+  it('leaves the command no capability, so it cannot unmount or remount what the sandbox set up', async () => {
+    const { tool, root } = sandboxed()
+    const result = await run(tool, root, {
+      command:
+        'grep -E "^Cap(Prm|Eff|Amb)" /proc/self/status; umount /tmp && echo unmounted; mount -o remount,rw none / && echo remounted; true',
+    })
+    expect(result.content).toMatch(/CapPrm:\s+0+\n/)
+    expect(result.content).toMatch(/CapEff:\s+0+\n/)
+    expect(result.content).toMatch(/CapAmb:\s+0+\n/)
+    expect(result.content).not.toContain('unmounted')
+    expect(result.content).not.toContain('remounted')
+  })
+
   it('lets commands write inside the project', async () => {
     const { root, tool } = sandboxed()
     mkdirSync(join(root, 'sub'))

@@ -324,6 +324,18 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
     )
   })
 
+  it('refuses every call when the sandboxed command is left with capabilities', async () => {
+    // What a bubblewrap started by root gives when it is not told to drop them.
+    const status = 'CapPrm:\\t000001ffffffffff\\nCapEff:\\t000001ffffffffff\\n'
+    const keeping = [
+      'while [ "$1" != "--" ]; do shift; done; shift',
+      `printf '${status}' > "$0.status"`,
+      'script=$(printf "%s" "$3" | sed "s|/proc/self/status|$0.status|")',
+      'exec bash -c "$script"',
+    ].join('\n')
+    await expectRefused({ bwrapPath: fakeBwrap(keeping) }, /capabilities are kept.*CapPrm/s)
+  })
+
   it('refuses every call on a platform without bubblewrap', async () => {
     await expectRefused({ platform: 'darwin', bwrapPath: fakeBwrap(passthrough) }, /needs Linux/)
   })

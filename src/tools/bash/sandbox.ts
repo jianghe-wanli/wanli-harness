@@ -154,7 +154,16 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost
 
   mounts.sort((a, b) => depth(a.path) - depth(b.path) || a.rank - b.rank)
 
-  const args = ['--die-with-parent', '--unshare-pid', '--unshare-ipc', '--unshare-uts']
+  // Started by root, bubblewrap makes no user namespace and would leave the command every
+  // capability: enough to unmount or remount whatever this layout hides or makes read-only.
+  const args = [
+    '--die-with-parent',
+    '--unshare-pid',
+    '--unshare-ipc',
+    '--unshare-uts',
+    '--cap-drop',
+    'ALL',
+  ]
   if (!sandbox.network) args.push('--unshare-net')
   args.push('--ro-bind', '/', '/')
   for (const mount of mounts) {
@@ -335,7 +344,18 @@ function runBwrap(
   })
 }
 
-/** Starts a real, empty command under the exact mounts a call would get. */
+/** Fails when the process holds a capability; with one, a command could take the sandbox apart from inside. */
+const CAPABILITY_CHECK_SCRIPT = `
+while read -r key value; do
+  case $key in
+    CapPrm:|CapEff:|CapAmb:)
+      case $value in *[!0]*) echo "capabilities are kept inside the sandbox ($key $value)"; exit 1 ;; esac ;;
+  esac
+done < /proc/self/status
+exit 0
+`
+
+/** Starts a real command under the exact mounts a call would get and checks what it is left with. */
 export async function probeSandbox(input: ProbeInput): Promise<Probe> {
   const bwrap =
     input.bwrapPath === undefined
@@ -359,15 +379,23 @@ export async function probeSandbox(input: ProbeInput): Promise<Probe> {
   const timeoutMs = input.timeoutMs ?? 10_000
   const started = await runBwrap(
     bwrap,
-    [...built.args, '--', 'bash', '-c', 'exit 0'],
+    [...built.args, '--', 'bash', '-c', CAPABILITY_CHECK_SCRIPT],
     env,
     timeoutMs,
   )
+  if (!started.ok && started.stdout.startsWith('capabilities are kept')) {
+    return {
+      ok: false,
+      reason: `the sandbox could not be shown to hold commands: ${started.stdout}. ${OFF_HINT}`,
+    }
+  }
   if (!started.ok) {
     const failure = started.stderr !== '' ? started.stderr : started.error
-    const hint = /namespace|uid map|not permitted|permission denied/i.test(failure)
-      ? `${USERNS_HINT} `
-      : ''
+    const hint = /can't chdir/i.test(failure)
+      ? 'The command holds no capabilities, also when wanli runs as root, so the directory has to be reachable through its permission bits. '
+      : /namespace|uid map|not permitted|permission denied/i.test(failure)
+        ? `${USERNS_HINT} `
+        : ''
     return {
       ok: false,
       reason: `bubblewrap could not start a sandbox (${failure}). ${hint}${OFF_HINT}`,

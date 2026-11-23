@@ -136,6 +136,7 @@ src/testing/      测试用内存替身
   - `read-only`：只有私有 `/tmp` 可写。
   - `sandbox.network` 为 false 时断网（`--unshare-net`）。
   - 隔离 PID 命名空间，父进程退出时一并结束。
+  - 命令不带任何权能（`--cap-drop ALL`）。以 root 运行时 bubblewrap 不建用户命名空间，不丢权能的话命令可以卸载、重新挂载上面这些挂载点，沙箱形同虚设；探测时会在沙箱里核对权能确实为空，不为空就拒绝。root 在沙箱里仍是 uid 0，能读 root 才能读的文件。
   - `off`：不加沙箱。
 - **失败即拒绝**：`mode` 不是 `off` 而沙箱无法启用（未安装、内核禁用用户命名空间、非 Linux）时，每次调用返回错误并说明原因和处理办法，绝不裸跑。`sandboxStatus` 用一次真实探测给出状态。
 - v1 不做后台进程和持久 shell。
