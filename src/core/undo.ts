@@ -1,4 +1,4 @@
-import type { SessionEvent } from './types.ts'
+import type { CheckpointSpan, SessionEvent } from './types.ts'
 
 export interface UndoTarget {
   /** Checkpoint id to restore. */
@@ -22,4 +22,33 @@ export function undoTarget(events: readonly SessionEvent[]): UndoTarget | undefi
     }
   }
   return turns.at(-1)
+}
+
+/**
+ * What the turn starting at checkpoint event `target` changed, as spans to
+ * revert. Each batch of tool calls is one span, from the checkpoint before it
+ * to the next one in the log, which the loop takes as soon as the batch is
+ * over. What somebody else changed between batches or after the turn is in no
+ * span. A batch with no checkpoint after it (the run was killed) spans up to
+ * the workspace as it is now.
+ */
+export function undoSpans(events: readonly SessionEvent[], target: UndoTarget): CheckpointSpan[] {
+  const spans: CheckpointSpan[] = []
+  let last = target.id
+  /** Tool calls were answered since the last checkpoint. */
+  let open = false
+  for (const event of events) {
+    if (event.seq <= target.seq) continue
+    if (event.type === 'restore') break
+    if (event.type === 'checkpoint') {
+      if (open && event.id !== last) spans.push({ from: last, to: event.id })
+      open = false
+      if (event.turnStart === true) return spans
+      last = event.id
+    } else if (event.type === 'message' && event.message.role === 'tool') {
+      open = true
+    }
+  }
+  if (open) spans.push({ from: last })
+  return spans
 }

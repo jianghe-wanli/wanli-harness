@@ -497,20 +497,25 @@ describe('runTurn', () => {
 describe('runTurn checkpoints', () => {
   const types = (session: MemorySession) => session.events().map((event) => event.type)
 
-  it('records the files before the turn and before each batch of tool calls', async () => {
+  it('records the files before the turn and around each batch of tool calls', async () => {
     const { run, session } = setup(
       [
         { toolCalls: [call('c1', 'echo', { text: 'a' })] },
         { toolCalls: [call('c2', 'echo', { text: 'b' })] },
         { text: 'done' },
       ],
-      { checkpointer: new FakeCheckpointer(['k1', 'k1', 'k2']) },
+      { checkpointer: new FakeCheckpointer(['k1', 'k1', 'k2', 'k3', 'k3']) },
     )
     await run('go')
 
-    expect(session.events().filter((event) => event.type === 'checkpoint')).toMatchObject([
+    const checkpoints = session.events().filter((event) => event.type === 'checkpoint')
+    expect(checkpoints.map(({ id, turnStart }) => ({ id, turnStart }))).toEqual([
       { id: 'k1', turnStart: true },
-      { id: 'k2' },
+      // Unchanged since the turn started, so the one before the first batch is not repeated.
+      { id: 'k2', turnStart: undefined },
+      { id: 'k3', turnStart: undefined },
+      // After the second batch; logged although nothing changed.
+      { id: 'k3', turnStart: undefined },
     ])
     expect(types(session).slice(0, 2)).toEqual(['checkpoint', 'message'])
     expect(session.messages().map((message) => message.role)).toEqual([
@@ -527,6 +532,7 @@ describe('runTurn checkpoints', () => {
     const failing = {
       save: async () => Promise.reject(new Error('disk full')),
       restore: async () => [],
+      revert: async () => [],
     }
     const { run, session } = setup(
       [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'done' }],

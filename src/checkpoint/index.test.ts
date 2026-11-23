@@ -1068,3 +1068,73 @@ describe('with the loop', () => {
     expect(ws.exists('b.txt')).toBe(false)
   })
 })
+
+describe('revert', () => {
+  it('puts back only what changed inside the spans', async () => {
+    ws.write('mine.txt', 'one')
+    ws.write('gone.txt', 'kept')
+    ws.write('theirs.txt', 'one')
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.write('mine.txt', 'two')
+    ws.write('made.txt', 'new')
+    ws.remove('gone.txt')
+    const after = (await checkpointer.save()) as string
+    // Changed by somebody else once the span was over.
+    ws.write('theirs.txt', 'two')
+    ws.write('later.txt', 'later')
+
+    const files = await checkpointer.revert([{ from: before, to: after }])
+
+    expect(files.sort()).toEqual(['gone.txt', 'made.txt', 'mine.txt'])
+    expect(ws.read('mine.txt')).toBe('one')
+    expect(ws.read('gone.txt')).toBe('kept')
+    expect(ws.exists('made.txt')).toBe(false)
+    expect(ws.read('theirs.txt')).toBe('two')
+    expect(ws.read('later.txt')).toBe('later')
+  })
+
+  it('takes a file back to the first span that changed it', async () => {
+    ws.write('a.txt', '1')
+    const checkpointer = ws.checkpointer()
+    const s1 = (await checkpointer.save()) as string
+    ws.write('a.txt', '2')
+    const s2 = (await checkpointer.save()) as string
+    ws.write('b.txt', 'between')
+    const s3 = (await checkpointer.save()) as string
+    ws.write('a.txt', '3')
+    const s4 = (await checkpointer.save()) as string
+
+    await checkpointer.revert([
+      { from: s1, to: s2 },
+      { from: s3, to: s4 },
+    ])
+
+    expect(ws.read('a.txt')).toBe('1')
+    expect(ws.read('b.txt')).toBe('between')
+  })
+
+  it('reads a span without an end as lasting until now', async () => {
+    ws.write('a.txt', 'one')
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.write('a.txt', 'two')
+    ws.write('b.txt', 'b')
+
+    expect((await checkpointer.revert([{ from: before }])).sort()).toEqual(['a.txt', 'b.txt'])
+    expect(ws.read('a.txt')).toBe('one')
+    expect(ws.exists('b.txt')).toBe(false)
+  })
+
+  it('changes nothing for no spans and refuses an id that is not a checkpoint', async () => {
+    ws.write('a.txt', 'one')
+    const checkpointer = ws.checkpointer()
+    await checkpointer.save()
+    ws.write('a.txt', 'two')
+
+    expect(await checkpointer.revert([])).toEqual([])
+    const error = await failure(checkpointer.revert([{ from: 'f'.repeat(40) }]))
+    expect(error.code).toBe('checkpoint_failed')
+    expect(ws.read('a.txt')).toBe('two')
+  })
+})

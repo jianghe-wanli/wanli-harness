@@ -12,7 +12,7 @@ import {
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { HarnessError, errorMessage } from '../core/errors.ts'
-import type { Checkpointer } from '../core/types.ts'
+import type { CheckpointSpan, Checkpointer } from '../core/types.ts'
 import { SAFE_CONFIG, createGit, type Git, type GitResult } from './git.ts'
 
 export interface CheckpointerOptions {
@@ -428,18 +428,60 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
     }
   }
 
-  const restore = async (id: string): Promise<string[]> => {
+  const mustBeCheckpoint = async (id: string): Promise<void> => {
     if (!ID_PATTERN.test(id)) throw failed(`"${id}" is not a checkpoint id.`)
+    const type = await git.run(['cat-file', '-t', id], { timeoutMs: RESTORE_TIMEOUT_MS })
+    if (type.spawnError !== undefined) {
+      throw new GitFailure(`git could not be started (${errorMessage(type.spawnError)})`)
+    }
+    if (type.code !== 0 || type.stdout.trim() !== 'tree') {
+      throw failed(`Checkpoint ${id} does not exist for this project.`)
+    }
+  }
+
+  const restore = (id: string): Promise<string[]> =>
+    restoring(async () => {
+      await mustBeCheckpoint(id)
+      return id
+    })
+
+  const revert = (spans: readonly CheckpointSpan[]): Promise<string[]> =>
+    restoring(async (deadline) => {
+      for (const span of spans) {
+        await mustBeCheckpoint(span.from)
+        if (span.to !== undefined) await mustBeCheckpoint(span.to)
+      }
+      const current = await stage(deadline)
+      const raw = (from: string, to: string): Promise<RawChange[]> =>
+        must(['diff-tree', '-r', '-z', '--no-renames', '--raw', '--no-abbrev', from, to], {
+          deadline,
+        }).then(parseRaw)
+      /** For each path, the checkpoint of the first span that changed it. */
+      const source = new Map<string, string>()
+      for (const span of spans) {
+        for (const change of await raw(span.from, span.to ?? current)) {
+          if (!source.has(change.path)) source.set(change.path, span.from)
+        }
+      }
+      // The index holds the workspace as it is; only the reverted paths are swapped in it.
+      let entries = ''
+      for (const from of new Set(source.values())) {
+        for (const change of await raw(current, from)) {
+          if (source.get(change.path) !== from) continue
+          entries += `${change.mode === '000000' ? '0' : change.mode} ${change.object}\t${change.path}\0`
+        }
+      }
+      if (entries === '') return current
+      await must(['update-index', '-z', '--index-info'], { input: entries, deadline })
+      return (await must(['write-tree'], { deadline })).trim()
+    })
+
+  /** Makes the workspace match the tree `target` resolves to and returns the paths that changed. */
+  const restoring = async (target: (deadline: number) => Promise<string>): Promise<string[]> => {
     try {
       const deadline = Date.now() + RESTORE_TIMEOUT_MS
       await init(deadline)
-      const type = await git.run(['cat-file', '-t', id], { timeoutMs: RESTORE_TIMEOUT_MS })
-      if (type.spawnError !== undefined) {
-        throw new GitFailure(`git could not be started (${errorMessage(type.spawnError)})`)
-      }
-      if (type.code !== 0 || type.stdout.trim() !== 'tree') {
-        throw failed(`Checkpoint ${id} does not exist for this project.`)
-      }
+      const id = await target(deadline)
       const current = await stage(deadline)
       if (current === id) return []
       const changes = parseNameStatus(
@@ -529,6 +571,7 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
   return {
     save: () => serial(save),
     restore: (id) => serial(() => restore(id)),
+    revert: (spans) => serial(() => revert(spans)),
   }
 }
 
@@ -539,6 +582,24 @@ interface Change {
 
 function failed(message: string, cause?: unknown): HarnessError {
   return new HarnessError('checkpoint_failed', message, cause !== undefined ? { cause } : undefined)
+}
+
+interface RawChange {
+  /** Mode and object of the path on the right-hand side; mode `000000` when it is absent there. */
+  mode: string
+  object: string
+  path: string
+}
+
+function parseRaw(out: string): RawChange[] {
+  const fields = splitZ(out)
+  const changes: RawChange[] = []
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, mode, , object] = (fields[i] as string).split(' ')
+    if (mode === undefined || object === undefined) continue
+    changes.push({ mode, object, path: fields[i + 1] as string })
+  }
+  return changes
 }
 
 function parseNameStatus(out: string): Change[] {

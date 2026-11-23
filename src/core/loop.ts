@@ -106,17 +106,22 @@ export async function runTurn(
     )
 
   let lastCheckpoint: string | undefined
-  const checkpoint = async (turnStart: boolean): Promise<void> => {
+  const checkpoint = async (kind: 'turnStart' | 'before' | 'after'): Promise<void> => {
     if (deps.checkpointer === undefined) return
     // Checkpoints are a convenience: a turn must not fail because one could not be taken.
     const id = await deps.checkpointer.save().catch(() => undefined)
-    if (id === undefined || (!turnStart && id === lastCheckpoint)) return
+    // The one after a batch is always logged: undo reads it as where the batch's changes end.
+    if (id === undefined || (kind === 'before' && id === lastCheckpoint)) return
     lastCheckpoint = id
-    await session.append({ type: 'checkpoint', id, ...(turnStart ? { turnStart: true } : {}) })
+    await session.append({
+      type: 'checkpoint',
+      id,
+      ...(kind === 'turnStart' ? { turnStart: true } : {}),
+    })
   }
 
   await answerUnansweredCalls(session)
-  await checkpoint(true)
+  await checkpoint('turnStart')
   await session.append({ type: 'message', message: { role: 'user', content: input } })
 
   while (steps < deps.limits.maxSteps) {
@@ -165,7 +170,7 @@ export async function runTurn(
 
     // The output limit may have cut the arguments short; running them could do something unintended.
     const cutOff = response.finishReason === 'length'
-    if (!cutOff && !signal.aborted) await checkpoint(false)
+    if (!cutOff && !signal.aborted) await checkpoint('before')
     for (const call of calls) {
       emit({ type: 'tool_start', call })
       const startedAt = Date.now()
@@ -190,6 +195,7 @@ export async function runTurn(
       }
       emit({ type: 'tool_end', call, result, durationMs: Date.now() - startedAt })
     }
+    await checkpoint('after')
 
     if (signal.aborted) return finish('aborted')
     if (budgetSpent()) return finish('token_budget')

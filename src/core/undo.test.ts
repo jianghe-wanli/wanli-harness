@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MemorySession } from '../testing/fakes.ts'
 import { costOf } from './tokens.ts'
-import { undoTarget } from './undo.ts'
+import { undoSpans, undoTarget } from './undo.ts'
 
 describe('undoTarget', () => {
   it('is the checkpoint taken before the latest turn', async () => {
@@ -48,5 +48,59 @@ describe('costOf', () => {
   it('is unknown when no price is configured', () => {
     const none = { ...pricing, inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0 }
     expect(costOf({ inputTokens: 10, outputTokens: 10 }, none)).toBeUndefined()
+  })
+})
+
+describe('undoSpans', () => {
+  const tool = {
+    type: 'message',
+    message: { role: 'tool', toolCallId: 'c', name: 't', content: '' },
+  } as const
+
+  it('is one span per batch of tool calls, leaving out what changed between them', async () => {
+    const session = new MemorySession()
+    const start = await session.append({ type: 'checkpoint', id: 'a', turnStart: true })
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'b' })
+    // Somebody else changed files while the model was answering.
+    await session.append({ type: 'checkpoint', id: 'c' })
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'd' })
+    await session.append({ type: 'checkpoint', id: 'e', turnStart: true })
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'f' })
+
+    expect(undoSpans(session.events(), { id: 'a', seq: start.seq })).toEqual([
+      { from: 'a', to: 'b' },
+      { from: 'c', to: 'd' },
+    ])
+  })
+
+  it('is empty for a turn whose tools changed nothing, or that ran none', async () => {
+    const session = new MemorySession()
+    const first = await session.append({ type: 'checkpoint', id: 'a', turnStart: true })
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'a' })
+    const second = await session.append({ type: 'checkpoint', id: 'b', turnStart: true })
+
+    expect(undoSpans(session.events(), { id: 'a', seq: first.seq })).toEqual([])
+    expect(undoSpans(session.events(), { id: 'b', seq: second.seq })).toEqual([])
+  })
+
+  it('ends a batch that was cut short at the next turn, or now when there is none', async () => {
+    const session = new MemorySession()
+    const start = await session.append({ type: 'checkpoint', id: 'a', turnStart: true })
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'b' })
+    await session.append({ type: 'checkpoint', id: 'c' })
+    await session.append(tool)
+    const target = { id: 'a', seq: start.seq }
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'a', to: 'b' }, { from: 'c' }])
+
+    await session.append({ type: 'checkpoint', id: 'd', turnStart: true })
+    expect(undoSpans(session.events(), target)).toEqual([
+      { from: 'a', to: 'b' },
+      { from: 'c', to: 'd' },
+    ])
   })
 })
