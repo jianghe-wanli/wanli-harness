@@ -143,6 +143,7 @@ describe('SettingsStore', () => {
     const lower = store.addProject('\\\\wsl.localhost\\Ubuntu\\home\\me\\cart')
     const upper = store.addProject('\\\\wsl.localhost\\Ubuntu\\home\\me\\Cart')
     expect(upper.id).not.toBe(lower.id)
+    expect(store.addProject('\\\\WSL.LOCALHOST\\ubuntu\\home\\me\\Cart')).toEqual(upper)
     expect(store.projects()).toHaveLength(3)
   })
 

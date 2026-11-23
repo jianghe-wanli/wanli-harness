@@ -150,9 +150,16 @@ export class SettingsStore {
   }
 
   #samePath(a: string, b: string): boolean {
-    // Drive paths ignore case; a folder inside a WSL distribution (a UNC path) does not.
-    const insensitive = this.#platform === 'win32' && !a.startsWith('\\\\') && !b.startsWith('\\\\')
-    return insensitive ? a.toLowerCase() === b.toLowerCase() : a === b
+    if (this.#platform !== 'win32') return a === b
+    return this.#comparable(a) === this.#comparable(b)
+  }
+
+  // Drive paths ignore case. Inside a WSL distribution (a UNC path) only the host and the
+  // distribution name do; the Linux part is case-sensitive.
+  #comparable(path: string): string {
+    const unc = /^\\\\([^\\]+)\\([^\\]+)(.*)$/s.exec(path)
+    if (unc === null) return path.toLowerCase()
+    return `\\\\${unc[1]!.toLowerCase()}\\${unc[2]!.toLowerCase()}${unc[3]!}`
   }
 
   #nameOf(path: string): string {
