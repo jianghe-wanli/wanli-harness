@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -71,7 +72,7 @@ const BUNDLED: RuntimeSource = {
 }
 
 /** A healthy Windows machine: WSL 2 distribution with everything installed. */
-function windowsAnswers(overrides: { list?: RunResult; facts?: string; config?: string } = {}) {
+function windowsAnswers(overrides: { list?: RunResult; facts?: string; project?: RunResult } = {}) {
   return (call: Call): RunResult => {
     if (call.args[0] === '-l') return overrides.list ?? ok(LIST)
     if (call.args.includes('sh')) {
@@ -80,7 +81,7 @@ function windowsAnswers(overrides: { list?: RunResult; facts?: string; config?: 
           'home=/home/me\nbwrap=1\nrg=1\nruntime=/home/me/.wanli/desktop-runtime/0.3.1\ndone=1\n',
       )
     }
-    return ok(overrides.config ?? '{"ok":true}\n')
+    return overrides.project ?? ok('')
   }
 }
 
@@ -113,11 +114,7 @@ describe('Launcher on Windows (injected wsl.exe)', () => {
     expect(runner.calls.map((call) => [call.kind, call.file, call.args.slice(0, 4)])).toEqual([
       ['run', 'wsl.exe', ['-l', '-v']],
       ['run', 'wsl.exe', ['-d', 'Ubuntu-22.04', '--exec', 'sh']],
-      [
-        'run',
-        'wsl.exe',
-        ['-d', 'Ubuntu-22.04', '--exec', '/home/me/.wanli/desktop-runtime/0.3.1/node/bin/node'],
-      ],
+      ['run', 'wsl.exe', ['-d', 'Ubuntu-22.04', '--exec', 'test']],
       ['spawn', 'wsl.exe', ['-d', 'Ubuntu-22.04', '--cd', '/mnt/c/Users/me/My Projects/cart']],
     ])
     const spawned = runner.calls[3]
@@ -134,6 +131,10 @@ describe('Launcher on Windows (injected wsl.exe)', () => {
       'accept-edits',
       '--model',
       'model-x',
+      '--base-url',
+      'https://api.example.com/v1',
+      '--api-key-env',
+      API_KEY_ENV,
     ])
     expect(spawned?.cwd).toBeUndefined()
   })
@@ -143,8 +144,8 @@ describe('Launcher on Windows (injected wsl.exe)', () => {
     await launcher.start(START)
     const spawned = runner.calls[3]
     expect(spawned?.env?.[API_KEY_ENV]).toBe(SECRET)
-    expect(spawned?.env?.WANLI_HOME).toBe('/home/me/.wanli/desktop-home')
-    expect(spawned?.env?.WSLENV).toBe(`GOPATH/l:WANLI_HOME/u:${API_KEY_ENV}/u`)
+    expect(spawned?.env?.WANLI_HOME).toBeUndefined()
+    expect(spawned?.env?.WSLENV).toBe(`GOPATH/l:${API_KEY_ENV}/u`)
     for (const call of runner.calls) {
       expect(call.args.join(' ')).not.toContain(SECRET)
       expect(call.input ?? '').not.toContain(SECRET)
@@ -156,11 +157,13 @@ describe('Launcher on Windows (injected wsl.exe)', () => {
     const { runner, launcher } = windowsLauncher(windowsAnswers(), BUNDLED, {
       [API_KEY_ENV]: 'inherited',
     })
-    await launcher.start({ ...START, apiKey: undefined, model: '' })
+    await launcher.start({ ...START, apiKey: undefined, model: '', baseUrl: '' })
     const spawned = runner.calls[3]
     expect(spawned?.env?.[API_KEY_ENV]).toBeUndefined()
-    expect(spawned?.env?.WSLENV).toBe('WANLI_HOME/u')
-    expect(spawned?.args).not.toContain('--model')
+    expect(spawned?.env?.WSLENV ?? '').not.toContain(API_KEY_ENV)
+    for (const flag of ['--model', '--base-url', '--api-key-env']) {
+      expect(spawned?.args).not.toContain(flag)
+    }
   })
 
   it('installs the bundled runtime from the converted resources path', async () => {
@@ -171,21 +174,6 @@ describe('Launcher on Windows (injected wsl.exe)', () => {
     expect(script).toContain("version='0.3.1'")
     expect(script).toContain("src='/mnt/c/Program Files/Wanli/resources/runtime'")
     expect(script).toContain("node_rel='node/bin/node'")
-  })
-
-  it('hands the provider address to the config script, which targets the app-owned home', async () => {
-    const { runner, launcher } = windowsLauncher(windowsAnswers())
-    await launcher.start(START)
-    const call = runner.calls[2]
-    expect(call?.args.slice(-1)).toEqual(['-'])
-    const first = (call?.input ?? '').split('\n')[0] ?? ''
-    expect(JSON.parse(first.replace('const input = ', ''))).toEqual({
-      cwd: '/mnt/c/Users/me/My Projects/cart',
-      home: '/home/me/.wanli/desktop-home',
-      baseUrl: 'https://api.example.com/v1',
-      entry: '/home/me/.wanli/desktop-runtime/0.3.1/dist/bin.js',
-      apiKeyEnv: API_KEY_ENV,
-    })
   })
 
   it('uses the distribution named in the settings', async () => {
@@ -346,18 +334,16 @@ describe('Launcher on Windows (injected wsl.exe)', () => {
     })
   })
 
-  it('turns failures of the config step into messages', async () => {
-    const missing = windowsLauncher(windowsAnswers({ config: '{"error":"cwd"}\n' }))
-    await expect(missing.launcher.start(START)).rejects.toThrow(/项目文件夹不存在/)
-    const invalid = windowsLauncher(windowsAnswers({ config: '{"error":"parse"}\n' }))
-    await expect(invalid.launcher.start(START)).rejects.toThrow(
-      /desktop-home\/config\.yaml 不是有效的配置文件/,
-    )
-    const silent = windowsLauncher(windowsAnswers({ config: '' }))
-    await expect(silent.launcher.start(START)).rejects.toThrow(/无法写入/)
-    for (const { runner } of [missing, invalid, silent]) {
-      expect(runner.calls.filter((call) => call.kind === 'spawn')).toEqual([])
-    }
+  it('refuses a project folder the distribution cannot open, and starts nothing', async () => {
+    const gone: RunResult = { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
+    const { runner, launcher } = windowsLauncher(windowsAnswers({ project: gone }))
+    await expect(launcher.start(START)).rejects.toThrow(/项目文件夹不存在/)
+    expect(runner.calls[2]?.args.slice(-3)).toEqual([
+      'test',
+      '-d',
+      '/mnt/c/Users/me/My Projects/cart',
+    ])
+    expect(runner.calls.filter((call) => call.kind === 'spawn')).toEqual([])
   })
 })
 
@@ -399,7 +385,7 @@ describe.skipIf(process.platform === 'win32')('Launcher on Linux (real scripts)'
     chmodSync(join(runtime, 'node', 'bin', 'node'), 0o644)
     writeFileSync(
       join(runtime, 'dist', 'bin.js'),
-      `process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), home: process.env.WANLI_HOME, keyLength: (process.env.${API_KEY_ENV} ?? '').length, version: ${JSON.stringify(version)} }) + '\\n')\n`,
+      `process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), keyLength: (process.env.${API_KEY_ENV} ?? '').length, version: ${JSON.stringify(version)} }) + '\\n')\n`,
     )
     writeFileSync(
       join(runtime, 'node_modules', 'yaml', 'package.json'),
@@ -486,14 +472,28 @@ describe.skipIf(process.platform === 'win32')('Launcher on Linux (real scripts)'
     expect(existsSync(join(half, 'dist', 'bin.js'))).toBe(true)
   })
 
-  it('starts the harness in the project with mode, model, home and key', async () => {
+  it('starts the harness in the project with mode, model, address and key', async () => {
     const started = await launcherFor(bundle('1.0.0')).start(
-      input({ mode: 'read-only', model: 'model-x', apiKey: SECRET }),
+      input({
+        mode: 'read-only',
+        model: 'model-x',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: SECRET,
+      }),
     )
     expect(await output(started.process)).toEqual({
-      argv: ['serve', '--mode', 'read-only', '--model', 'model-x'],
+      argv: [
+        'serve',
+        '--mode',
+        'read-only',
+        '--model',
+        'model-x',
+        '--base-url',
+        'https://api.example.com/v1',
+        '--api-key-env',
+        API_KEY_ENV,
+      ],
       cwd: project,
-      home: join(home, '.wanli', 'desktop-home'),
       keyLength: SECRET.length,
       version: '1.0.0',
     })
@@ -507,38 +507,19 @@ describe.skipIf(process.platform === 'win32')('Launcher on Linux (real scripts)'
     })
   })
 
-  it('writes the provider address into the app-owned config and leaves the user config alone', async () => {
+  it('leaves the harness home alone: no WANLI_HOME, nothing written under ~/.wanli but the runtime', async () => {
     mkdirSync(join(home, '.wanli'), { recursive: true })
     const userConfig = join(home, '.wanli', 'config.yaml')
     writeFileSync(userConfig, 'provider:\n  baseUrl: https://user.example\n')
-    const launcher = launcherFor(bundle('1.0.0'))
-    const config = join(home, '.wanli', 'desktop-home', 'config.yaml')
-
     await output(
-      (await launcher.start(input({ baseUrl: 'https://api.example.com/v1', apiKey: SECRET })))
-        .process,
+      (
+        await launcherFor(bundle('1.0.0')).start(
+          input({ baseUrl: 'https://api.example.com/v1', apiKey: SECRET }),
+        )
+      ).process,
     )
-    const first = readFileSync(config, 'utf8')
-    expect(first).toContain('baseUrl: https://api.example.com/v1')
-    expect(first).toContain(`apiKeyEnv: ${API_KEY_ENV}`)
-    expect(first).not.toContain(SECRET)
     expect(readFileSync(userConfig, 'utf8')).toBe('provider:\n  baseUrl: https://user.example\n')
-
-    // What the user added to the app-owned file stays; an emptied address is removed.
-    writeFileSync(config, `${first}# mine\nlimits:\n  maxSteps: 7\n`)
-    await output((await launcher.start(input())).process)
-    const second = readFileSync(config, 'utf8')
-    expect(second).not.toContain('baseUrl:')
-    expect(second).toContain(`apiKeyEnv: ${API_KEY_ENV}`)
-    expect(second).toContain('# mine\nlimits:\n  maxSteps: 7\n')
-  })
-
-  it('refuses a broken app-owned config instead of overwriting it', async () => {
-    const config = join(home, '.wanli', 'desktop-home', 'config.yaml')
-    mkdirSync(dirname(config), { recursive: true })
-    writeFileSync(config, 'provider: [oops\n')
-    await expect(launcherFor(bundle('1.0.0')).start(input())).rejects.toThrow(/不是有效的配置文件/)
-    expect(readFileSync(config, 'utf8')).toBe('provider: [oops\n')
+    expect(readdirSync(join(home, '.wanli')).sort()).toEqual(['config.yaml', 'desktop-runtime'])
   })
 
   it('refuses a project folder that does not exist, and a relative one', async () => {

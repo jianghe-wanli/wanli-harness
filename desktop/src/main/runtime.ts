@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { DesktopError } from './errors.ts'
 
@@ -26,9 +26,7 @@ export type RuntimeSource =
       entry: string
     }
 
-const MANIFEST_NAMES = ['manifest.json', 'runtime.json', 'version.json']
-const NODE_CANDIDATES = ['node/bin/node', 'bin/node', 'node']
-const ENTRY_CANDIDATES = ['dist/bin.js', 'harness/dist/bin.js']
+const MANIFEST_NAME = 'manifest.json'
 const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
 const RELATIVE = /^[A-Za-z0-9._+-]+(\/[A-Za-z0-9._+-]+)*$/
 
@@ -63,47 +61,29 @@ export function locateRuntime(input: {
   const broken = (what: string): DesktopError =>
     new DesktopError('runtime_missing', `安装包自带的运行环境不完整（${what}）。请重新安装 Wanli。`)
 
-  let manifest: Record<string, unknown> | undefined
-  for (const name of MANIFEST_NAMES) {
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(join(dir, name), 'utf8'))
-      if (typeof parsed === 'object' && parsed !== null) {
-        manifest = parsed as Record<string, unknown>
-        break
-      }
-    } catch {
-      // Try the next name.
-    }
+  let manifest: unknown
+  try {
+    manifest = JSON.parse(readFileSync(join(dir, MANIFEST_NAME), 'utf8'))
+  } catch {
+    throw broken('缺少清单文件')
   }
-  if (manifest === undefined) throw broken('缺少清单文件')
+  // The layout `desktop/scripts/lib/runtime.ts` writes.
+  if (!isRecord(manifest)) throw broken('清单文件无效')
   const version = manifest.version
   if (typeof version !== 'string' || !VERSION.test(version)) throw broken('清单里的版本号无效')
-
-  const node = pick(dir, manifest.node, [...NODE_CANDIDATES, ...unpackedNodeDirs(dir)])
+  const node = isRecord(manifest.node) ? inside(dir, manifest.node.binary) : undefined
   if (node === undefined) throw broken('缺少 Node')
-  const entry = pick(dir, manifest.entry, ENTRY_CANDIDATES)
+  const entry = isRecord(manifest.kernel) ? inside(dir, manifest.kernel.entry) : undefined
   if (entry === undefined) throw broken('缺少内核')
   return { kind: 'bundled', dir, version, node, entry }
 }
 
-function pick(dir: string, declared: unknown, candidates: readonly string[]): string | undefined {
-  const all =
-    typeof declared === 'string' ? [declared.replaceAll('\\', '/'), ...candidates] : candidates
-  return all.find(
-    (candidate) =>
-      RELATIVE.test(candidate) &&
-      !candidate.split('/').includes('..') &&
-      existsSync(join(dir, ...candidate.split('/'))),
-  )
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-// A Node release unpacked under its own name, e.g. `node-v22.18.0-linux-x64/bin/node`.
-function unpackedNodeDirs(dir: string): string[] {
-  try {
-    return readdirSync(dir)
-      .filter((name) => /^node-v[0-9.]+-linux-[a-z0-9]+$/.test(name))
-      .map((name) => `${name}/bin/node`)
-  } catch {
-    return []
-  }
+function inside(dir: string, declared: unknown): string | undefined {
+  if (typeof declared !== 'string' || !RELATIVE.test(declared)) return undefined
+  if (declared.split('/').includes('..')) return undefined
+  return existsSync(join(dir, ...declared.split('/'))) ? declared : undefined
 }

@@ -128,16 +128,13 @@ check(
   warnings.includes(keyStored ? `key=present:${key.length}` : 'key=absent'),
   warnings.join(' | '),
 )
-let config = ''
-try {
-  config = readFileSync(join(home, '.wanli', 'desktop-home', 'config.yaml'), 'utf8')
-} catch {
-  // Reported by the check.
-}
+const argvLine = warnings.find((warning) => warning.startsWith('argv=')) ?? ''
 check(
-  'provider address and key variable are in the app-owned config',
-  config.includes('baseUrl: http://127.0.0.1:9/v1') &&
-    config.includes('apiKeyEnv: WANLI_DESKTOP_API_KEY'),
+  'provider address and key variable name are arguments of the harness',
+  argvLine.includes('--base-url http://127.0.0.1:9/v1') &&
+    argvLine.includes('--api-key-env WANLI_DESKTOP_API_KEY') === keyStored &&
+    !argvLine.includes(key),
+  argvLine,
 )
 check('page finished', report !== undefined && report.fatal === undefined, report?.fatal ?? '')
 check('unsubscribed listener got nothing', report?.ignored === 0)

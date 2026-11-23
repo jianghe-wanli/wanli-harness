@@ -31,11 +31,20 @@ describe('locateRuntime', () => {
     ).toThrow(/npm run build/)
   })
 
+  const manifest = (over: Record<string, unknown> = {}): string =>
+    JSON.stringify({
+      schema: 1,
+      version: '1.2.3-0123456789ab',
+      kernel: { version: '1.2.3', entry: 'kernel/dist/bin.js' },
+      node: { version: '22.0.0', platform: 'linux', arch: 'x64', binary: 'node/bin/node' },
+      ...over,
+    })
+
   it('honours the development overrides only when not packaged', () => {
     put('other/bin.js')
-    put('runtime/manifest.json', JSON.stringify({ version: '1.2.3' }))
+    put('runtime/manifest.json', manifest())
     put('runtime/node/bin/node')
-    put('runtime/dist/bin.js')
+    put('runtime/kernel/dist/bin.js')
     const env = {
       WANLI_DESKTOP_HARNESS_ENTRY: join(dir, 'other', 'bin.js'),
       WANLI_DESKTOP_NODE: '/opt/node',
@@ -46,53 +55,38 @@ describe('locateRuntime', () => {
       node: '/opt/node',
     })
     expect(locateRuntime({ packaged: true, resourcesPath: dir, repoRoot: dir, env })).toMatchObject(
-      {
-        kind: 'bundled',
-        entry: 'dist/bin.js',
-      },
+      { kind: 'bundled', entry: 'kernel/dist/bin.js' },
     )
   })
 
-  it('reads the version from the manifest and finds node and the harness', () => {
-    put('runtime/manifest.json', JSON.stringify({ version: '1.2.3' }))
+  it('reads version, node and harness entry from the manifest the packaging writes', () => {
+    put('runtime/manifest.json', manifest())
     put('runtime/node/bin/node')
-    put('runtime/dist/bin.js')
+    put('runtime/kernel/dist/bin.js')
     expect(packaged()).toEqual({
       kind: 'bundled',
       dir: join(dir, 'runtime'),
-      version: '1.2.3',
+      version: '1.2.3-0123456789ab',
       node: 'node/bin/node',
-      entry: 'dist/bin.js',
+      entry: 'kernel/dist/bin.js',
     })
   })
 
-  it('prefers the paths the manifest names and finds an unpacked Node release', () => {
-    put('runtime/manifest.json', JSON.stringify({ version: '2.0.0', entry: 'app\\main.js' }))
-    put('runtime/node-v22.18.0-linux-x64/bin/node')
-    put('runtime/app/main.js')
-    put('runtime/dist/bin.js')
-    expect(packaged()).toMatchObject({
-      node: 'node-v22.18.0-linux-x64/bin/node',
-      entry: 'app/main.js',
-    })
-  })
-
-  it('ignores manifest paths that leave the runtime folder', () => {
-    put(
-      'runtime/manifest.json',
-      JSON.stringify({ version: '2.0.0', node: '../evil/node', entry: '/etc/passwd' }),
-    )
+  it('refuses manifest paths that leave the runtime folder', () => {
     put('evil/node')
+    put('runtime/kernel/dist/bin.js')
+    put('runtime/manifest.json', manifest({ node: { binary: '../evil/node' } }))
+    expect(packaged).toThrow(/Node/)
     put('runtime/node/bin/node')
-    put('runtime/dist/bin.js')
-    expect(packaged()).toMatchObject({ node: 'node/bin/node', entry: 'dist/bin.js' })
+    put('runtime/manifest.json', manifest({ kernel: { entry: '/etc/passwd' } }))
+    expect(packaged).toThrow(/内核/)
   })
 
   it('refuses an incomplete runtime', () => {
     expect(packaged).toThrow(/清单/)
-    put('runtime/manifest.json', JSON.stringify({ version: "1'; rm -rf ~; '" }))
+    put('runtime/manifest.json', manifest({ version: "1'; rm -rf ~; '" }))
     expect(packaged).toThrow(/版本号/)
-    put('runtime/manifest.json', JSON.stringify({ version: '1.0.0' }))
+    put('runtime/manifest.json', manifest())
     expect(packaged).toThrow(/Node/)
     put('runtime/node/bin/node')
     expect(packaged).toThrow(/内核/)

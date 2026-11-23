@@ -279,7 +279,7 @@ src/testing/      测试用内存替身
 
 ### server（`src/server/`）
 
-- `serve(argv, io)` 实现协议的全部方法；`argv` 接受 `--mode`、`--model`、`--sandbox`，含义与 CLI 相同（复用不了 `src/cli` 的代码，模块互不引用）。
+- `serve(argv, io)` 实现协议的全部方法；`argv` 接受 `--mode`、`--model`、`--sandbox`（含义与 CLI 相同），以及 `--base-url`、`--api-key-env`（覆盖 provider 的地址和密钥所在的环境变量名，供桌面端传入设置）（复用不了 `src/cli` 的代码，模块互不引用）。
 - stdout 只写协议行；日志和警告走 stderr 或 `ServerInfo.warnings`。一行一个 JSON，输入行大小设上限，坏行回 `invalid_message`，不退出。
 - `Approver` 把 `ask` 变成 `approval/ask` 请求并等回应；回合中止时发 `approval/cancelled`，界面断开（stdin 结束）时按拒绝处理、中止回合、关闭会话和 MCP 后退出。
 - `session/appended`：每次循环事件之后以及每个请求回应之前，把会话里新追加的事件发出去，顺序和 `seq` 一致，不重不漏。
@@ -299,7 +299,7 @@ src/testing/      测试用内存替身
 - 进程管理：每个连接一个 `wanli serve` 子进程；协议客户端负责行拆分、请求配对、超时和进程退出时的清理。应用退出时结束全部子进程。
 - 启动器按平台分：Linux 直接启动；Windows 经 `wsl.exe -d <发行版> --cd <路径> --exec ...` 启动，Windows 路径换成 WSL 路径，`wsl.exe -l` 的 UTF-16 输出要正确解码。`environment()` 检查 WSL2、发行版、发行版里的 bubblewrap 和 ripgrep、打包自带的运行环境是否已装进发行版，缺什么给出修复步骤。
 - 运行环境：安装包在 `resources/runtime/` 里带 Linux 版 Node 和构建好的内核（由 packaging 模块准备，布局见其规格）；首次启动或版本变化时复制到发行版的 `~/.wanli/desktop-runtime/<版本>/`。开发时（未打包）用仓库里的 `dist/` 和发行版或本机的 `node`。
-- 密钥：用 Electron `safeStorage` 加密存在用户数据目录，只通过环境变量交给 harness 进程（Windows 上经 `WSLENV` 传入 WSL），不写进任何配置文件、日志或命令行参数，不发给渲染进程。provider 的地址和模型通过 `wanli serve` 能接受的方式传入，不能改写用户在 WSL 里的 `~/.wanli/config.yaml`。
+- 密钥：用 Electron `safeStorage` 加密存在用户数据目录，只通过环境变量交给 harness 进程（Windows 上经 `WSLENV` 传入 WSL），不写进任何配置文件、日志或命令行参数，不发给渲染进程。provider 的地址、模型和密钥变量名作为 `wanli serve` 的参数传入；桌面端不设 `WANLI_HOME`，不读写用户在 WSL 里的 `~/.wanli/`（运行环境目录除外），所以会话、MCP 配置、已记住的批准与同一发行版里的命令行共用。
 - 无边框窗口加自绘标题栏（设计稿），`windowControl` 实现最小化、最大化、关闭。
 - 启动器、协议客户端、路径转换、设置存储都要有不依赖 Electron 的单元测试。
 
@@ -315,7 +315,7 @@ src/testing/      测试用内存替身
 ### packaging（`desktop/build/`、`desktop/scripts/`、`desktop/electron-builder.yml`、`.github/workflows/desktop.yml`）
 
 - `electron-builder` 生成 Windows x64 的 NSIS 安装包和 Linux 的 AppImage。
-- `scripts/` 里的脚本准备 `resources/runtime/`：下载并校验（SHA-256）固定版本的 Linux x64 Node 发行包，放入根目录 `npm run build` 的 `dist/` 和只含运行时依赖的 `node_modules`，写一个带版本号的清单文件供 desktop-main 判断是否需要重新安装。
+- `scripts/` 里的脚本准备 `resources/runtime/`：下载并校验（SHA-256）固定版本的 Linux x64 Node 发行包，放入根目录 `npm run build` 的 `dist/` 和只含运行时依赖的 `node_modules`，写清单 `manifest.json`（`version`、`node.binary`、`kernel.entry`、`executables`、每个文件的 SHA-256）；desktop-main 读其中的版本和两个路径。
 - GitHub Actions：在 `windows-latest` 上构建安装包并作为 artifact 上传；在 `ubuntu-latest` 上跑 `desktop` 的 `npm run check`。不做代码签名，不自动发布。
 - 文档：`desktop/README.md` 追加如何本地打包、安装包里有什么。
 

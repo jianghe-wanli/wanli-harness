@@ -12,6 +12,8 @@ export class ServeUsageError extends HarnessError {
 export interface ServeOptions {
   help: boolean
   model?: string
+  baseUrl?: string
+  apiKeyEnv?: string
   mode?: PermissionMode
   sandbox?: SandboxConfig['mode']
 }
@@ -26,6 +28,9 @@ protocol on stdin and stdout, diagnostics on stderr. Ends when stdin closes.
 
 Options:
       --model <name>     Model to use.
+      --base-url <url>   Provider base URL, without /chat/completions.
+      --api-key-env <NAME>
+                         Environment variable that holds the API key.
       --mode <mode>      Permission mode: ${MODES.join(', ')}.
       --sandbox <mode>   Sandbox mode: ${SANDBOX_MODES.join(', ')}.
   -h, --help             Print this help (to stderr).
@@ -71,6 +76,22 @@ export function parseServeArgs(argv: readonly string[]): ServeOptions {
         options.model = model
         break
       }
+      case '--base-url': {
+        const baseUrl = value()
+        if (!/^https?:\/\/\S+$/.test(baseUrl)) {
+          throw new ServeUsageError('--base-url must be an http or https URL')
+        }
+        options.baseUrl = baseUrl
+        break
+      }
+      case '--api-key-env': {
+        const name = value()
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+          throw new ServeUsageError('--api-key-env must be an environment variable name')
+        }
+        options.apiKeyEnv = name
+        break
+      }
       case '--mode':
         options.mode = oneOf(flag, value(), MODES)
         break
@@ -88,7 +109,11 @@ export function parseServeArgs(argv: readonly string[]): ServeOptions {
 
 export function serveOverrides(options: ServeOptions): ConfigOverrides {
   const overrides: ConfigOverrides = {}
-  if (options.model !== undefined) overrides.provider = { model: options.model }
+  const provider: NonNullable<ConfigOverrides['provider']> = {}
+  if (options.model !== undefined) provider.model = options.model
+  if (options.baseUrl !== undefined) provider.baseUrl = options.baseUrl
+  if (options.apiKeyEnv !== undefined) provider.apiKeyEnv = options.apiKeyEnv
+  if (Object.keys(provider).length > 0) overrides.provider = provider
   if (options.mode !== undefined) overrides.permissions = { mode: options.mode }
   if (options.sandbox !== undefined) overrides.sandbox = { mode: options.sandbox }
   return overrides

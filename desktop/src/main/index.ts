@@ -205,5 +205,11 @@ if (!app.requestSingleInstanceLock()) {
   })
   process.on('exit', () => connections?.killAll())
 
-  void app.whenReady().then(start)
+  // Model and tool output is rendered in the page; it never runs without Chromium's sandbox.
+  if (app.commandLine.hasSwitch('no-sandbox') || app.commandLine.hasSwitch('disable-sandbox')) {
+    process.stderr.write('Wanli does not run with the Chromium sandbox turned off.\n')
+    app.exit(1)
+  } else {
+    void app.whenReady().then(start)
+  }
 }

@@ -8,7 +8,7 @@ import type { RuntimeSource } from './runtime.ts'
 import { buildWslenv, decodeWslOutput, parseDistroList, toWslPath } from './wsl.ts'
 import type { WslDistro } from './wsl.ts'
 
-/** The environment variable the stored key is handed over in; named in the app's own harness config. */
+/** The environment variable the stored key is handed over in; named to the harness with `--api-key-env`. */
 export const API_KEY_ENV = 'WANLI_DESKTOP_API_KEY'
 
 const MIN_NODE: readonly [number, number] = [22, 18]
@@ -30,9 +30,11 @@ export interface StartInput {
   /** The project folder as the user picked it. */
   projectPath: string
   mode: PermissionMode
-  /** Empty: whatever the harness is configured with. */
+  /** Empty: whatever the harness is configured with (`~/.wanli/config.yaml` where it runs). */
   model: string
+  /** Empty: as `model`. */
   baseUrl: string
+  /** Absent: the harness uses the key its own configuration names. */
   apiKey: string | undefined
   wslDistro: string | undefined
 }
@@ -68,7 +70,6 @@ interface Target {
 
 interface Prepared {
   target: Target
-  home: string
   node: string
   entry: string
   detail: string
@@ -118,15 +119,22 @@ export class Launcher {
   /** Starts one `wanli serve` in the project folder. Rejects with a displayable message. */
   async start(input: StartInput): Promise<StartedHarness> {
     const prepared = await this.#prepare(input.wslDistro)
-    const { target, home, node, entry } = prepared
+    const { target, node, entry } = prepared
     const cwd = target.path(input.projectPath)
-    const desktopHome = `${home}/.wanli/desktop-home`
-    await this.#writeConfig(prepared, { cwd, home: desktopHome, baseUrl: input.baseUrl })
+    const found = await target.exec(['test', '-d', cwd], '', 30_000)
+    if (found.failure !== undefined || found.code !== 0) {
+      throw new DesktopError('project_missing', `项目文件夹不存在或打不开：${cwd}`)
+    }
 
     const argv = [node, entry, 'serve', '--mode', input.mode]
     if (input.model !== '') argv.push('--model', input.model)
-    const extraEnv: Record<string, string> = { WANLI_HOME: desktopHome }
-    if (input.apiKey !== undefined && input.apiKey !== '') extraEnv[API_KEY_ENV] = input.apiKey
+    if (input.baseUrl !== '') argv.push('--base-url', input.baseUrl)
+    const extraEnv: Record<string, string> = {}
+    if (input.apiKey !== undefined && input.apiKey !== '') {
+      // Only the variable's name is an argument; the key stays in the environment.
+      argv.push('--api-key-env', API_KEY_ENV)
+      extraEnv[API_KEY_ENV] = input.apiKey
+    }
     return { process: target.spawn(argv, cwd, extraEnv), decode: target.decode }
   }
 
@@ -175,7 +183,6 @@ export class Launcher {
       }
       return {
         target,
-        home,
         node: `${installed}/${runtime.node}`,
         entry: `${installed}/${runtime.entry}`,
         detail: `${target.label} · bubblewrap · ripgrep · 运行环境 ${runtime.version}`,
@@ -193,41 +200,9 @@ export class Launcher {
     }
     return {
       target,
-      home,
       node: runtime.node,
       entry: target.path(runtime.entry),
       detail: `${target.label} · bubblewrap · ripgrep · Node ${nodeVersion}（开发模式）`,
-    }
-  }
-
-  async #writeConfig(
-    prepared: Prepared,
-    input: { cwd: string; home: string; baseUrl: string },
-  ): Promise<void> {
-    const { target, node, entry } = prepared
-    const script = configScript({ ...input, entry, apiKeyEnv: API_KEY_ENV })
-    const result = await target.exec([node, '-'], script, 30_000)
-    let outcome: { ok?: boolean; error?: string } = {}
-    try {
-      outcome = JSON.parse(result.stdout.toString('utf8').trim()) as typeof outcome
-    } catch {
-      // Reported below.
-    }
-    if (outcome.ok === true) return
-    const file = `${input.home}/config.yaml`
-    switch (outcome.error) {
-      case 'cwd':
-        throw new DesktopError('project_missing', `项目文件夹不存在或打不开：${input.cwd}`)
-      case 'parse':
-        throw new DesktopError(
-          'config_invalid',
-          `${target.label}里的 ${file} 不是有效的配置文件，请修正或删除它后重试。`,
-        )
-      default:
-        throw new DesktopError(
-          'config_failed',
-          `无法写入${target.label}里的 ${file}。${describeFailure(result, target)}`.trim(),
-        )
     }
   }
 
@@ -423,75 +398,5 @@ if [ -n "$version" ]; then
   fi
 fi
 echo done=1
-`
-}
-
-/**
- * A Node script, fed on stdin: checks the project folder and keeps
- * `provider.baseUrl` and `provider.apiKeyEnv` of the app's own harness home
- * (`~/.wanli/desktop-home/config.yaml`) in step with the settings. The
- * user's `~/.wanli/config.yaml` is never read or written.
- */
-export function configScript(input: {
-  cwd: string
-  home: string
-  baseUrl: string
-  apiKeyEnv: string
-  /** The harness entry; `yaml` is resolved from there. */
-  entry: string
-}): string {
-  return `const input = ${JSON.stringify(input)}
-const fs = require('node:fs')
-const path = require('node:path')
-const done = (outcome) => {
-  fs.writeSync(1, JSON.stringify(outcome) + '\\n')
-  process.exit(0)
-}
-try {
-  if (!fs.statSync(input.cwd).isDirectory()) done({ error: 'cwd' })
-} catch {
-  done({ error: 'cwd' })
-}
-let yaml
-try {
-  yaml = require('node:module').createRequire(input.entry)('yaml')
-} catch {
-  done({ error: 'yaml' })
-}
-try {
-  fs.mkdirSync(input.home, { recursive: true, mode: 0o700 })
-  const file = path.join(input.home, 'config.yaml')
-  let before
-  try {
-    before = fs.readFileSync(file, 'utf8')
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-  }
-  const doc = yaml.parseDocument(
-    before ?? '# Wanli 桌面端的内核配置。provider.baseUrl 和 provider.apiKeyEnv 由应用的设置管理，其余可以自行修改。\\n',
-  )
-  if (doc.errors.length > 0) done({ error: 'parse' })
-  if (doc.contents === null) doc.contents = doc.createNode({})
-  if (!yaml.isMap(doc.contents)) done({ error: 'parse' })
-  const provider = doc.get('provider', true)
-  if (provider === undefined || provider === null || (yaml.isScalar(provider) && provider.value === null)) {
-    doc.set('provider', doc.createNode({}))
-  } else if (!yaml.isMap(provider)) {
-    done({ error: 'parse' })
-  }
-  if (input.baseUrl === '') doc.deleteIn(['provider', 'baseUrl'])
-  else doc.setIn(['provider', 'baseUrl'], input.baseUrl)
-  doc.setIn(['provider', 'apiKeyEnv'], input.apiKeyEnv)
-  const after = doc.toString()
-  if (after !== before) {
-    const temp = file + '.' + process.pid + '.tmp'
-    fs.writeFileSync(temp, after, { mode: 0o600 })
-    fs.renameSync(temp, file)
-  }
-  done({ ok: true })
-} catch (error) {
-  process.stderr.write(String(error && error.message) + '\\n')
-  done({ error: 'write' })
-}
 `
 }
