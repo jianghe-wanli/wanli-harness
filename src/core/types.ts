@@ -282,6 +282,12 @@ export type SessionEventBody =
       id: string
       /** True for the checkpoint taken before a user turn starts. */
       turnStart?: boolean
+      /**
+       * True when tool calls run right after this checkpoint: what the files
+       * gain up to the next checkpoint is theirs. False when nothing runs until
+       * a later one says true. Absent in logs of versions that did not record it.
+       */
+      beforeTools?: boolean
     }
   | {
       /** The file changes of the turn that starts at checkpoint event `checkpointSeq` were undone. */

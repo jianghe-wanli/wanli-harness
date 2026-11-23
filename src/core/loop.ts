@@ -105,19 +105,33 @@ export async function runTurn(
       ),
     )
 
-  let lastCheckpoint: string | undefined
   const checkpoint = async (kind: 'turnStart' | 'before' | 'after'): Promise<void> => {
     if (deps.checkpointer === undefined) return
     // Checkpoints are a convenience: a turn must not fail because one could not be taken.
     const id = await deps.checkpointer.save().catch(() => undefined)
-    // The one after a batch is always logged: undo reads it as where the batch's changes end.
-    if (id === undefined || (kind === 'before' && id === lastCheckpoint)) return
-    lastCheckpoint = id
+    if (id === undefined) return
     await session.append({
       type: 'checkpoint',
       id,
       ...(kind === 'turnStart' ? { turnStart: true } : {}),
+      beforeTools: kind === 'before',
     })
+  }
+  /**
+   * Tool calls are running since the last checkpoint. Undo takes back what
+   * changed while they were, so the time a model or a person takes to answer,
+   * in which somebody else may change files, is kept out of it.
+   */
+  let toolsRunning = false
+  const toolsStart = async (): Promise<void> => {
+    if (toolsRunning) return
+    await checkpoint('before')
+    toolsRunning = true
+  }
+  const toolsPause = async (): Promise<void> => {
+    if (!toolsRunning) return
+    await checkpoint('after')
+    toolsRunning = false
   }
 
   await answerUnansweredCalls(session)
@@ -170,7 +184,6 @@ export async function runTurn(
 
     // The output limit may have cut the arguments short; running them could do something unintended.
     const cutOff = response.finishReason === 'length'
-    if (!cutOff && !signal.aborted) await checkpoint('before')
     for (const call of calls) {
       emit({ type: 'tool_start', call })
       const startedAt = Date.now()
@@ -195,7 +208,7 @@ export async function runTurn(
       }
       emit({ type: 'tool_end', call, result, durationMs: Date.now() - startedAt })
     }
-    await checkpoint('after')
+    await toolsPause()
 
     if (signal.aborted) return finish('aborted')
     if (budgetSpent()) return finish('token_budget')
@@ -230,6 +243,7 @@ export async function runTurn(
       if (outcome === 'person') approved.push(request)
     }
 
+    await toolsStart()
     let result: ToolResult
     try {
       result = capResult(
@@ -273,6 +287,7 @@ export async function runTurn(
       return { denial: `Permission denied: ${verdict.reason}` }
     }
 
+    await toolsPause()
     let answer
     try {
       answer = await deps.approver.ask(request, verdict, signal)

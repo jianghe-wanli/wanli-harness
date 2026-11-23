@@ -52,6 +52,64 @@ describe('costOf', () => {
 })
 
 describe('undoSpans', () => {
+  it('is what changed between a checkpoint before tool calls and the next checkpoint', async () => {
+    const session = new MemorySession()
+    const start = await session.append({
+      type: 'checkpoint',
+      id: 'a',
+      turnStart: true,
+      beforeTools: false,
+    })
+    // Somebody else changed files while the model was answering.
+    await session.append({ type: 'checkpoint', id: 'b', beforeTools: true })
+    await session.append({ type: 'checkpoint', id: 'c', beforeTools: false })
+    // And again while a person was deciding on the next call.
+    await session.append({ type: 'checkpoint', id: 'd', beforeTools: true })
+    await session.append({ type: 'checkpoint', id: 'e', beforeTools: false })
+    // Tools that changed nothing.
+    await session.append({ type: 'checkpoint', id: 'e', beforeTools: true })
+    await session.append({ type: 'checkpoint', id: 'e', beforeTools: false })
+    await session.append({ type: 'checkpoint', id: 'f', turnStart: true, beforeTools: false })
+    await session.append({ type: 'checkpoint', id: 'f', beforeTools: true })
+    await session.append({ type: 'checkpoint', id: 'g', beforeTools: false })
+
+    expect(undoSpans(session.events(), { id: 'a', seq: start.seq })).toEqual([
+      { from: 'b', to: 'c' },
+      { from: 'd', to: 'e' },
+    ])
+  })
+
+  it('is empty when the run died before a tool call ran, and reaches up to now once one had started', async () => {
+    const session = new MemorySession()
+    const start = await session.append({
+      type: 'checkpoint',
+      id: 'a',
+      turnStart: true,
+      beforeTools: false,
+    })
+    await session.append({
+      type: 'message',
+      message: {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c', name: 't', arguments: '{}' }],
+      },
+    })
+    const target = { id: 'a', seq: start.seq }
+    // Killed while a person was asked: nothing ran, whatever changed since is somebody else's.
+    expect(undoSpans(session.events(), target)).toEqual([])
+
+    // Killed while the call ran, before its result could be logged.
+    await session.append({ type: 'checkpoint', id: 'b', beforeTools: true })
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'b' }])
+
+    // The next turn closes it.
+    await session.append({ type: 'checkpoint', id: 'c', turnStart: true, beforeTools: false })
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'b', to: 'c' }])
+  })
+})
+
+describe('undoSpans for a turn logged before checkpoints said whether tool calls follow', () => {
   const tool = {
     type: 'message',
     message: { role: 'tool', toolCallId: 'c', name: 't', content: '' },
