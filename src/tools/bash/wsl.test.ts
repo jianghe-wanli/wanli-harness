@@ -19,7 +19,6 @@ function plainHost(extra: WslSources = {}): WslSources {
     kernel: ['6.8.0-1060-aws', 'Linux version 6.8.0-1060-aws (buildd@lcy02) #1 SMP'],
     interopDir: join(dir, 'run', 'WSL'),
     mountsFile: join(dir, 'mounts'),
-    pathVar: '/usr/bin:/bin',
     ...extra,
   }
 }
@@ -53,13 +52,18 @@ describe('WSL detection', () => {
     expect(detectWsl(host)).toBeDefined()
   })
 
-  it('finds Windows programs on PATH and on mounted Windows drives', () => {
+  it('finds Windows programs on mounted Windows drives only', () => {
     const dir = tempDir()
-    const onPath = join(dir, 'c', 'Windows', 'system32')
-    const spaced = join(dir, 'my drive')
-    for (const system of [onPath, join(spaced, 'Windows', 'System32')]) {
-      mkdirSync(system, { recursive: true })
-      writeFileSync(join(system, 'cmd.exe'), 'MZ')
+    const drive = join(dir, 'my drive')
+    const script = join(dir, 'd')
+    const linux = join(dir, 'c')
+    for (const [mount, content] of [
+      [drive, 'MZ\x90\x00'],
+      [script, '#!/bin/sh\necho run by the probe\n'],
+      [linux, 'MZ\x90\x00'],
+    ] as const) {
+      mkdirSync(join(mount, 'Windows', 'System32'), { recursive: true })
+      writeFileSync(join(mount, 'Windows', 'System32', 'cmd.exe'), content, 'latin1')
     }
     mkdirSync(join(dir, 'empty'))
     const mountsFile = join(dir, 'mounts')
@@ -68,22 +72,16 @@ describe('WSL detection', () => {
       [
         '/dev/sdc / ext4 rw,relatime 0 0',
         `drvfs ${join(dir, 'empty')} 9p rw,noatime,aname=drvfs;path=D:\\ 0 0`,
-        `E:\\134 ${spaced.replace(' ', '\\040')} 9p rw,noatime 0 0`,
-        `/dev/sdd ${join(dir, 'c')} ext4 rw 0 0`,
+        `E:\\134 ${drive.replace(' ', '\\040')} 9p rw,noatime 0 0`,
+        `D:\\134 ${script} 9p rw,noatime 0 0`,
+        `/dev/sdd ${linux} ext4 rw 0 0`,
         '',
       ].join('\n'),
     )
     const host = detectWsl(
-      plainHost({
-        kernel: ['5.15.153.1-microsoft-standard-WSL2'],
-        mountsFile,
-        pathVar: `/usr/bin::relative:${join(dir, 'empty')}:${onPath}`,
-      }),
+      plainHost({ kernel: ['5.15.153.1-microsoft-standard-WSL2'], mountsFile }),
     )
-    expect(host?.windowsExecutables).toEqual([
-      join(onPath, 'cmd.exe'),
-      join(spaced, 'Windows', 'System32', 'cmd.exe'),
-    ])
+    expect(host?.windowsExecutables).toEqual([join(drive, 'Windows', 'System32', 'cmd.exe')])
   })
 })
 

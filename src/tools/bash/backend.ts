@@ -38,16 +38,16 @@ export interface SandboxBackend {
 export interface BubblewrapOptions {
   /** Bubblewrap binary; looked up on the harness `PATH` when omitted. */
   bwrapPath?: string
-  /** Describes the WSL host, if this is one; given the commands' `PATH`. Defaults to real detection. */
-  wsl?: (pathVar: string | undefined) => WslHost | undefined
+  /** Describes the WSL host, if this is one. Defaults to real detection. */
+  wsl?: () => WslHost | undefined
 }
 
 /** Linux backend: bubblewrap namespaces, plus the WSL interop block on a WSL host. */
 export function createBubblewrapBackend(options: BubblewrapOptions = {}): SandboxBackend {
-  const detect = options.wsl ?? ((pathVar) => detectWsl({ pathVar }))
+  const detect = options.wsl ?? (() => detectWsl())
   let host: { wsl: WslHost | undefined } | undefined
-  const wslHost = (request: SandboxRequest): WslHost | undefined => {
-    host ??= { wsl: detect(request.env.PATH) }
+  const wslHost = (): WslHost | undefined => {
+    host ??= { wsl: detect() }
     return host.wsl
   }
   let bwrap: string | undefined
@@ -60,7 +60,7 @@ export function createBubblewrapBackend(options: BubblewrapOptions = {}): Sandbo
         layout: request.layout,
         env: request.env,
         ...(options.bwrapPath !== undefined ? { bwrapPath: options.bwrapPath } : {}),
-        ...optional('wsl', wslHost(request)),
+        ...optional('wsl', wslHost()),
       })
       if (!result.ok) return result
       bwrap = result.bwrap
@@ -70,13 +70,15 @@ export function createBubblewrapBackend(options: BubblewrapOptions = {}): Sandbo
     wrap(request, cwd, command) {
       const file = bwrap ?? options.bwrapPath ?? findExecutable('bwrap', process.env.PATH)
       if (file === undefined) return { ok: false, reason: 'bubblewrap (bwrap) is not installed.' }
-      const built = buildBwrapArgs(request.layout, cwd, wslHost(request))
+      const wsl = wslHost()
+      const built = buildBwrapArgs(request.layout, cwd, wsl)
       if (!built.ok) return built
+      const env = wsl === undefined ? command.env : withoutInteropEnv(command.env)
       return {
         ok: true,
         file,
         args: [...built.args, '--', command.file, ...command.args],
-        env: { ...withoutInteropEnv(command.env), TMPDIR: '/tmp' },
+        env: { ...env, TMPDIR: '/tmp' },
       }
     },
   }

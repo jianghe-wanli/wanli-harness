@@ -157,6 +157,13 @@ describe.skipIf(!probe.active)('WSL interop is out of reach in the sandbox', () 
     expect(existsSync(join(root, 'ran'))).toBe(false)
   })
 
+  it('leaves the interop variables alone on a host that is not WSL', async () => {
+    const { root, options } = setup(true)
+    const tool = bashTool(options, createBubblewrapBackend({ wsl: () => undefined }))
+    const result = await run(tool, root, { command: 'echo "$WSL_INTEROP $WSLENV"' })
+    expect(result.content).toContain(`${wsl.socket} FOO/p`)
+  })
+
   it('still works from a project on a mounted drive next to the interop directory', async () => {
     const drive = join(visibleOutsideDir(), 'mnt', 'c', 'project')
     mkdirSync(drive, { recursive: true })
@@ -227,6 +234,26 @@ describe('WSL interop check fails closed (no bubblewrap needed)', () => {
       { interopDir: join(tempDir(), 'absent'), windowsExecutables: [exe] },
       /cmd\.exe started from inside the sandbox/,
     )
+  })
+
+  it('never starts a program from the project or a writable root during the probe', async () => {
+    const { root, options } = setup({
+      interopDir: join(tempDir(), 'absent'),
+      windowsExecutables: [],
+    })
+    const extra = tempDir()
+    const planted = [join(root, 'cmd.exe'), join(extra, 'cmd.exe')]
+    for (const exe of planted) {
+      writeFileSync(exe, `#!/bin/sh\ntouch '${exe}.ran'\nexit 1\n`)
+      chmodSync(exe, 0o755)
+    }
+    options.sandbox = { ...options.sandbox, writableRoots: [extra] }
+    const backend = createBubblewrapBackend({
+      bwrapPath: passthroughBwrap(),
+      wsl: () => ({ interopDir: join(tempDir(), 'absent'), windowsExecutables: planted }),
+    })
+    expect((await backendStatus(options, backend)).active).toBe(true)
+    for (const exe of planted) expect(existsSync(`${exe}.ran`)).toBe(false)
   })
 
   it('accepts a host where nothing of the interop channel is reachable', async () => {

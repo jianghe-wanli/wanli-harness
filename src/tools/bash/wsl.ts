@@ -1,6 +1,6 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs'
 import { release } from 'node:os'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 
 /**
  * What a WSL host exposes that lets a Linux process start Windows programs:
@@ -24,8 +24,6 @@ export interface WslSources {
   interopDir?: string
   /** A file in /proc/mounts format. */
   mountsFile?: string
-  /** `PATH` that Windows directories may have been appended to. */
-  pathVar?: string
 }
 
 const BINFMT_DIR = '/proc/sys/fs/binfmt_misc'
@@ -52,9 +50,17 @@ function listNames(dir: string): string[] {
   }
 }
 
-function isFile(path: string): boolean {
+/** True for a regular file with the `MZ` magic that the interop handler is registered for. */
+function isWindowsProgram(path: string): boolean {
   try {
-    return statSync(path).isFile()
+    if (!statSync(path).isFile()) return false
+    const fd = openSync(path, 'r')
+    try {
+      const magic = Buffer.alloc(2)
+      return readSync(fd, magic, 0, 2, 0) === 2 && magic.toString('latin1') === 'MZ'
+    } finally {
+      closeSync(fd)
+    }
   } catch {
     return false
   }
@@ -82,18 +88,17 @@ function windowsMounts(table: string): string[] {
   return found
 }
 
+/**
+ * Only the system directory of a mounted Windows drive is searched. `PATH`
+ * is not: the probe starts what is found here before anything was approved,
+ * and a `PATH` entry can point into the project.
+ */
 function findWindowsExecutables(sources: WslSources): string[] {
-  const candidates: string[] = []
-  for (const dir of (sources.pathVar ?? '').split(delimiter)) {
-    if (dir !== '' && isAbsolute(dir)) candidates.push(join(dir, 'cmd.exe'))
-  }
-  for (const mount of windowsMounts(readText(sources.mountsFile ?? '/proc/mounts'))) {
-    candidates.push(join(mount, 'Windows', 'System32', 'cmd.exe'))
-  }
   const found: string[] = []
-  for (const candidate of candidates) {
+  for (const mount of windowsMounts(readText(sources.mountsFile ?? '/proc/mounts'))) {
     if (found.length >= MAX_EXECUTABLES) break
-    if (!found.includes(candidate) && isFile(candidate)) found.push(candidate)
+    const candidate = join(mount, 'Windows', 'System32', 'cmd.exe')
+    if (!found.includes(candidate) && isWindowsProgram(candidate)) found.push(candidate)
   }
   return found
 }

@@ -355,7 +355,7 @@ export async function probeSandbox(input: ProbeInput): Promise<Probe> {
   const built = buildBwrapArgs(input.layout, resolveExisting(input.layout.projectRoot), input.wsl)
   if (!built.ok) return built
 
-  const env = withoutInteropEnv(input.env)
+  const env = input.wsl === undefined ? input.env : withoutInteropEnv(input.env)
   const timeoutMs = input.timeoutMs ?? 10_000
   const started = await runBwrap(
     bwrap,
@@ -375,7 +375,15 @@ export async function probeSandbox(input: ProbeInput): Promise<Probe> {
   }
   if (input.wsl === undefined) return { ok: true, bwrap }
 
-  const { interopDir, windowsExecutables } = input.wsl
+  const { interopDir } = input.wsl
+  // The check starts these before any approval, so nothing a command could have written qualifies.
+  const writable = [input.layout.projectRoot, ...input.layout.sandbox.writableRoots]
+    .filter((root) => typeof root === 'string')
+    .map(resolveExisting)
+  const windowsExecutables = input.wsl.windowsExecutables.filter((exe) => {
+    const real = resolveExisting(exe)
+    return !writable.some((root) => isInside(exe, root) || isInside(real, root))
+  })
   const checked = await runBwrap(
     bwrap,
     [...built.args, '--', 'bash', '-c', INTEROP_CHECK_SCRIPT, 'bash', interopDir].concat(
