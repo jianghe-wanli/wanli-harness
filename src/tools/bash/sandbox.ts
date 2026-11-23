@@ -57,6 +57,21 @@ function isDirectory(path: string): boolean {
 const RUN_MEDIA = ['/run/media', '/run/mount']
 
 /**
+ * Kernel interfaces under `/proc` that uid 0 may write with no capability at all, since their
+ * permission bits name root as the owner. Bubblewrap covers `/proc/sys` only for callers that
+ * fail a write check on it, and root passes.
+ */
+export const KERNEL_SETTINGS = [
+  '/proc/sys',
+  '/proc/fs',
+  '/proc/acpi',
+  '/proc/scsi',
+  '/proc/dynamic_debug',
+  '/proc/latency_stats',
+  '/proc/mtrr',
+]
+
+/**
  * Builds the bubblewrap arguments (everything before `--`) for one command.
  *
  * The host filesystem is mounted read-only; writable roots, the private
@@ -72,6 +87,9 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost
     { path: '/proc', rank: 1, kind: 'proc' },
     { path: '/tmp', rank: 1, kind: 'tmpfs' },
   ]
+  for (const path of KERNEL_SETTINGS) {
+    if (entryKind(path) !== undefined) mounts.push({ path, rank: 2, kind: 'ro-bind' })
+  }
 
   if (sandbox.mode === 'workspace-write') {
     const projectRoot = resolveExisting(layout.projectRoot)
@@ -344,8 +362,11 @@ function runBwrap(
   })
 }
 
-/** Fails when the process holds a capability; with one, a command could take the sandbox apart from inside. */
-const CAPABILITY_CHECK_SCRIPT = `
+/**
+ * Fails when the process holds a capability, or when a kernel setting passed as an argument is
+ * not on a read-only mount; with either, a command could reach past the sandbox from inside.
+ */
+const HOLD_CHECK_SCRIPT = `
 seen=0
 while read -r key value; do
   case $key in
@@ -356,6 +377,15 @@ while read -r key value; do
 done < /proc/self/status
 # Nothing read is nothing shown: both sets have to be there and empty.
 if [ "$seen" -ne 2 ]; then echo "capabilities are kept inside the sandbox, as far as can be told (/proc/self/status did not list them)"; exit 1; fi
+for path in "$@"; do
+  [ -e "$path" ] || continue
+  state=
+  # The last mount listed for a path is the one on top.
+  while read -r _ _ _ _ point options _; do
+    if [ "$point" = "$path" ]; then case ",$options," in *,ro,*) state=ro ;; *) state=rw ;; esac; fi
+  done < /proc/self/mountinfo
+  if [ "$state" != ro ]; then echo "kernel settings can be changed from inside the sandbox ($path is not mounted read-only)"; exit 1; fi
+done
 exit 0
 `
 
@@ -383,11 +413,14 @@ export async function probeSandbox(input: ProbeInput): Promise<Probe> {
   const timeoutMs = input.timeoutMs ?? 10_000
   const started = await runBwrap(
     bwrap,
-    [...built.args, '--', 'bash', '-c', CAPABILITY_CHECK_SCRIPT],
+    [...built.args, '--', 'bash', '-c', HOLD_CHECK_SCRIPT, 'bash', ...KERNEL_SETTINGS],
     env,
     timeoutMs,
   )
-  if (!started.ok && started.stdout.startsWith('capabilities are kept')) {
+  if (
+    !started.ok &&
+    /^(capabilities are kept|kernel settings can be changed)/.test(started.stdout)
+  ) {
     return {
       ok: false,
       reason: `the sandbox could not be shown to hold commands: ${started.stdout}. ${OFF_HINT}`,

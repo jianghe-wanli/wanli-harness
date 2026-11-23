@@ -176,10 +176,16 @@ describe.skipIf(!probe.active)('WSL interop is out of reach in the sandbox', () 
 })
 
 describe('WSL interop check fails closed (no bubblewrap needed)', () => {
-  /** Stands in for a bubblewrap that "works" by running the command unconfined. */
+  /**
+   * Stands in for a bubblewrap that "works" by running the command unconfined. The check of
+   * what a command holds cannot pass outside a sandbox, so it is answered instead of run.
+   */
   function passthroughBwrap(): string {
     const file = join(tempDir(), 'bwrap')
-    writeFileSync(file, '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n')
+    writeFileSync(
+      file,
+      '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift\ncase "$3" in *"kernel settings"*) exit 0 ;; esac\nexec "$@"\n',
+    )
     chmodSync(file, 0o755)
     return file
   }

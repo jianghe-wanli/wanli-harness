@@ -284,8 +284,12 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
     return file
   }
 
-  /** Stands in for a bubblewrap that "works" by running the command unconfined. */
-  const passthrough = 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"'
+  /**
+   * Stands in for a bubblewrap that "works" by running the command unconfined. The check of
+   * what a command holds cannot pass outside a sandbox, so it is answered instead of run.
+   */
+  const passthrough =
+    'while [ "$1" != "--" ]; do shift; done; shift; case "$3" in *"kernel settings"*) exit 0 ;; esac; exec "$@"'
 
   async function expectRefused(
     extra: Parameters<typeof baseOptions>[1],
@@ -334,6 +338,24 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
       'exec bash -c "$script"',
     ].join('\n')
     await expectRefused({ bwrapPath: fakeBwrap(keeping) }, /capabilities are kept.*CapPrm/s)
+  })
+
+  it('refuses every call when a kernel setting is left writable in the sandbox', async () => {
+    // What root gets from bubblewrap alone: no capability, and /proc/sys not covered.
+    const status = 'CapPrm:\\t0000000000000000\\nCapEff:\\t0000000000000000\\n'
+    const mounts = '705 673 0:49 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\\n'
+    const writable = [
+      'while [ "$1" != "--" ]; do shift; done; shift',
+      `printf '${status}' > "$0.status"`,
+      `printf '${mounts}' > "$0.mounts"`,
+      'script=$(printf "%s" "$3" | sed "s|/proc/self/status|$0.status|; s|/proc/self/mountinfo|$0.mounts|")',
+      'shift 3',
+      'exec bash -c "$script" "$@"',
+    ].join('\n')
+    await expectRefused(
+      { bwrapPath: fakeBwrap(writable) },
+      /kernel settings can be changed.*\/proc\/sys is not mounted read-only/s,
+    )
   })
 
   it('refuses every call when the capabilities of the sandboxed command cannot be read', async () => {
