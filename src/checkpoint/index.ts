@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import {
   access,
@@ -471,7 +472,8 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
       }
       if (entries === '') return current
       // Worked out in an index of its own: the real one has to keep saying what is in the workspace.
-      const indexFile = join(storeDir, 'wanli-revert-index')
+      // Its name is this call's alone: another session may be undoing in this store right now.
+      const indexFile = join(storeDir, `wanli-revert-index-${randomUUID()}`)
       let tree: string
       try {
         await must(['read-tree', current], { indexFile, deadline })

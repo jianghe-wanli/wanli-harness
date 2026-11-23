@@ -1174,6 +1174,33 @@ describe('revert', () => {
     expect(ws.read('theirs.txt')).toBe('two')
   })
 
+  it('works its target out where another undo in the same store cannot reach it', async () => {
+    ws.write('a.txt', 'one')
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.write('a.txt', 'two')
+    const after = (await checkpointer.save()) as string
+    const seen = join(ws.base, 'indexes')
+    const git = script(
+      join(ws.base, 'bin', 'git'),
+      `case " $* " in *" write-tree "*) echo "$GIT_INDEX_FILE" >> '${seen}' ;; esac\nexec git "$@"`,
+    )
+    const logged = (): string[] =>
+      readFileSync(seen, 'utf8')
+        .split('\n')
+        .filter((line) => line.includes('revert'))
+
+    await ws.checkpointer({ git }).revert([{ from: before, to: after }])
+    ws.write('a.txt', 'two')
+    await ws.checkpointer({ git }).revert([{ from: before, to: after }])
+
+    const [first, second] = logged()
+    expect(logged()).toHaveLength(2)
+    expect(first).not.toBe(second)
+    expect(existsSync(first as string)).toBe(false)
+    expect(existsSync(second as string)).toBe(false)
+  })
+
   it('changes nothing for no spans and refuses an id that is not a checkpoint', async () => {
     ws.write('a.txt', 'one')
     const checkpointer = ws.checkpointer()
