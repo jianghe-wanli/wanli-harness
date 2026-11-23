@@ -81,6 +81,15 @@ function createWindow(): BrowserWindow {
     if (!isAppPage(url)) event.preventDefault()
   })
   contents.on('will-attach-webview', (event) => event.preventDefault())
+  // A reloaded or crashed page no longer knows its connections; left running, their
+  // processes would keep the sessions locked against the page that replaces it.
+  const dropConnections = (): void => {
+    void connections?.closeAll().catch(() => {})
+  }
+  contents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) dropConnections()
+  })
+  contents.on('render-process-gone', dropConnections)
   contents.setWindowOpenHandler(({ url }) => {
     // Links open in the user's browser, never in a window of the application.
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)

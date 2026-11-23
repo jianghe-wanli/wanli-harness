@@ -100,6 +100,36 @@ test('streamed text shows at once and is replaced, not doubled, by the logged me
   expect(texts(s)).toEqual(['Hello'])
 })
 
+test('the log announcing an event before its live event does not double it either', () => {
+  let s = reduce(start(), { type: 'turn_started', input: 'hi', at: AT })
+  const message = { role: 'assistant' as const, content: 'ok', toolCalls: [READ] }
+  const usage = { inputTokens: 10, outputTokens: 2 }
+  const result = { content: '     1\tx' }
+  const events = log(
+    { type: 'message', message: { role: 'user', content: 'hi' } },
+    { type: 'message', message },
+    { type: 'usage', usage, model: 'm' },
+    { type: 'message', message: { role: 'tool', toolCallId: 'c1', name: 'read', ...result } },
+  )
+  const rows = (): number =>
+    s.view.turns.flatMap((t) => t.items.flatMap((i) => (i.kind === 'tools' ? i.rows : []))).length
+  s = reduce(s, { type: 'appended', events: events.slice(0, 3) })
+  s = reduce(s, {
+    type: 'turn_event',
+    event: { type: 'assistant_message', message, usage },
+    at: AT,
+  })
+  expect([texts(s), rows(), s.view.usage.input]).toEqual([['ok'], 1, 10])
+  s = reduce(s, { type: 'turn_event', event: { type: 'tool_start', call: READ }, at: AT })
+  s = reduce(s, { type: 'appended', events: events.slice(3) })
+  s = reduce(s, {
+    type: 'turn_event',
+    event: { type: 'tool_end', call: READ, result, durationMs: 5 },
+    at: AT,
+  })
+  expect([texts(s), rows(), s.pending]).toEqual([['ok'], 1, []])
+})
+
 test('an approval request marks its call as waiting; a cancellation withdraws it', () => {
   const edit: ToolCall = { id: 'e1', name: 'edit', arguments: '{"path":"/p/a.js"}' }
   let s = reduce(start(), { type: 'turn_started', input: 'fix', at: AT })

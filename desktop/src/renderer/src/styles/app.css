@@ -147,6 +147,11 @@ html.mock .win {
 .crumb {
   white-space: nowrap;
 }
+.tr .pill,
+.tr .ib {
+  white-space: nowrap;
+  flex: none;
+}
 .crumb b {
   overflow: hidden;
   text-overflow: ellipsis;
