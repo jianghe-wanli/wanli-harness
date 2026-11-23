@@ -84,7 +84,11 @@ function Sidebar() {
                   <Icon name="x" size="s" />
                 </button>
               </div>
-              {rows.length === 0 && <div className="empty">还没有会话</div>}
+              {rows.length === 0 && (
+                <button type="button" className="empty" onClick={() => store.goHome(project.id)}>
+                  还没有会话，点这里新建
+                </button>
+              )}
               {rows.map((row) => {
                 const live = app.live[row.id]
                 const on = row.id === selected

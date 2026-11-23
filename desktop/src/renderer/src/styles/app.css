@@ -184,9 +184,17 @@ html.mock .win {
   white-space: nowrap;
 }
 .side .empty {
+  display: block;
+  width: 100%;
   padding: 4px 8px 4px 32px;
+  border-radius: 6px;
   font-size: 12px;
+  text-align: left;
   color: var(--text3);
+}
+.side .empty:hover {
+  background: var(--hover);
+  color: var(--text2);
 }
 .spin {
   animation: spin 0.9s linear infinite;
