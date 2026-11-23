@@ -125,7 +125,7 @@ function parseBlocks(lines: string[], depth: number): Block[] {
     if (/^ {0,3}>/.test(line)) {
       const body: string[] = []
       while (i < lines.length && /^ {0,3}>/.test(at(i))) {
-        body.push(at(i).replace(/^ {0,3}> ?/, ''))
+        body.push(at(i).replace(/^ {0,3}>[ \t]?/, ''))
         i++
       }
       blocks.push({ t: 'quote', children: parseBlocks(body, depth + 1) })
