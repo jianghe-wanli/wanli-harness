@@ -116,6 +116,16 @@ place that refuses to start with `--no-sandbox`, `--disable-sandbox` or
 `ELECTRON_DISABLE_SANDBOX`, and says how to enable user namespaces. The
 harness's own sandbox (bubblewrap) needs them as well.
 
+### No debugger in an installed app
+
+A debugger attached to the page or to the main process can do everything the
+interface can, approving calls included. The main process refuses to start
+with `--remote-debugging-port` or `--remote-debugging-pipe`. Node's own
+`--inspect` and `--inspect-brk` open their port before any code of the app
+runs, so `scripts/after-pack.mjs` turns them off in the Electron binary
+(fuses), together with `NODE_OPTIONS`, `ELECTRON_RUN_AS_NODE` and loading the
+app from anywhere but `app.asar`. `npm run dev` is not affected.
+
 An AppImage downloaded from a workflow artifact has lost its executable bit:
 `chmod +x Wanli-*.AppImage`.
 

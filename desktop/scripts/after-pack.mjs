@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { launcherTarget, linuxLauncher } from './lib/launcher.ts'
 import { verifyRuntime } from './lib/runtime.ts'
 
-/** @param {{ appOutDir: string, electronPlatformName: string, packager: { executableName: string } }} context */
+/** @param {{ appOutDir: string, electronPlatformName: string, packager: { executableName: string, addElectronFuses: Function, generateFuseConfig: Function } }} context */
 export default async function afterPack(context) {
   const platform = context.electronPlatformName
   if (platform !== 'linux' && platform !== 'win32') {
@@ -14,6 +14,20 @@ export default async function afterPack(context) {
   // The packed app must carry a runtime that matches its manifest.
   const manifest = verifyRuntime(join(context.appOutDir, 'resources', 'runtime'))
   console.log(`  • runtime ${manifest.version} verified in the packed app`)
+
+  // Before the Linux launcher takes the executable's name: the fuses live in the Electron binary.
+  // Node's own switches open a debugger before any code of the app runs, so they are turned off
+  // in the binary; a debugger in the main process could approve calls and read the stored key.
+  await context.packager.addElectronFuses(
+    context,
+    await context.packager.generateFuseConfig({
+      runAsNode: false,
+      enableNodeOptionsEnvironmentVariable: false,
+      enableNodeCliInspectArguments: false,
+      onlyLoadAppFromAsar: true,
+    }),
+  )
+  console.log('  • fuses set: no Node debugger, NODE_OPTIONS or run-as-node in the packed app')
 
   if (platform === 'linux') {
     const name = context.packager.executableName
