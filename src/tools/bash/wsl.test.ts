@@ -1,0 +1,189 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
+import { selectSandboxBackend } from './backend.ts'
+import { buildBwrapArgs, type SandboxLayout } from './sandbox.ts'
+import { removeTempDirs, tempDir } from './testing.ts'
+import { detectWsl, withoutInteropEnv, type WslSources } from './wsl.ts'
+
+afterAll(removeTempDirs)
+
+/** A host with none of the WSL signs; each test adds the one it is about. */
+function plainHost(extra: WslSources = {}): WslSources {
+  const dir = tempDir()
+  mkdirSync(join(dir, 'binfmt_misc'))
+  writeFileSync(join(dir, 'binfmt_misc', 'python3.10'), 'enabled\n')
+  writeFileSync(join(dir, 'mounts'), '/dev/root / ext4 rw,relatime 0 0\n')
+  return {
+    binfmtDir: join(dir, 'binfmt_misc'),
+    kernel: ['6.8.0-1060-aws', 'Linux version 6.8.0-1060-aws (buildd@lcy02) #1 SMP'],
+    interopDir: join(dir, 'run', 'WSL'),
+    mountsFile: join(dir, 'mounts'),
+    pathVar: '/usr/bin:/bin',
+    ...extra,
+  }
+}
+
+describe('WSL detection', () => {
+  it('says a plain Linux host is not WSL', () => {
+    expect(detectWsl(plainHost())).toBeUndefined()
+  })
+
+  it('does not take a missing binfmt_misc mount for WSL', () => {
+    expect(detectWsl(plainHost({ binfmtDir: join(tempDir(), 'absent') }))).toBeUndefined()
+  })
+
+  it.each(['WSLInterop', 'WSLInterop-late'])('detects the %s binfmt handler', (name) => {
+    const host = plainHost()
+    writeFileSync(join(host.binfmtDir!, name), 'enabled\ninterpreter /init\nflags: PF\n')
+    expect(detectWsl(host)).toEqual({ interopDir: host.interopDir, windowsExecutables: [] })
+  })
+
+  it.each([
+    '5.15.153.1-microsoft-standard-WSL2',
+    '4.4.0-19041-Microsoft',
+    'Linux version 6.6.87.2-microsoft-standard-WSL2 (root@439a258ad544)',
+  ])('detects the kernel version %s', (version) => {
+    expect(detectWsl(plainHost({ kernel: ['', version] }))).toBeDefined()
+  })
+
+  it('detects an existing interop socket directory even with a custom kernel and no binfmt mount', () => {
+    const host = plainHost()
+    mkdirSync(host.interopDir!, { recursive: true })
+    expect(detectWsl(host)).toBeDefined()
+  })
+
+  it('finds Windows programs on PATH and on mounted Windows drives', () => {
+    const dir = tempDir()
+    const onPath = join(dir, 'c', 'Windows', 'system32')
+    const spaced = join(dir, 'my drive')
+    for (const system of [onPath, join(spaced, 'Windows', 'System32')]) {
+      mkdirSync(system, { recursive: true })
+      writeFileSync(join(system, 'cmd.exe'), 'MZ')
+    }
+    mkdirSync(join(dir, 'empty'))
+    const mountsFile = join(dir, 'mounts')
+    writeFileSync(
+      mountsFile,
+      [
+        '/dev/sdc / ext4 rw,relatime 0 0',
+        `drvfs ${join(dir, 'empty')} 9p rw,noatime,aname=drvfs;path=D:\\ 0 0`,
+        `E:\\134 ${spaced.replace(' ', '\\040')} 9p rw,noatime 0 0`,
+        `/dev/sdd ${join(dir, 'c')} ext4 rw 0 0`,
+        '',
+      ].join('\n'),
+    )
+    const host = detectWsl(
+      plainHost({
+        kernel: ['5.15.153.1-microsoft-standard-WSL2'],
+        mountsFile,
+        pathVar: `/usr/bin::relative:${join(dir, 'empty')}:${onPath}`,
+      }),
+    )
+    expect(host?.windowsExecutables).toEqual([
+      join(onPath, 'cmd.exe'),
+      join(spaced, 'Windows', 'System32', 'cmd.exe'),
+    ])
+  })
+})
+
+describe('WSL interop environment', () => {
+  it('removes the variables that lead to the interop channel and keeps the rest', () => {
+    const env = { PATH: '/usr/bin', WSL_INTEROP: '/run/WSL/8_interop', WSLENV: 'A/p', HOME: '/h' }
+    expect(withoutInteropEnv(env)).toEqual({ PATH: '/usr/bin', HOME: '/h' })
+    expect(env.WSL_INTEROP).toBe('/run/WSL/8_interop')
+  })
+})
+
+describe('bubblewrap arguments on a WSL host', () => {
+  function layout(network: boolean): SandboxLayout & { interopDir: string } {
+    // Not under /tmp: the sandbox empties that anyway.
+    const interopDir = join(tempDir('.wsl-', join(process.cwd(), 'node_modules')), 'WSL')
+    mkdirSync(interopDir)
+    return {
+      sandbox: { mode: 'workspace-write', network, writableRoots: [] },
+      projectRoot: tempDir(),
+      home: tempDir('wanli-home-'),
+      interopDir,
+    }
+  }
+
+  function mask(interopDir: string): string {
+    return `--tmpfs ${interopDir} --remount-ro ${interopDir}`
+  }
+
+  it.each([true, false])('hides the interop directory when sandbox.network is %s', (network) => {
+    const { interopDir, ...rest } = layout(network)
+    const built = buildBwrapArgs(rest, rest.projectRoot, { interopDir, windowsExecutables: [] })
+    expect(built.ok && built.args.join(' ')).toContain(mask(interopDir))
+  })
+
+  it('adds nothing for an interop directory that an emptied directory already hides', () => {
+    const interopDir = join(tempDir(), 'WSL')
+    mkdirSync(interopDir)
+    const { interopDir: unused, ...rest } = layout(true)
+    const built = buildBwrapArgs(rest, rest.projectRoot, { interopDir, windowsExecutables: [] })
+    expect(unused).not.toBe(interopDir)
+    expect(built.ok && built.args.join(' ')).not.toContain(interopDir)
+  })
+
+  it('leaves the arguments of a host that is not WSL untouched', () => {
+    const { interopDir, ...rest } = layout(true)
+    const built = buildBwrapArgs(rest, rest.projectRoot)
+    expect(built.ok && built.args.join(' ')).not.toContain(interopDir)
+  })
+
+  it('refuses a project inside the interop directory', () => {
+    const { interopDir, ...rest } = layout(true)
+    const projectRoot = join(interopDir, 'project')
+    mkdirSync(projectRoot)
+    const built = buildBwrapArgs({ ...rest, projectRoot }, projectRoot, {
+      interopDir,
+      windowsExecutables: [],
+    })
+    expect(built).toEqual({
+      ok: false,
+      reason: expect.stringContaining(`${projectRoot} lies under ${interopDir}`),
+    })
+  })
+
+  it('refuses a writable root inside the interop directory', () => {
+    const { interopDir, ...rest } = layout(false)
+    const sandbox = { ...rest.sandbox, writableRoots: [interopDir] }
+    const built = buildBwrapArgs({ ...rest, sandbox }, rest.projectRoot, {
+      interopDir,
+      windowsExecutables: [],
+    })
+    expect(built.ok).toBe(false)
+  })
+})
+
+describe('platforms without a sandbox backend', () => {
+  const request = {
+    layout: {
+      sandbox: { mode: 'workspace-write' as const, network: false, writableRoots: [] },
+      projectRoot: '/project',
+      home: '/home',
+    },
+    env: {},
+  }
+
+  it('tells a Windows user to use the desktop app or WSL2', async () => {
+    const backend = selectSandboxBackend('win32')
+    const probe = await backend.probe(request)
+    expect(probe).toEqual({
+      ok: false,
+      reason: expect.stringMatching(/needs Linux and this host is win32\..*desktop app.*WSL2/),
+    })
+    expect(backend.wrap(request, '/project', { file: 'bash', args: [], env: {} }).ok).toBe(false)
+  })
+
+  it('keeps the message for other platforms as it was', async () => {
+    const probe = await selectSandboxBackend('darwin').probe(request)
+    expect(probe).toEqual({
+      ok: false,
+      reason:
+        'the bubblewrap sandbox needs Linux and this host is darwin. To run commands unconfined instead, set `sandbox.mode: off` in the user config (~/.wanli/config.yaml).',
+    })
+  })
+})

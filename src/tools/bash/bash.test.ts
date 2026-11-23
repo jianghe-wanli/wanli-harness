@@ -22,6 +22,7 @@ import {
   tempDir,
   ticker,
 } from './testing.ts'
+import { detectWsl } from './wsl.ts'
 
 afterAll(removeTempDirs)
 
@@ -385,7 +386,8 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
     expect(readdirSync(join(root, '.wanli', 'skills'))).toEqual([])
   })
 
-  it('recovers once the sandbox becomes available', async () => {
+  // On a WSL host a bubblewrap that confines nothing is, rightly, never accepted.
+  it.skipIf(detectWsl() !== undefined)('recovers once the sandbox becomes available', async () => {
     const root = tempDir()
     const bwrapPath = fakeBwrap('echo "bwrap: no" >&2; exit 1')
     const tool = createBashTool(
