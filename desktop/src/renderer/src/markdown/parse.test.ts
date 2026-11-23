@@ -84,3 +84,13 @@ test('deep nesting and long hostile input end', () => {
   expect(() => parseInline('*'.repeat(20_000))).not.toThrow()
   expect(() => parseInline('['.repeat(20_000))).not.toThrow()
 })
+
+test('a bare link keeps balanced parentheses and code keeps its tabs', () => {
+  const link = JSON.stringify(
+    parseMarkdown('见 https://a.example/wiki/Foo_(bar)。 (https://a.example/x)'),
+  )
+  expect(link).toContain('"href":"https://a.example/wiki/Foo_(bar)"')
+  expect(link).toContain('"href":"https://a.example/x"')
+  const code = JSON.stringify(parseMarkdown('```make\nall:\n\tcc a.c\n```\n\tafter'))
+  expect(code).toContain('all:\\n\\tcc a.c')
+})

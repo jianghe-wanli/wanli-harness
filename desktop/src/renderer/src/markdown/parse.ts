@@ -27,7 +27,24 @@ const TABLE_RULE = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/
 const MAX_DEPTH = 12
 
 export function parseMarkdown(source: string): Block[] {
-  return parseBlocks(source.replaceAll('\r\n', '\n').replaceAll('\t', '    ').split('\n'), 0)
+  // Tabs become spaces for indentation, but code keeps them: it is copied out as written.
+  let fence: string | undefined
+  const lines = source
+    .replaceAll('\r\n', '\n')
+    .split('\n')
+    .map((raw) => {
+      const mark = /^\s*(`{3,}|~{3,})/.exec(raw)?.[1]
+      if (fence === undefined) {
+        if (mark) fence = mark
+        return raw.replaceAll('\t', '    ')
+      }
+      if (mark && mark[0] === fence[0] && mark.length >= fence.length && raw.trim() === mark) {
+        fence = undefined
+        return raw.replaceAll('\t', '    ')
+      }
+      return raw
+    })
+  return parseBlocks(lines, 0)
 }
 
 function splitRow(line: string): string[] {
@@ -280,7 +297,15 @@ export function parseInline(source: string, depth = 0): Inline[] {
         let url = auto[1] ?? auto[0]
         let used = auto[0].length
         if (ch === 'h') {
-          const trimmed = url.replace(/[.,;:!?)\]}'"，。；：！？）】」]+$/, '')
+          let trimmed = url
+          for (;;) {
+            const next = trimmed.replace(/[.,;:!?\]}'"，。；：！？）】」]+$/, '')
+            const open = next.split('(').length
+            const close = next.split(')').length
+            const cut = next.endsWith(')') && close > open ? next.slice(0, -1) : next
+            if (cut === trimmed) break
+            trimmed = cut
+          }
           used -= url.length - trimmed.length
           url = trimmed
         }
