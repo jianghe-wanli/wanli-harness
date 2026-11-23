@@ -239,7 +239,7 @@ export interface Harness {
 
 export const CWD = '/workspace/project'
 
-export function startServer(world: FakeWorld, argv: string[] = []): Harness {
+export function startServer(world: FakeWorld, argv: string[] = [], cwd = CWD): Harness {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
   const stderr = new PassThrough()
@@ -275,7 +275,7 @@ export function startServer(world: FakeWorld, argv: string[] = []): Harness {
     stdout,
     stderr,
     env: {},
-    cwd: CWD,
+    cwd,
     createApp: world.createApp,
     onSignal(handler) {
       signalHandler = handler

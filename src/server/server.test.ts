@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { HarnessError } from '../core/errors.ts'
 import type { ServerInfo, SessionSummary } from '../core/protocol.ts'
@@ -189,6 +192,30 @@ describe('session/open', () => {
     await server.request('turn/run', { input: 'go on' })
     expect(appended(server.lines)[0]?.seq).toBe(3)
     await finish(server)
+  })
+
+  it('opens a session saved under a symlinked spelling of the working directory', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'wanli-serve-'))
+    try {
+      const real = join(root, 'real')
+      const alias = join(root, 'alias')
+      mkdirSync(real)
+      symlinkSync(real, alias)
+      const world = fakeWorld()
+      world.store.add({ id: 'aliased', cwd: alias })
+      world.store.add({ id: 'elsewhere', cwd: root })
+      const server = startServer(world, [], real)
+      await server.request('initialize', INIT)
+      expect((await server.failure('session/open', { id: 'elsewhere' })).code).toBe(
+        'invalid_params',
+      )
+      expect(await server.request('session/open', { id: 'aliased' })).toMatchObject({
+        session: { meta: { id: 'aliased' } },
+      })
+      await finish(server)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('fails with the store or lock error and leaves the process free to open another', async () => {

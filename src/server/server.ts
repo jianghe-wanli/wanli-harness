@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { App, AppOptions } from '../app.ts'
 import type { ConfigOverrides } from '../core/config.ts'
@@ -313,7 +314,7 @@ export class ProtocolServer {
         session = await app.sessions.open(id)
         try {
           // Tools run in the session's directory, and this App was built for one directory only.
-          if (resolve(session.meta.cwd) !== resolve(this.#options.cwd)) {
+          if (physical(session.meta.cwd) !== physical(this.#options.cwd)) {
             throw new ProtocolFailure(
               'invalid_params',
               'That session belongs to another working directory; start the harness there to open it.',
@@ -569,6 +570,15 @@ export class ProtocolServer {
         this.#options.log(`could not stop MCP servers: ${errorMessage(error)}`)
       }
     }
+  }
+}
+
+/** The directory behind `path`, so that a symlinked spelling of the same directory compares equal. */
+function physical(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return resolve(path)
   }
 }
 
