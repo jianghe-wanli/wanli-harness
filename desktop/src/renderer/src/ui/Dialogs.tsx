@@ -91,7 +91,7 @@ export function SettingsDialog() {
         theme,
         permissionMode: mode,
         provider: { baseUrl: baseUrl.trim(), model: model.trim() },
-        ...(app.env?.platform === 'win32' && distro.trim() ? { wslDistro: distro.trim() } : {}),
+        ...(app.env?.platform === 'win32' ? { wslDistro: distro.trim() || undefined } : {}),
       },
       removeKey ? '' : key ? key : undefined,
     )
