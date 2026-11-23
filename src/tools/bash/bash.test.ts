@@ -336,6 +336,18 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
     await expectRefused({ bwrapPath: fakeBwrap(keeping) }, /capabilities are kept.*CapPrm/s)
   })
 
+  it('refuses every call when the capabilities of the sandboxed command cannot be read', async () => {
+    const silent = [
+      'while [ "$1" != "--" ]; do shift; done; shift',
+      'script=$(printf "%s" "$3" | sed "s|/proc/self/status|/dev/null|")',
+      'exec bash -c "$script"',
+    ].join('\n')
+    await expectRefused(
+      { bwrapPath: fakeBwrap(silent) },
+      /capabilities are kept.*did not list them/s,
+    )
+  })
+
   it('refuses every call on a platform without bubblewrap', async () => {
     await expectRefused({ platform: 'darwin', bwrapPath: fakeBwrap(passthrough) }, /needs Linux/)
   })

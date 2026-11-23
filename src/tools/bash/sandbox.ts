@@ -346,12 +346,16 @@ function runBwrap(
 
 /** Fails when the process holds a capability; with one, a command could take the sandbox apart from inside. */
 const CAPABILITY_CHECK_SCRIPT = `
+seen=0
 while read -r key value; do
   case $key in
-    CapPrm:|CapEff:|CapAmb:)
-      case $value in *[!0]*) echo "capabilities are kept inside the sandbox ($key $value)"; exit 1 ;; esac ;;
+    CapPrm:|CapEff:)
+      case $value in ''|*[!0]*) echo "capabilities are kept inside the sandbox ($key $value)"; exit 1 ;; esac
+      seen=$((seen + 1)) ;;
   esac
 done < /proc/self/status
+# Nothing read is nothing shown: both sets have to be there and empty.
+if [ "$seen" -ne 2 ]; then echo "capabilities are kept inside the sandbox, as far as can be told (/proc/self/status did not list them)"; exit 1; fi
 exit 0
 `
 
