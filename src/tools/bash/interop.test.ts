@@ -237,6 +237,16 @@ describe('WSL interop check fails closed (no bubblewrap needed)', () => {
     )
   })
 
+  it('accepts the sandbox once the Windows program can be read again', async () => {
+    const interopDir = join(tempDir(), 'absent')
+    let wsl: WslHost = { interopDir, windowsExecutables: [], uninspected: ['/mnt/c/cmd.exe'] }
+    const { options } = setup(wsl)
+    const backend = createBubblewrapBackend({ wsl: () => wsl })
+    expect(await backendStatus(options, backend)).toMatchObject({ active: false })
+    wsl = { interopDir, windowsExecutables: [join(tempDir(), 'missing.exe')] }
+    expect(await backendStatus(options, backend)).toMatchObject({ active: true })
+  })
+
   it('refuses when a Windows program starts', async () => {
     const exe = join(tempDir(), 'cmd.exe')
     writeFileSync(exe, '#!/bin/sh\nexit 0\n')

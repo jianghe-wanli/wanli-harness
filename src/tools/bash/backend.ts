@@ -56,6 +56,8 @@ export function createBubblewrapBackend(options: BubblewrapOptions = {}): Sandbo
     name: 'bubblewrap',
 
     async probe(request) {
+      // Detected again on each probe, so a refusal ends once its cause on the host is repaired.
+      host = { wsl: detect() }
       const result = await probeSandbox({
         layout: request.layout,
         env: request.env,
