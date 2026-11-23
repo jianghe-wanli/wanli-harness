@@ -1,0 +1,95 @@
+// Browser preview: the renderer on a fake `window.wanli`, with the states of the design mockups.
+//   ?scenario=approval|new|finished|live|env  &theme=dark|light|system  &frame=mock
+import { start } from '../boot.tsx'
+import type { Store } from '../app/store.ts'
+import { createFake, type FakeControl } from './fake.ts'
+import { PROJECTS, scriptFor, seed, type ScenarioName } from './scenarios.ts'
+
+declare global {
+  interface Window {
+    /** Handles for trying things from the console and for automated runs of the preview. */
+    preview?: { store: Store; control: FakeControl; ready: Promise<void> }
+  }
+}
+
+const query = new URLSearchParams(location.search)
+const NAMES: ScenarioName[] = ['approval', 'new', 'finished', 'live', 'env']
+const scenario = NAMES.find((n) => n === query.get('scenario')) ?? 'live'
+const theme = (['dark', 'light', 'system'] as const).find((t) => t === query.get('theme')) ?? 'dark'
+const still = scenario !== 'live' && scenario !== 'env'
+
+if (query.get('frame') === 'mock') {
+  document.documentElement.classList.add('mock')
+  const note = document.createElement('div')
+  note.className = 'note'
+  note.textContent = '浏览器预览 · 数据来自假的 window.wanli，不是实际运行的会话'
+  document.body.append(note)
+}
+if (still) document.documentElement.classList.add('still')
+
+// The mockup states are drawn at a fixed moment so that ages and durations come out the same every time.
+const base = still ? new Date(2026, 10, 23, 4, 51, 0).getTime() : Date.now()
+let offset = 0
+const started = Date.now()
+const now = (): number => (still ? base + offset : base + (Date.now() - started))
+
+const { api, control } = createFake({
+  now,
+  projects: PROJECTS,
+  sessions: seed(scenario, base),
+  script: scriptFor,
+  settings: { theme },
+  pace: still ? 0 : 18,
+  elapse: (ms) => (offset += ms),
+  ...(scenario === 'env'
+    ? {
+        environment: {
+          ok: false as const,
+          platform: 'win32' as const,
+          reason: '没有找到 WSL。Wanli 需要 WSL 2 来运行命令和沙箱。',
+          fix: 'wsl --install',
+        },
+      }
+    : {}),
+})
+
+window.wanli = api
+const store = start(api, now)
+
+async function until(test: () => boolean): Promise<void> {
+  for (let i = 0; i < 400 && !test(); i++) await new Promise((r) => setTimeout(r, 5))
+}
+
+async function stage(store: Store): Promise<void> {
+  await until(() => store.state.boot !== 'loading')
+  if (still) store.set({ unread: { 's-daily': true } })
+  const approve = async (): Promise<void> => {
+    await until(() => store.current()?.state.view.approval !== undefined)
+    const ask = store.current()?.state.view.approval
+    if (ask) await store.answer(ask.requestId, { decision: 'allow' })
+  }
+  if (scenario === 'approval') {
+    await store.openSession('s-discount')
+    void store.send('测试挂了。找到 bug 并修复，然后重跑测试确认。')
+    await approve()
+    await until(() => store.current()?.state.view.approval?.request.kind === 'write')
+  } else if (scenario === 'new') {
+    await store.openSession('s-discount')
+    store.goHome()
+    store.set({ popover: 'mode' })
+  } else if (scenario === 'finished') {
+    await store.openSession('s-format')
+    const turn = store.send(
+      '给 format.js 加一个 percent()。先让子 agent 查一下 money() 在哪些地方被调用。',
+    )
+    await approve()
+    await until(() => store.current()?.state.view.approval === undefined)
+    await approve()
+    await turn
+    store.set({ paneTab: 'snapshots' })
+  } else if (scenario === 'live') {
+    await store.openSession('s-format')
+  }
+}
+
+if (store) window.preview = { store, control, ready: stage(store) }
