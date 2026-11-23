@@ -38,7 +38,6 @@ win:
 nsis:
   oneClick: false
   perMachine: false
-  allowToChangeInstallationDirectory: true
   artifactName: Wanli-Setup-${version}-${arch}.${ext}
 
 linux:
