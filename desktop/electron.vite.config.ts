@@ -3,6 +3,9 @@ import { defineConfig } from 'electron-vite'
 
 export default defineConfig({
   main: {},
-  preload: {},
+  // A sandboxed preload script cannot be an ES module.
+  preload: {
+    build: { rollupOptions: { output: { format: 'cjs', entryFileNames: '[name].cjs' } } },
+  },
   renderer: { plugins: [react()] },
 })

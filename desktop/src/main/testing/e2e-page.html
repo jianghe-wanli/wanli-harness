@@ -1,0 +1,154 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>desktop-main e2e stub</title>
+<body>
+  <pre id="log"></pre>
+  <script>
+    // Calls every DesktopApi method against the real main process and posts what happened to the runner.
+    const api = window.wanli
+    const post = (path, body) =>
+      fetch(path, { method: 'POST', body: JSON.stringify(body ?? {}) }).then((response) =>
+        response.text(),
+      )
+    const steps = []
+    const messages = []
+    const step = async (name, run) => {
+      let entry
+      try {
+        entry = { name, ok: true, value: await run() }
+      } catch (error) {
+        entry = { name, ok: false, error: String(error && error.message) }
+      }
+      steps.push(entry)
+      void post('/progress', { name, ok: entry.ok })
+      document.getElementById('log').textContent += `${entry.ok ? 'ok ' : 'ERR'} ${name}\n`
+      return entry.value
+    }
+    const waitFor = async (find, what) => {
+      for (let i = 0; i < 400; i++) {
+        const found = messages.find(find)
+        if (found) return found
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      throw new Error(`no message: ${what}`)
+    }
+    const pick = () => api.addProject()
+
+    async function main() {
+      await step('isolation', () => ({
+        require: typeof require,
+        process: typeof process,
+        module: typeof module,
+        keys: Object.keys(api).sort(),
+      }))
+      await step('environment', () => api.environment())
+      await step('getSettings', () => api.getSettings())
+      await step('setSettings', () =>
+        api.setSettings({
+          theme: 'dark',
+          provider: { baseUrl: 'http://127.0.0.1:9/v1', model: 'e2e-model' },
+          permissionMode: 'default',
+        }),
+      )
+      await step('setSettings invalid', () => api.setSettings({ theme: 'pink' }))
+      await step('setApiKey', () =>
+        fetch('/key')
+          .then((response) => response.text())
+          .then((key) => api.setApiKey(key)),
+      )
+      await step('getSettings after key', () => api.getSettings())
+      await step('listProjects empty', () => api.listProjects())
+      const project = await step('addProject', pick)
+      await step('listProjects', () => api.listProjects())
+      await step('listSessions', () => api.listSessions(project.id))
+
+      const unsubscribe = await step('onMessage', () => {
+        const off = api.onMessage((message) => messages.push(message))
+        return typeof off === 'function' ? off : undefined
+      })
+      let ignored = 0
+      const off2 = api.onMessage(() => ignored++)
+      off2()
+
+      const first = await step('connect', () => api.connect({ projectId: project.id }))
+      await step('request status/get', () => api.request(first.id, 'status/get', {}))
+      await step('request initialize (refused)', () => api.request(first.id, 'initialize', {}))
+      const turn = api.request(first.id, 'turn/run', { input: 'ask' })
+      const ask = await step('approval/ask message', () =>
+        waitFor((message) => message.kind === 'request', 'approval/ask'),
+      )
+      await step('answer', () => api.answer(first.id, ask.requestId, { decision: 'allow' }))
+      await step('answer twice (refused)', () =>
+        api.answer(first.id, ask.requestId, { decision: 'allow' }),
+      )
+      await step('request turn/run', () => turn)
+      await step('request turn/abort', () => api.request(first.id, 'turn/abort', {}))
+      await step('request session/list', () => api.request(first.id, 'session/list', {}))
+      await step('request session/undo', () => api.request(first.id, 'session/undo', {}))
+      await step('request session/compact', () => api.request(first.id, 'session/compact', {}))
+      await step('disconnect', () => api.disconnect(first.id))
+      await step('closed message', () =>
+        waitFor(
+          (message) => message.kind === 'closed' && message.connectionId === first.id,
+          'closed',
+        ),
+      )
+      await step('request after disconnect (refused)', () =>
+        api.request(first.id, 'status/get', {}),
+      )
+      await step('connect existing', async () => {
+        const existing = await api.connect({
+          projectId: project.id,
+          sessionId: 'existing',
+          mode: 'read-only',
+        })
+        await api.disconnect(existing.id)
+        return { mode: existing.info.permissionMode, events: existing.events.length }
+      })
+      await step('connect locked (refused)', () =>
+        api.connect({ projectId: project.id, sessionId: 'locked' }),
+      )
+
+      const second = await step('connect second', () => api.connect({ projectId: project.id }))
+      await step('removeProject', () => api.removeProject(project.id))
+      await step('closed by removeProject', () =>
+        waitFor(
+          (message) => message.kind === 'closed' && message.connectionId === second.id,
+          'closed',
+        ),
+      )
+      await step('listProjects after remove', () => api.listProjects())
+      await step('connect removed project (refused)', () => api.connect({ projectId: project.id }))
+
+      const again = await step('addProject again', pick)
+      const third = await step('connect third', () => api.connect({ projectId: again.id }))
+      api.request(third.id, 'turn/run', { input: 'hang' }).catch(() => {})
+      await step('hanging turn asks', () =>
+        waitFor(
+          (message) => message.kind === 'request' && message.connectionId === third.id,
+          'ask',
+        ),
+      )
+
+      await step('windowControl minimize', () => api.windowControl('minimize'))
+      await step('windowControl toggle-maximize', () => api.windowControl('toggle-maximize'))
+      await step('windowControl toggle-maximize back', () => api.windowControl('toggle-maximize'))
+      await step('windowControl invalid', () => api.windowControl('explode'))
+
+      await step('window.open is denied', () => window.open('about:blank') === null)
+      await step('navigation is blocked', async () => {
+        location.href = `http://127.0.0.1:${Number(location.port) + 1}/elsewhere`
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        return location.pathname
+      })
+      unsubscribe()
+      await post('/result', { steps, messages, ignored })
+      // The runner looks at the processes, then lets the window close itself.
+      await post('/go')
+      await api.windowControl('close')
+    }
+    main().catch((error) =>
+      post('/result', { steps, messages, fatal: String(error && error.stack) }),
+    )
+  </script>
+</body>
