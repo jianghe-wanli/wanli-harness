@@ -37,7 +37,7 @@ function Sidebar() {
         type="button"
         className="nav"
         onClick={() => {
-          store.set({ pane: true, paneTab: 'usage' })
+          store.set({ pane: true, paneTab: 'usage', terminal: false })
           void store.refreshStatus()
         }}
       >
@@ -436,8 +436,8 @@ export function App() {
         e.preventDefault()
         store.set({ settingsOpen: true })
       } else if (mod && key === 'z' && !e.shiftKey) {
-        // In a text field Ctrl Z belongs to the field while it has something to undo.
-        if (typing && (e.target as HTMLInputElement).value !== '') return
+        // In a text field Ctrl Z is the field's own undo, never the workspace's.
+        if (typing || store.state.settingsOpen || store.state.searchOpen) return
         if (store.state.route.kind !== 'session') return
         e.preventDefault()
         void store.undo(1)
