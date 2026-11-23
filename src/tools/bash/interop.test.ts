@@ -220,6 +220,12 @@ describe('WSL interop check fails closed (no bubblewrap needed)', () => {
     )
   })
 
+  it('refuses when the interop channel exists and there is no Windows program to try', async () => {
+    const interopDir = join(tempDir(), 'WSL')
+    mkdirSync(interopDir)
+    await expectRefused({ interopDir, windowsExecutables: [] }, /no Windows program/)
+  })
+
   it('refuses when the interop directory cannot be inspected', async () => {
     const interopDir = join(tempDir(), 'WSL')
     writeFileSync(interopDir, '')

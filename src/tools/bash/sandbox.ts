@@ -399,7 +399,14 @@ export async function probeSandbox(input: ProbeInput): Promise<Probe> {
     env,
     timeoutMs,
   )
-  if (checked.ok) return { ok: true, bwrap }
+  if (checked.ok) {
+    // With the channel present and no Windows program to try, an empty directory is all that was seen.
+    if (windowsExecutables.length > 0 || !isDirectory(interopDir)) return { ok: true, bwrap }
+    return {
+      ok: false,
+      reason: `this host is WSL and the sandbox could not be shown to keep commands from starting Windows programs (no Windows program outside the project was found to try; a mounted Windows drive such as /mnt/c is needed). ${OFF_HINT}`,
+    }
+  }
   const detail = [checked.stdout, checked.stderr].find((text) => text !== '') ?? checked.error
   return {
     ok: false,
