@@ -66,6 +66,12 @@ html.mock .win {
   border-radius: 9px;
 }
 
+.ask-b {
+  flex-wrap: wrap;
+}
+.home .comp {
+  max-width: calc(100% - 48px);
+}
 .win.noside {
   grid-template-columns: 0 1fr;
 }
