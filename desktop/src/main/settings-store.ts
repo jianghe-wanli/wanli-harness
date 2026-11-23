@@ -150,7 +150,9 @@ export class SettingsStore {
   }
 
   #samePath(a: string, b: string): boolean {
-    return this.#platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+    // Drive paths ignore case; a folder inside a WSL distribution (a UNC path) does not.
+    const insensitive = this.#platform === 'win32' && !a.startsWith('\\\\') && !b.startsWith('\\\\')
+    return insensitive ? a.toLowerCase() === b.toLowerCase() : a === b
   }
 
   #nameOf(path: string): string {

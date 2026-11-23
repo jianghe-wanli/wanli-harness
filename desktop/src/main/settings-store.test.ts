@@ -140,6 +140,10 @@ describe('SettingsStore', () => {
     const project = store.addProject('C:\\Users\\me\\cart')
     expect(project.name).toBe('cart')
     expect(store.addProject('c:\\users\\me\\CART')).toEqual(project)
+    const lower = store.addProject('\\\\wsl.localhost\\Ubuntu\\home\\me\\cart')
+    const upper = store.addProject('\\\\wsl.localhost\\Ubuntu\\home\\me\\Cart')
+    expect(upper.id).not.toBe(lower.id)
+    expect(store.projects()).toHaveLength(3)
   })
 
   it('treats the file as untrusted: bad fields fall back, bad projects are dropped', () => {
