@@ -1,4 +1,6 @@
 #!/usr/bin/env node
 import { main } from './cli/index.ts'
+import { serve } from './server/index.ts'
 
-process.exitCode = await main(process.argv.slice(2))
+const argv = process.argv.slice(2)
+process.exitCode = argv[0] === 'serve' ? await serve(argv.slice(1)) : await main(argv)

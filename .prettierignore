@@ -2,3 +2,7 @@ node_modules
 dist
 coverage
 package-lock.json
+desktop/design
+desktop/out
+desktop/release
+desktop/package-lock.json

@@ -17,7 +17,9 @@ src/checkpoint/   workspace checkpoints and restore
 src/subagent/     task tool (subagents)
 src/mcp/          MCP client and tools
 src/cli/          interactive and headless CLI
+src/server/       `wanli serve`: the protocol service interface processes drive
 src/testing/      in-memory fakes for tests (not shipped)
+desktop/          the desktop app, a separate npm package (see desktop/README.md)
 ```
 
 ## Commands
@@ -32,7 +34,7 @@ npm run dev -- --help  # run from source (Node strips types; no build step)
 
 ## Rules
 
-- **Module boundaries.** A module imports only from `src/core` and its own directory. Modules never import each other; `src/app.ts` wires them. Only `src/cli` may import `src/app.ts`.
+- **Module boundaries.** A module imports only from `src/core` and its own directory. Modules never import each other; `src/app.ts` wires them. Only `src/cli` and `src/server` may import `src/app.ts`. `desktop/` imports types from `src/core` only, as `import type`.
 - **Contracts are frozen.** Do not edit `src/core/**`, `src/app.ts`, or another module's directory to make your module work. If a contract is wrong or insufficient, say so in the PR description and work within the current contract.
 - **Factory signatures are the seam.** Keep each module's exported factory in `index.ts` compatible with its current options and return types. A factory may return a subtype.
 - **ESM + erasable TypeScript only.** Relative imports end in `.ts`. No enums, namespaces, or parameter properties (`erasableSyntaxOnly`). Type-only imports use `import type`.

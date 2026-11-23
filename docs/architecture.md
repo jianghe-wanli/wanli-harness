@@ -24,10 +24,13 @@ src/checkpoint/   工作区快照与恢复
 src/subagent/     task 工具（子 agent）
 src/mcp/          MCP 客户端与工具
 src/cli/          命令行界面
+src/server/       `wanli serve`：给界面进程用的协议服务
 src/testing/      测试用内存替身
 ```
 
-模块只依赖 `src/core` 和自己的目录，互不引用。只有 `src/cli` 可以引用 `src/app.ts`。
+模块只依赖 `src/core` 和自己的目录，互不引用。只有 `src/cli` 和 `src/server` 可以引用 `src/app.ts`。
+
+`desktop/` 是独立的 npm 包（桌面界面），只以 type-only 方式引用 `src/core` 的类型，见第三轮规格。
 
 ## 内核契约
 
@@ -267,6 +270,54 @@ src/testing/      测试用内存替身
 - **MCP**：`mcp` 类型的审批提示显示服务器名、工具名和参数（JSON，多行，过长截断并说明），选项与其他类型相同；`/mcp` 列出每个服务器的状态、工具数和失败原因；启动横幅显示已连接的服务器数。
 - **生命周期**：退出前（正常退出、出错、Ctrl-C）调用 `session.close()` 和 `app.close()`；`/new`、`/resume` 换会话时关闭旧会话。`createApp` 传入 `version`。`session_locked` 错误显示成一句清楚的话（哪个进程占着这个会话）。
 - 测试沿用注入假 `App` 的做法（`src/cli/testkit.test.ts`）。
+
+## 第三轮：桌面端
+
+桌面端是一个 Electron 应用，自己不含 agent 逻辑：每打开一个会话就启动一个 `wanli serve` 进程，通过 `src/core/protocol.ts` 的协议驱动它。Windows 上这些进程跑在 WSL2 里（`wsl.exe`），沙箱仍是 Linux 的 bubblewrap，内核的路径和权限判断不需要为 Windows 改写；检测不到 WSL2 时应用拒绝启动任何进程，不退化成无沙箱。Windows 原生后端（MXC）是之后的事，所以沙箱先整理成可替换的后端。
+
+契约（冻结）：`src/core/protocol.ts`（协议）、`desktop/src/shared/api.ts`（主进程与渲染进程之间的接口）、`desktop/README.md` 的目录归属。
+
+### server（`src/server/`）
+
+- `serve(argv, io)` 实现协议的全部方法；`argv` 接受 `--mode`、`--model`、`--sandbox`，含义与 CLI 相同（复用不了 `src/cli` 的代码，模块互不引用）。
+- stdout 只写协议行；日志和警告走 stderr 或 `ServerInfo.warnings`。一行一个 JSON，输入行大小设上限，坏行回 `invalid_message`，不退出。
+- `Approver` 把 `ask` 变成 `approval/ask` 请求并等回应；回合中止时发 `approval/cancelled`，界面断开（stdin 结束）时按拒绝处理、中止回合、关闭会话和 MCP 后退出。
+- `session/appended`：每次循环事件之后以及每个请求回应之前，把会话里新追加的事件发出去，顺序和 `seq` 一致，不重不漏。
+- `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
+- stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
+- 测试用 `src/testing` 的替身和内存流，覆盖每个方法、审批往返、中止、断开、坏输入。
+
+### tools/bash（第三轮）
+
+- 把 bubblewrap 相关代码整理到一个 `SandboxBackend` 接口之后（探测、为一次命令生成启动参数、名字），`createBashTool` 和 `sandboxStatus` 只通过接口使用它。对外行为、导出的工厂签名、错误措辞都不变。后端由平台决定，不加配置项。
+- WSL2：在 WSL 里（`/proc/sys/fs/binfmt_misc/WSLInterop*` 存在或内核版本串含 `microsoft`），沙箱内的命令不得能启动 Windows 程序（`cmd.exe`、`powershell.exe` 经 binfmt 互操作会在沙箱外以用户身份运行）。无论 `sandbox.network` 取何值都要挡住：去掉 `WSL_INTEROP` 等互操作环境变量，遮住 `/run/WSL` 和互操作用的套接字，并在探测时实际验证挡住了；验证不了就让探测失败（fail closed）。`/mnt/<盘符>` 下的项目要能正常读写。
+- 非 Linux 平台的探测失败信息要说明：Windows 上请通过桌面应用或在 WSL2 里运行。
+
+### desktop-main（`desktop/src/main/`、`desktop/src/preload/`）
+
+- 实现 `DesktopApi` 的全部方法，经 `contextBridge` 暴露为 `window.wanli`；渲染进程 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`，只加载应用自己的页面，禁止导航和新窗口。IPC 入参按不可信处理并校验。
+- 进程管理：每个连接一个 `wanli serve` 子进程；协议客户端负责行拆分、请求配对、超时和进程退出时的清理。应用退出时结束全部子进程。
+- 启动器按平台分：Linux 直接启动；Windows 经 `wsl.exe -d <发行版> --cd <路径> --exec ...` 启动，Windows 路径换成 WSL 路径，`wsl.exe -l` 的 UTF-16 输出要正确解码。`environment()` 检查 WSL2、发行版、发行版里的 bubblewrap 和 ripgrep、打包自带的运行环境是否已装进发行版，缺什么给出修复步骤。
+- 运行环境：安装包在 `resources/runtime/` 里带 Linux 版 Node 和构建好的内核（由 packaging 模块准备，布局见其规格）；首次启动或版本变化时复制到发行版的 `~/.wanli/desktop-runtime/<版本>/`。开发时（未打包）用仓库里的 `dist/` 和发行版或本机的 `node`。
+- 密钥：用 Electron `safeStorage` 加密存在用户数据目录，只通过环境变量交给 harness 进程（Windows 上经 `WSLENV` 传入 WSL），不写进任何配置文件、日志或命令行参数，不发给渲染进程。provider 的地址和模型通过 `wanli serve` 能接受的方式传入，不能改写用户在 WSL 里的 `~/.wanli/config.yaml`。
+- 无边框窗口加自绘标题栏（设计稿），`windowControl` 实现最小化、最大化、关闭。
+- 启动器、协议客户端、路径转换、设置存储都要有不依赖 Electron 的单元测试。
+
+### desktop-renderer（`desktop/src/renderer/`）
+
+- 按 `desktop/design/` 的四张设计稿实现界面（深色和浅色），只通过 `window.wanli` 与外界通信。设计稿里的间距、字号、颜色以 `style.css` 为准。
+- 状态：一个纯函数的 reducer 把 `Connection.events`、`session/appended`、`turn/event`、审批请求折叠成视图状态（消息流、工具行、子 agent 卡片、待批准项、本回合改动、快照时间线、用量和费用、上下文占用），有单元测试；组件只读视图状态。
+- 必须有的界面：按项目分组的会话侧栏和状态标记；新会话页；对话流（Markdown 渲染、流式输出、思考内容折叠、工具调用折叠成一行摘要可展开、子 agent 卡片）；输入区和它下面一行（项目、权限模式、沙箱状态、上下文占用、模型）；停靠在输入区位置的批准提示（拒绝并附反馈、允许一次、本会话始终允许、本项目始终允许，含键盘操作）；右侧审阅面板的改动（diff）、快照（恢复即 `session/undo`）、用量三个页签和 MCP 状态；设置（接口地址、模型、密钥、主题、权限模式）；环境不满足时的引导页；出错和连接断开的提示。
+- 权限模式切换：没有回合在跑时，断开并以新模式重新连接同一会话。
+- 模型输出和工具输出是不可信内容：Markdown 渲染不得执行脚本或加载远程资源，链接不在应用内打开。
+- 浏览器预览：`npm run dev:web` 之类的方式用一个假的 `window.wanli`（内置与设计稿相同的场景数据）在普通浏览器里跑起整个界面，供开发和截图比对。
+
+### packaging（`desktop/build/`、`desktop/scripts/`、`desktop/electron-builder.yml`、`.github/workflows/desktop.yml`）
+
+- `electron-builder` 生成 Windows x64 的 NSIS 安装包和 Linux 的 AppImage。
+- `scripts/` 里的脚本准备 `resources/runtime/`：下载并校验（SHA-256）固定版本的 Linux x64 Node 发行包，放入根目录 `npm run build` 的 `dist/` 和只含运行时依赖的 `node_modules`，写一个带版本号的清单文件供 desktop-main 判断是否需要重新安装。
+- GitHub Actions：在 `windows-latest` 上构建安装包并作为 artifact 上传；在 `ubuntu-latest` 上跑 `desktop` 的 `npm run check`。不做代码签名，不自动发布。
+- 文档：`desktop/README.md` 追加如何本地打包、安装包里有什么。
 
 ## 已知限制
 
