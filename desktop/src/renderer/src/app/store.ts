@@ -458,9 +458,22 @@ export class Store {
   // ───────── settings, projects ─────────
 
   async saveSettings(patch: SettingsPatch, apiKey?: string): Promise<boolean> {
+    const before = this.state.settings
     try {
-      if (apiKey !== undefined) await this.api.setApiKey(apiKey)
+      // The settings go first: they are checked as a whole and, unlike a replaced key, can be put back.
       await this.api.setSettings(patch)
+      if (apiKey !== undefined) {
+        try {
+          await this.api.setApiKey(apiKey)
+        } catch (error) {
+          if (before) {
+            const { hasApiKey: _, ...previous } = before
+            // The key failure below is the one reported; a failed put-back leaves what the dialog shows.
+            await this.api.setSettings({ wslDistro: undefined, ...previous }).catch(() => {})
+          }
+          throw error
+        }
+      }
       this.set({ settings: await this.api.getSettings() })
       return true
     } catch (error) {

@@ -259,3 +259,21 @@ test('settings never hold the key; saving passes it on once', async () => {
   expect(control.calls.find((c) => c.method === 'setApiKey')?.params).toEqual({ length: 14 })
   expect(store.state.settings).toMatchObject({ theme: 'light', hasApiKey: true })
 })
+
+test('a save that fails changes neither the key nor the settings', async () => {
+  const { store, api, control } = await open()
+  const before = structuredClone(store.state.settings)
+  const setSettings = api.setSettings
+  api.setSettings = async (patch) => {
+    if (patch.provider?.baseUrl === 'bad') throw new Error('rejected')
+    return setSettings(patch)
+  }
+  expect(await store.saveSettings({ provider: { baseUrl: 'bad', model: '' } }, 'k')).toBe(false)
+  expect(control.calls.some((c) => c.method === 'setApiKey')).toBe(false)
+
+  api.setApiKey = async () => {
+    throw new Error('no secure storage')
+  }
+  expect(await store.saveSettings({ theme: 'light' }, 'k')).toBe(false)
+  expect(await api.getSettings()).toEqual(before)
+})
