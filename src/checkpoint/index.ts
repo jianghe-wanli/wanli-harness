@@ -440,18 +440,17 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
   }
 
   const restore = (id: string): Promise<string[]> =>
-    restoring(async () => {
+    restoring('all', async () => {
       await mustBeCheckpoint(id)
       return id
     })
 
   const revert = (spans: readonly CheckpointSpan[]): Promise<string[]> =>
-    restoring(async (deadline) => {
+    restoring('differing', async (current, deadline) => {
       for (const span of spans) {
         await mustBeCheckpoint(span.from)
         if (span.to !== undefined) await mustBeCheckpoint(span.to)
       }
-      const current = await stage(deadline)
       const raw = (from: string, to: string): Promise<RawChange[]> =>
         must(['diff-tree', '-r', '-z', '--no-renames', '--raw', '--no-abbrev', from, to], {
           deadline,
@@ -463,7 +462,6 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
           if (!source.has(change.path)) source.set(change.path, span.from)
         }
       }
-      // The index holds the workspace as it is; only the reverted paths are swapped in it.
       let entries = ''
       for (const from of new Set(source.values())) {
         for (const change of await raw(current, from)) {
@@ -472,17 +470,42 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
         }
       }
       if (entries === '') return current
-      await must(['update-index', '-z', '--index-info'], { input: entries, deadline })
-      return (await must(['write-tree'], { deadline })).trim()
+      // Worked out in an index of its own: the real one has to keep saying what is in the workspace.
+      const indexFile = join(storeDir, 'wanli-revert-index')
+      let tree: string
+      try {
+        await must(['read-tree', current], { indexFile, deadline })
+        await must(['update-index', '-z', '--index-info'], { indexFile, input: entries, deadline })
+        tree = (await must(['write-tree'], { indexFile, deadline })).trim()
+      } finally {
+        await rm(indexFile, { force: true }).catch(() => undefined)
+        await rm(`${indexFile}.lock`, { force: true }).catch(() => undefined)
+      }
+      // Git makes room for a file by dropping what lies below its name, and the other way round.
+      const dropped = (await raw(current, tree)).find((change) => !source.has(change.path))
+      if (dropped !== undefined) {
+        throw failed(
+          `Cannot undo: ${display(dropped.path)} was made after the turn and is in the way of a file to put back. Move it away and undo again.`,
+        )
+      }
+      return tree
     })
 
-  /** Makes the workspace match the tree `target` resolves to and returns the paths that changed. */
-  const restoring = async (target: (deadline: number) => Promise<string>): Promise<string[]> => {
+  /**
+   * Makes the workspace match the tree `target` resolves to, given the tree of
+   * the workspace as it is, and returns the paths that changed. `all` also
+   * rewrites a file that changed since that tree was taken; `differing` writes
+   * only where the two trees differ and gives up when such a file has changed.
+   */
+  const restoring = async (
+    scope: 'all' | 'differing',
+    target: (current: string, deadline: number) => Promise<string>,
+  ): Promise<string[]> => {
     try {
       const deadline = Date.now() + RESTORE_TIMEOUT_MS
       await init(deadline)
-      const id = await target(deadline)
       const current = await stage(deadline)
+      const id = await target(current, deadline)
       if (current === id) return []
       const changes = parseNameStatus(
         await must(['diff-tree', '-r', '-z', '--no-renames', '--name-status', current, id], {
@@ -496,7 +519,12 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
         const info = await lstatOrUndefined(absolute(change.path))
         if (info !== undefined && info.isFile()) modes.set(change.path, info.mode & 0o777)
       }
-      await must(['read-tree', '--reset', '-u', id], { deadline })
+      await must(
+        scope === 'all'
+          ? ['read-tree', '--reset', '-u', id]
+          : ['read-tree', '-m', '-u', current, id],
+        { deadline },
+      )
       // Git keeps only the executable bit; a rewritten file keeps the other bits it had.
       for (const [path, before] of modes) {
         const info = await lstatOrUndefined(absolute(path))

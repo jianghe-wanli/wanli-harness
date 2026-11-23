@@ -1126,6 +1126,54 @@ describe('revert', () => {
     expect(ws.exists('b.txt')).toBe(false)
   })
 
+  it('refuses, changing nothing, when a later file is in the way of one to put back', async () => {
+    ws.write('a', 'file')
+    ws.write('d/x.txt', 'x')
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.remove('a')
+    ws.remove('d')
+    const after = (await checkpointer.save()) as string
+    // Made by somebody else where the deleted file and directory were.
+    ws.write('a/later.txt', 'later')
+    ws.write('d', 'now a file')
+
+    const error = await failure(checkpointer.revert([{ from: before, to: after }]))
+
+    expect(error.code).toBe('checkpoint_failed')
+    expect(error.message).toMatch(/was made after the turn and is in the way/)
+    expect(ws.read('a/later.txt')).toBe('later')
+    expect(ws.read('d')).toBe('now a file')
+    // The store is still usable and sees the workspace as it is.
+    ws.remove('a')
+    ws.remove('d')
+    expect((await checkpointer.revert([{ from: before, to: after }])).sort()).toEqual([
+      'a',
+      'd/x.txt',
+    ])
+    expect(ws.read('a')).toBe('file')
+  })
+
+  it('leaves alone a file somebody else changes while the revert is being worked out', async () => {
+    ws.write('mine.txt', 'one')
+    ws.write('theirs.txt', 'one')
+    const first = ws.checkpointer()
+    const before = (await first.save()) as string
+    ws.write('mine.txt', 'two')
+    const after = (await first.save()) as string
+    // Stands in for another session that writes in the middle of the revert.
+    const git = script(
+      join(ws.base, 'bin', 'git'),
+      `case " $* " in *" write-tree "*) printf two > '${join(ws.root, 'theirs.txt')}' ;; esac\nexec git "$@"`,
+    )
+
+    expect(await ws.checkpointer({ git }).revert([{ from: before, to: after }])).toEqual([
+      'mine.txt',
+    ])
+    expect(ws.read('mine.txt')).toBe('one')
+    expect(ws.read('theirs.txt')).toBe('two')
+  })
+
   it('changes nothing for no spans and refuses an id that is not a checkpoint', async () => {
     ws.write('a.txt', 'one')
     const checkpointer = ws.checkpointer()
