@@ -1,0 +1,534 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import type { PermissionMode } from '../../../../../src/core/config.ts'
+import type { ServerInfo } from '../../../../../src/core/protocol.ts'
+import type { PermissionRequest } from '../../../../../src/core/types.ts'
+import { MODES, type Live } from '../app/store.ts'
+import { relativePath } from '../state/format.ts'
+import type { Approval } from '../state/view.ts'
+import { MODE_TEXT, useApp, useStore } from './context.tsx'
+import { Icon } from './icons.tsx'
+
+const SLASH = [
+  { cmd: '/compact', about: '把较早的对话压缩成摘要' },
+  { cmd: '/undo', about: '撤销上一回合的文件改动' },
+]
+
+function ModePopover(props: { up?: boolean; style?: React.CSSProperties }) {
+  const store = useStore()
+  const current = store.mode()
+  return (
+    <div className={props.up ? 'pop up' : 'pop'} style={props.style} role="menu">
+      {MODES.map((mode: PermissionMode) => {
+        const text = MODE_TEXT[mode]
+        return (
+          <button
+            type="button"
+            key={mode}
+            role="menuitemradio"
+            aria-checked={mode === current}
+            className={mode === current ? 'opt on' : 'opt'}
+            onClick={() => void store.setMode(mode)}
+          >
+            <Icon name={text.icon} />
+            <div>
+              <b>{text.name}</b>
+              <span>{text.about}</span>
+            </div>
+            {mode === current && <Icon name="check" className="ckm" />}
+          </button>
+        )
+      })}
+      <div className="pop-f">
+        <Icon name="lock" size="s" />
+        <span>任何模式下都不允许：写 git 钩子和 git 配置、读取模型密钥、修改项目级配置。</span>
+      </div>
+    </div>
+  )
+}
+
+/** The row of facts under the input: project, mode, sandbox, context, model. */
+function Chips(props: {
+  info: ServerInfo | undefined
+  ratio: number
+  projectName: string
+  home?: boolean
+}) {
+  const store = useStore()
+  const app = useApp()
+  const mode = store.mode()
+  const sandbox = props.info?.sandbox
+  const percent = Math.round(props.ratio * 100)
+  const model = props.info?.provider.model ?? app.settings?.provider.model ?? ''
+  return (
+    <>
+      <button
+        type="button"
+        className={app.popover === 'project' ? 'chip btnlike shrink on' : 'chip btnlike shrink'}
+        disabled={!props.home}
+        style={props.home ? undefined : { opacity: 1 }}
+        onClick={() => store.set({ popover: app.popover === 'project' ? undefined : 'project' })}
+      >
+        <Icon name="folder" />
+        <span>{props.projectName}</span>
+      </button>
+      <button
+        type="button"
+        className={app.popover === 'mode' ? 'chip btnlike on' : 'chip btnlike'}
+        title="切换权限模式 (Shift Tab)"
+        aria-haspopup="menu"
+        onClick={() => store.set({ popover: app.popover === 'mode' ? undefined : 'mode' })}
+      >
+        <Icon name={MODE_TEXT[mode].icon} />
+        {MODE_TEXT[mode].chip}
+        <Icon name="chevron" className="cv" />
+      </button>
+      {sandbox && (
+        <span
+          className={sandbox.active ? 'chip' : 'chip warn'}
+          title={
+            sandbox.active
+              ? `${sandbox.backend} · ${sandbox.mode === 'read-only' ? '项目只读' : '只能写项目目录'} · ${sandbox.network ? '可以联网' : '不能联网'}`
+              : (sandbox.reason ?? '命令不受限制地运行')
+          }
+        >
+          <Icon name="box" />
+          {sandbox.active ? `沙箱 · ${sandbox.network ? '联网' : '断网'}` : '无沙箱'}
+        </span>
+      )}
+      <span style={{ flex: 1 }} />
+      <button
+        type="button"
+        className="chip btnlike"
+        title="上下文占用"
+        onClick={() => store.set({ pane: true, paneTab: 'usage', terminal: false })}
+      >
+        <span
+          className="ring"
+          style={{
+            background: `conic-gradient(var(--text2) ${(props.ratio * 100).toFixed(1)}%, var(--sel) 0)`,
+          }}
+        />
+        {percent}%
+      </button>
+      <button
+        type="button"
+        className="chip btnlike shrink"
+        onClick={() => store.set({ settingsOpen: true })}
+      >
+        <span>{model || '未设置模型'}</span>
+        <Icon name="chevron" className="cv" />
+      </button>
+    </>
+  )
+}
+
+function Composer(props: {
+  draftKey: string
+  placeholder: string
+  running: boolean
+  disabled: boolean
+  chips: React.ReactNode
+  children?: React.ReactNode
+}) {
+  const store = useStore()
+  const app = useApp()
+  const text = app.drafts[props.draftKey] ?? ''
+  const area = useRef<HTMLTextAreaElement>(null)
+  const [pick, setPick] = useState(0)
+  const matches =
+    text.startsWith('/') && !text.includes(' ') ? SLASH.filter((s) => s.cmd.startsWith(text)) : []
+
+  useEffect(() => {
+    const el = area.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(220, el.scrollHeight)}px`
+  }, [text])
+
+  useEffect(() => {
+    area.current?.focus()
+  }, [props.draftKey])
+
+  const submit = (value: string): void => {
+    if (props.disabled || props.running || !value.trim()) return
+    store.setDraft(props.draftKey, '')
+    store.send(value).catch(() => store.setDraft(props.draftKey, value))
+  }
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.nativeEvent.isComposing) return
+    if (matches.length > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault()
+      setPick((pick + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length)
+    } else if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      submit(matches[pick % Math.max(1, matches.length)]?.cmd ?? text)
+    } else if (e.key === 'Escape' && props.running) {
+      void store.abort()
+    }
+  }
+
+  return (
+    <div className="comp" style={{ position: 'relative' }}>
+      {matches.length > 0 && (
+        <div className="slash" role="listbox">
+          {matches.map((s, i) => (
+            <button
+              type="button"
+              key={s.cmd}
+              className={i === pick % matches.length ? 'opt on' : 'opt'}
+              onClick={() => submit(s.cmd)}
+            >
+              <b>{s.cmd}</b>
+              <span>{s.about}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <textarea
+        ref={area}
+        rows={1}
+        value={text}
+        placeholder={props.placeholder}
+        disabled={props.disabled}
+        aria-label="输入任务"
+        onChange={(e) => store.setDraft(props.draftKey, e.target.value)}
+        onKeyDown={onKeyDown}
+      />
+      <div className="bar">
+        <button
+          type="button"
+          className="chip btnlike"
+          style={{ padding: '0 7px' }}
+          title="引用文件：输入 @ 加路径"
+          aria-label="引用文件"
+          onClick={() => {
+            store.setDraft(props.draftKey, `${text}@`)
+            area.current?.focus()
+          }}
+        >
+          <Icon name="plus" />
+        </button>
+        {props.chips}
+        {props.running ? (
+          <button
+            type="button"
+            className="send stop"
+            title="停止 (Esc)"
+            aria-label="停止"
+            onClick={() => void store.abort()}
+          >
+            <Icon name="stop" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="send"
+            aria-label="发送"
+            disabled={props.disabled || !text.trim()}
+            onClick={() => submit(text)}
+          >
+            <Icon name="up" />
+          </button>
+        )}
+      </div>
+      {props.children}
+    </div>
+  )
+}
+
+function describe(
+  request: PermissionRequest,
+  root: string,
+): { verb: string; code: string; more?: string } {
+  switch (request.kind) {
+    case 'read':
+      return { verb: '读取', code: relativePath(request.path, root) }
+    case 'write':
+      return {
+        verb: request.tool === 'edit' ? '编辑' : '写入',
+        code: relativePath(request.path, root),
+      }
+    case 'exec':
+      return {
+        verb: '运行',
+        code: request.command.split('\n')[0] ?? '',
+        more: `${request.command}\n\n目录：${request.cwd}`,
+      }
+    case 'mcp':
+      return {
+        verb: '调用 MCP 工具',
+        code: `${request.server}/${request.name}`,
+        more: request.arguments,
+      }
+  }
+}
+
+function explain(request: PermissionRequest, mode: PermissionMode): string {
+  const where = `${MODE_TEXT[mode].chip}下，`
+  switch (request.kind) {
+    case 'write':
+      return `${where}写入项目内的文件前需要你确认。改动内容见右侧，批准之前不会写入磁盘。`
+    case 'exec':
+      return `${where}执行命令前需要你确认。批准之前不会运行。`
+    case 'mcp':
+      return `${where}调用 MCP 工具前需要你确认。参数会发送给这个 MCP 服务器。`
+    case 'read':
+      return `${where}读取这个位置前需要你确认。`
+  }
+}
+
+function Ask(props: { approval: Approval; waiting: number; live: Live }) {
+  const store = useStore()
+  const { approval } = props
+  const [feedback, setFeedback] = useState('')
+  const [sending, setSending] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const info = props.live.state.info
+  const text = describe(approval.request, info.projectRoot)
+
+  useEffect(() => {
+    setFeedback('')
+    setSending(false)
+    input.current?.focus()
+  }, [approval.requestId])
+
+  const answer = (decision: 'allow' | 'deny', remember?: 'session' | 'project'): void => {
+    if (sending) return
+    setSending(true)
+    const note = feedback.trim()
+    void store
+      .answer(approval.requestId, {
+        decision,
+        ...(remember ? { remember } : {}),
+        ...(decision === 'deny' && note ? { feedback: note } : {}),
+      })
+      .finally(() => setSending(false))
+  }
+
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent): void => {
+      if (
+        e.isComposing ||
+        store.state.settingsOpen ||
+        store.state.searchOpen ||
+        store.state.popover
+      )
+        return
+      const target = e.target
+      const elsewhere =
+        target instanceof HTMLElement &&
+        target !== input.current &&
+        (target.tagName === 'BUTTON' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'INPUT' ||
+          target.getAttribute('role') === 'link')
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        answer('deny')
+      } else if (e.key === 'Enter' && !elsewhere) {
+        e.preventDefault()
+        // Feedback in the box is a refusal: Enter must never approve something the person argued against.
+        answer(feedback.trim() ? 'deny' : 'allow')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const typed = feedback.trim() !== ''
+  return (
+    <div className="ask" role="alertdialog" aria-label="需要你的批准">
+      <div className="ask-h">
+        <Icon name="shield" />
+        <span className="q">
+          允许 Wanli {text.verb} <code>{text.code}</code> 吗？
+        </span>
+        {props.waiting > 1 && <span className="ask-n">还有 {props.waiting - 1} 项等待</span>}
+      </div>
+      <div className="ask-p" title={approval.verdict.reason}>
+        {explain(approval.request, info.permissionMode)}
+      </div>
+      {text.more && <div className="ask-more">{text.more}</div>}
+      <input
+        ref={input}
+        className="ask-in"
+        value={feedback}
+        placeholder="不同意？告诉 Wanli 应该怎么改…"
+        aria-label="拒绝时给 Wanli 的反馈"
+        onChange={(e) => setFeedback(e.target.value)}
+      />
+      <div className="ask-b">
+        <button type="button" className="btn g" disabled={sending} onClick={() => answer('deny')}>
+          {typed ? '拒绝并发送反馈' : '拒绝'}
+          <kbd>{typed ? 'Enter' : 'Esc'}</kbd>
+        </button>
+        <span style={{ flex: 1 }} />
+        <button
+          type="button"
+          className="btn"
+          disabled={sending}
+          onClick={() => answer('allow', 'project')}
+        >
+          本项目始终允许
+        </button>
+        <button
+          type="button"
+          className="btn"
+          disabled={sending}
+          onClick={() => answer('allow', 'session')}
+        >
+          本会话始终允许
+        </button>
+        <button type="button" className="btn p" disabled={sending} onClick={() => answer('allow')}>
+          允许一次{!typed && <kbd>Enter</kbd>}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export function Dock(props: { live: Live }) {
+  const app = useApp()
+  const { live } = props
+  const state = live.state
+  const view = state.view
+  const project = app.projects.find((p) => p.id === live.projectId)
+  const chips = (
+    <Chips info={state.info} ratio={view.usage.contextRatio} projectName={project?.name ?? ''} />
+  )
+  return (
+    <div className="dock">
+      <div className="col" style={{ position: 'relative' }}>
+        {view.approval ? (
+          <>
+            <Ask approval={view.approval} waiting={view.approvalsWaiting} live={live} />
+            <div className="under">{chips}</div>
+          </>
+        ) : (
+          <Composer
+            draftKey={live.summary.meta.id}
+            placeholder={
+              state.closed
+                ? '连接已断开，重新连接后继续'
+                : view.running
+                  ? '回合进行中… 按 Esc 停止'
+                  : view.turns.length > 0
+                    ? '继续提要求…'
+                    : '描述任务。输入 @ 引用文件，输入 / 使用命令'
+            }
+            running={view.running}
+            disabled={state.closed !== undefined || app.busy !== undefined}
+            chips={chips}
+          />
+        )}
+        {app.popover === 'mode' && <ModePopover up style={{ left: view.approval ? 90 : 118 }} />}
+      </div>
+    </div>
+  )
+}
+
+export function Home() {
+  const store = useStore()
+  const app = useApp()
+  const project = app.projects.find((p) => p.id === app.projectId)
+  const info = project ? app.lastInfo[project.id] : undefined
+  if (!project) {
+    return (
+      <div className="guide">
+        <Icon name="folder" />
+        <h2>先添加一个项目</h2>
+        <p>项目是 Wanli 工作的文件夹。会话、权限和快照都按项目保存。</p>
+        <div className="acts">
+          <button type="button" className="btn p" onClick={() => void store.addProject()}>
+            选择文件夹…
+          </button>
+        </div>
+      </div>
+    )
+  }
+  const failed =
+    app.openError && app.openError.sessionId === undefined ? app.openError.message : undefined
+  return (
+    <div className="home">
+      <h1>
+        今天在
+        <button
+          type="button"
+          className="pj"
+          onClick={() => store.set({ popover: app.popover === 'project' ? undefined : 'project' })}
+        >
+          <Icon name="folder" />
+          {project.name}
+        </button>
+        里做点什么？
+      </h1>
+      <Composer
+        draftKey={`home:${project.id}`}
+        placeholder="描述任务。输入 @ 引用文件，输入 / 使用命令"
+        running={false}
+        disabled={app.opening !== undefined}
+        chips={<Chips info={info} ratio={0} projectName={project.name} home />}
+      >
+        {app.popover === 'mode' && <ModePopover style={{ left: 86, top: 138 }} />}
+        {app.popover === 'project' && (
+          <div className="pop menu" style={{ left: 44, top: 138 }} role="menu">
+            {app.projects.map((p) => (
+              <button
+                type="button"
+                key={p.id}
+                className={p.id === project.id ? 'opt on' : 'opt'}
+                onClick={() => store.goHome(p.id)}
+              >
+                <Icon name="folder" />
+                <div>
+                  {p.name}
+                  <div className="pth">{p.path}</div>
+                </div>
+              </button>
+            ))}
+            <button type="button" className="opt" onClick={() => void store.addProject()}>
+              <Icon name="plus" />
+              添加项目…
+            </button>
+          </div>
+        )}
+      </Composer>
+      {failed && (
+        <div className="ban bad under-home" role="alert">
+          <Icon name="alert" />
+          <span>没能开始会话：{failed}</span>
+          <button
+            type="button"
+            className="ib"
+            aria-label="关闭提示"
+            onClick={() => store.dismissError()}
+          >
+            <Icon name="x" size="s" />
+          </button>
+        </div>
+      )}
+      {app.opening && (
+        <div className="working under-home">
+          <i className="spin" />
+          正在启动…
+        </div>
+      )}
+      <div className="keys">
+        <span>
+          <kbd>Ctrl N</kbd>新会话
+        </span>
+        <span>
+          <kbd>Ctrl K</kbd>搜索会话
+        </span>
+        <span>
+          <kbd>Shift Tab</kbd>切换权限模式
+        </span>
+        <span>
+          <kbd>Ctrl Z</kbd>撤销上一回合的改动
+        </span>
+      </div>
+    </div>
+  )
+}
