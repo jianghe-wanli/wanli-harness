@@ -13,6 +13,8 @@ export interface WslHost {
   interopDir: string
   /** Windows programs found on this host, used to check that they cannot be started. */
   windowsExecutables: string[]
+  /** Candidates that exist but could not be read, so nothing is known about them. */
+  uninspected?: string[]
 }
 
 /** Where WSL is detected from; every field is injectable for tests. */
@@ -50,19 +52,23 @@ function listNames(dir: string): string[] {
   }
 }
 
-/** True for a regular file with the `MZ` magic that the interop handler is registered for. */
-function isWindowsProgram(path: string): boolean {
+/**
+ * Whether `path` is a regular file with the `MZ` magic that the interop
+ * handler is registered for; `unknown` when it exists but cannot be read.
+ */
+function windowsProgram(path: string): 'yes' | 'no' | 'unknown' {
   try {
-    if (!statSync(path).isFile()) return false
+    if (!statSync(path).isFile()) return 'no'
     const fd = openSync(path, 'r')
     try {
       const magic = Buffer.alloc(2)
-      return readSync(fd, magic, 0, 2, 0) === 2 && magic.toString('latin1') === 'MZ'
+      return readSync(fd, magic, 0, 2, 0) === 2 && magic.toString('latin1') === 'MZ' ? 'yes' : 'no'
     } finally {
       closeSync(fd)
     }
-  } catch {
-    return false
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'no' : 'unknown'
   }
 }
 
@@ -93,14 +99,18 @@ function windowsMounts(table: string): string[] {
  * is not: the probe starts what is found here before anything was approved,
  * and a `PATH` entry can point into the project.
  */
-function findWindowsExecutables(sources: WslSources): string[] {
+function findWindowsExecutables(sources: WslSources): { found: string[]; uninspected: string[] } {
   const found: string[] = []
+  const uninspected: string[] = []
   for (const mount of windowsMounts(readText(sources.mountsFile ?? '/proc/mounts'))) {
     if (found.length >= MAX_EXECUTABLES) break
     const candidate = join(mount, 'Windows', 'System32', 'cmd.exe')
-    if (!found.includes(candidate) && isWindowsProgram(candidate)) found.push(candidate)
+    if (found.includes(candidate) || uninspected.includes(candidate)) continue
+    const kind = windowsProgram(candidate)
+    if (kind === 'yes') found.push(candidate)
+    else if (kind === 'unknown') uninspected.push(candidate)
   }
-  return found
+  return { found, uninspected }
 }
 
 /**
@@ -120,7 +130,12 @@ export function detectWsl(sources: WslSources = {}): WslHost | undefined {
     kernel.some((text) => /microsoft/i.test(text)) ||
     isDir(interopDir)
   if (!isWsl) return undefined
-  return { interopDir, windowsExecutables: findWindowsExecutables(sources) }
+  const { found, uninspected } = findWindowsExecutables(sources)
+  return {
+    interopDir,
+    windowsExecutables: found,
+    ...(uninspected.length > 0 ? { uninspected } : {}),
+  }
 }
 
 /** `env` without the variables that lead to the interop channel. */

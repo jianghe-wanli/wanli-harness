@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { selectSandboxBackend } from './backend.ts'
@@ -82,6 +82,22 @@ describe('WSL detection', () => {
       plainHost({ kernel: ['5.15.153.1-microsoft-standard-WSL2'], mountsFile }),
     )
     expect(host?.windowsExecutables).toEqual([join(drive, 'Windows', 'System32', 'cmd.exe')])
+  })
+})
+
+describe('an unreadable Windows program', () => {
+  it.skipIf(process.getuid?.() === 0)('is reported as uninspected, not as absent', () => {
+    const dir = tempDir()
+    const exe = join(dir, 'Windows', 'System32', 'cmd.exe')
+    mkdirSync(join(dir, 'Windows', 'System32'), { recursive: true })
+    writeFileSync(exe, 'MZ')
+    chmodSync(exe, 0o000)
+    const mountsFile = join(dir, 'mounts')
+    writeFileSync(mountsFile, `C:\\134 ${dir} 9p rw 0 0\n`)
+    const host = detectWsl(
+      plainHost({ kernel: ['5.15.153.1-microsoft-standard-WSL2'], mountsFile }),
+    )
+    expect(host).toMatchObject({ windowsExecutables: [], uninspected: [exe] })
   })
 })
 

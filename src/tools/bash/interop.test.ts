@@ -226,6 +226,17 @@ describe('WSL interop check fails closed (no bubblewrap needed)', () => {
     await expectRefused({ interopDir, windowsExecutables: [] }, /could not be inspected/)
   })
 
+  it('refuses when the only Windows program found could not be read', async () => {
+    await expectRefused(
+      {
+        interopDir: join(tempDir(), 'absent'),
+        windowsExecutables: [],
+        uninspected: ['/mnt/c/Windows/System32/cmd.exe'],
+      },
+      /this host is WSL.*cmd\.exe could not be read/s,
+    )
+  })
+
   it('refuses when a Windows program starts', async () => {
     const exe = join(tempDir(), 'cmd.exe')
     writeFileSync(exe, '#!/bin/sh\nexit 0\n')

@@ -376,6 +376,13 @@ export async function probeSandbox(input: ProbeInput): Promise<Probe> {
   if (input.wsl === undefined) return { ok: true, bwrap }
 
   const { interopDir } = input.wsl
+  const uninspected = input.wsl.uninspected ?? []
+  if (input.wsl.windowsExecutables.length === 0 && uninspected.length > 0) {
+    return {
+      ok: false,
+      reason: `this host is WSL and the sandbox could not be shown to keep commands from starting Windows programs (${uninspected[0]} could not be read). ${OFF_HINT}`,
+    }
+  }
   // The check starts these before any approval, so nothing a command could have written qualifies.
   const writable = [input.layout.projectRoot, ...input.layout.sandbox.writableRoots]
     .filter((root) => typeof root === 'string')
