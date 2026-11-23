@@ -1,0 +1,118 @@
+name: desktop
+on:
+  push:
+    branches: [main, desktop/integration]
+  pull_request:
+    paths:
+      - desktop/**
+      - src/**
+      - package.json
+      - package-lock.json
+      - tsconfig*.json
+      - .github/workflows/desktop.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Nothing is signed; keep electron-builder from looking for a certificate.
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      # desktop/ type-checks against ../src/core, which needs the root dependencies.
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run check:packaging
+        working-directory: desktop
+      - run: npm run check
+        working-directory: desktop
+
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      # Ship the kernel with the line endings it is tested with.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run dist:win
+        working-directory: desktop
+      - run: npm run runtime:verify -- release/win-unpacked/resources/runtime
+        working-directory: desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wanli-windows-installer
+          path: desktop/release/Wanli-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  # Unpacks the installer built on Windows and starts its bundled Linux runtime for real.
+  installer-runtime:
+    needs: windows-installer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: wanli-windows-installer
+          path: installer
+      - name: Unpack the installer
+        run: |
+          set -euo pipefail
+          7z x -y -oinstaller/nsis installer/Wanli-Setup-*.exe > /dev/null
+          7z x -y -oinstaller/app 'installer/nsis/$PLUGINSDIR/app-64.7z' > /dev/null
+          test -f installer/app/resources/app.asar
+      - run: node desktop/scripts/verify-runtime.ts installer/app/resources/runtime --require-run
+
+  linux-appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run dist:linux
+        working-directory: desktop
+      - run: npm run runtime:verify -- release/linux-unpacked/resources/runtime --require-run
+        working-directory: desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wanli-linux-appimage
+          path: desktop/release/Wanli-*.AppImage
+          if-no-files-found: error
+          retention-days: 14
