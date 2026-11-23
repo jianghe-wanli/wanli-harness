@@ -82,7 +82,9 @@ export function SettingsDialog() {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [store])
 
-  const urlOk = /^https?:\/\/\S+$/i.test(baseUrl.trim())
+  // Empty means the address in the harness configuration, as the main process reads it.
+  const urlOk = baseUrl.trim() === '' || /^https?:\/\/\S+$/i.test(baseUrl.trim())
+  const urlPlain = /^http:\/\/(?!(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/i.test(baseUrl.trim())
   const save = async (): Promise<void> => {
     if (!urlOk || saving) return
     setSaving(true)
@@ -125,6 +127,11 @@ export function SettingsDialog() {
             />
             {!urlOk && (
               <small style={{ color: 'var(--red)' }}>需要以 http:// 或 https:// 开头的地址。</small>
+            )}
+            {urlPlain && (
+              <small style={{ color: 'var(--amber)' }}>
+                这个地址不加密，密钥和对话内容会以明文在网络上传输。
+              </small>
             )}
           </label>
           <label className="fld">
