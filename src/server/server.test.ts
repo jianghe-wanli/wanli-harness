@@ -194,7 +194,7 @@ describe('session/open', () => {
     await finish(server)
   })
 
-  it('opens a session saved under a symlinked spelling of the working directory', async () => {
+  it('lists and opens a session saved under a symlinked spelling of the working directory', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wanli-serve-'))
     try {
       const real = join(root, 'real')
@@ -206,6 +206,8 @@ describe('session/open', () => {
       world.store.add({ id: 'elsewhere', cwd: root })
       const server = startServer(world, [], real)
       await server.request('initialize', INIT)
+      const listed = (await server.request('session/list', {})) as { sessions: SessionSummary[] }
+      expect(listed.sessions.map((session) => session.meta.id)).toEqual(['aliased'])
       expect((await server.failure('session/open', { id: 'elsewhere' })).code).toBe(
         'invalid_params',
       )

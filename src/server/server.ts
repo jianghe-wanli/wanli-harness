@@ -273,10 +273,21 @@ export class ProtocolServer {
     if (all !== undefined && typeof all !== 'boolean') {
       throw new ProtocolFailure('invalid_params', '"all" must be a boolean.')
     }
-    const metas = await app.sessions.list(all === true ? undefined : this.#options.cwd)
+    // The store compares directories as text; a session saved under a symlinked spelling of this one belongs here too.
+    const here = physical(this.#options.cwd)
+    const known = new Map<string, boolean>()
+    const isHere = (cwd: string): boolean => {
+      let same = known.get(cwd)
+      if (same === undefined) {
+        same = physical(cwd) === here
+        known.set(cwd, same)
+      }
+      return same
+    }
     const sessions: SessionSummary[] = []
-    for (const meta of metas) {
+    for (const meta of await app.sessions.list()) {
       if (meta.kind === 'subagent') continue
+      if (all !== true && !isHere(meta.cwd)) continue
       if (this.#session !== undefined && this.#session.meta.id === meta.id) {
         sessions.push(summarize(this.#session.meta, this.#session.events()))
         continue
