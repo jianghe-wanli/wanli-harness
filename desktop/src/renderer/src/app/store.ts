@@ -237,8 +237,8 @@ export class Store {
     return undefined
   }
 
-  async openSession(sessionId: string, mode?: PermissionMode): Promise<void> {
-    const projectId = this.projectOf(sessionId)
+  async openSession(sessionId: string, mode?: PermissionMode, project?: string): Promise<void> {
+    const projectId = this.projectOf(sessionId) ?? project
     if (!projectId) return
     const unread = { ...this.state.unread }
     delete unread[sessionId]
@@ -305,7 +305,7 @@ export class Store {
     this.set({ busy: 'mode' })
     const id = live.summary.meta.id
     await this.drop(id)
-    await this.openSession(id, mode)
+    await this.openSession(id, mode, live.projectId)
     this.set({ busy: undefined })
   }
 
@@ -317,9 +317,11 @@ export class Store {
   async reconnect(): Promise<void> {
     const route = this.state.route
     if (route.kind !== 'session') return
-    const mode = this.state.live[route.sessionId]?.state.info.permissionMode
+    const live = this.state.live[route.sessionId]
+    // A session started a moment ago is not in the listed sessions yet; its connection knows the project.
+    const projectId = live?.projectId
     await this.drop(route.sessionId)
-    await this.openSession(route.sessionId, mode)
+    await this.openSession(route.sessionId, live?.state.info.permissionMode, projectId)
   }
 
   // ───────── turns ─────────

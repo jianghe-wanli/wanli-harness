@@ -237,6 +237,21 @@ test('the first message of the new-session page starts a session in the chosen m
   expect(control.connections()).toHaveLength(1)
 })
 
+test('a session that closes during its first turn can be reconnected', async () => {
+  const { store, control } = await open()
+  store.goHome('p-cart')
+  const turn = store.send('随便做点什么')
+  await until(() => store.current()?.state.view.approval !== undefined)
+  const id = store.current()?.summary.meta.id
+  control.crash(store.current()?.connectionId ?? '')
+  await until(() => store.current()?.state.closed !== undefined)
+  await store.reconnect()
+  await turn
+  expect(store.current()?.summary.meta.id).toBe(id)
+  expect(store.current()?.state.closed).toBeUndefined()
+  expect(store.state.opening).toBeUndefined()
+})
+
 test('settings never hold the key; saving passes it on once', async () => {
   const { store, control } = await open()
   await store.saveSettings({ theme: 'light' }, 'not-a-real-key')
