@@ -106,5 +106,18 @@ To move to another Node.js version, change `NODE_RELEASE` in
 `scripts/lib/runtime.ts`: the version and the hash of the `linux-x64.tar.gz`
 line of that release's `SHASUMS256.txt`.
 
+### Linux: the sandbox is not optional
+
+The start script electron-builder puts into an AppImage adds `--no-sandbox`
+when the host has no unprivileged user namespaces, which would run the
+interface without Chromium's sandbox. `scripts/after-pack.mjs` therefore moves
+the Electron executable to `wanli-desktop-bin` and installs a launcher in its
+place that refuses to start with `--no-sandbox`, `--disable-sandbox` or
+`ELECTRON_DISABLE_SANDBOX`, and says how to enable user namespaces. The
+harness's own sandbox (bubblewrap) needs them as well.
+
+An AppImage downloaded from a workflow artifact has lost its executable bit:
+`chmod +x Wanli-*.AppImage`.
+
 `build/icon.svg` is the source of `build/icon.png` (Linux) and
 `build/icon.ico` (Windows).
