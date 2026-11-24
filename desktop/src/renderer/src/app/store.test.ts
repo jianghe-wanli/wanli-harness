@@ -277,3 +277,120 @@ test('a save that fails changes neither the key nor the settings', async () => {
   expect(await store.saveSettings({ theme: 'light' }, 'k')).toBe(false)
   expect(await api.getSettings()).toEqual(before)
 })
+
+async function openMultiTurn() {
+  let t = T0
+  const now = (): number => t
+  const fake = createFake({
+    now,
+    projects: PROJECTS,
+    sessions: seed('finished', T0),
+    script: scriptFor,
+    pace: 0,
+    elapse: (ms) => (t += ms),
+  })
+  const store = new Store(fake.api, now)
+  await store.init()
+  await store.openSession('s-format')
+  const turn = store.send(
+    '给 format.js 加一个 percent()。先让子 agent 查一下 money() 在哪些地方被调用。',
+  )
+  await answerNext(store, { decision: 'allow' })
+  await answerNext(store, { decision: 'allow' })
+  await turn
+  return { store, ...fake }
+}
+
+test('askUndo opens confirmation without sending session/undo; cancelling sends zero requests', async () => {
+  const { store, control } = await openMultiTurn()
+  const snaps = view(store).snapshots
+  expect(snaps).toHaveLength(2)
+  const oldest = snaps[1]
+  expect(oldest).toMatchObject({ turn: 1, steps: 2, undone: false })
+
+  store.set({ popover: 'session' })
+  store.askUndo(oldest!.steps, oldest)
+  expect(store.state.popover).toBeUndefined()
+  expect(store.state.undoConfirm).toEqual({
+    sessionId: 's-format',
+    steps: 2,
+    turn: 1,
+    ts: oldest!.ts,
+    label: oldest!.label,
+  })
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(0)
+
+  store.cancelUndo()
+  expect(store.state.undoConfirm).toBeUndefined()
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(0)
+  expect(view(store).turns.every((t) => !t.undone)).toBe(true)
+})
+
+test('confirmUndo closes dialog at once and sends session/undo point.steps times', async () => {
+  const { store, control } = await openMultiTurn()
+  const oldest = view(store).snapshots[1]!
+  store.askUndo(oldest.steps, oldest)
+  expect(store.state.undoConfirm?.steps).toBe(2)
+
+  let openDuringRequest: unknown = 'unset'
+  const origRequest = store['api'].request.bind(store['api'])
+  store['api'].request = (async (connId, method, params) => {
+    if (method === 'session/undo' && openDuringRequest === 'unset') {
+      openDuringRequest = store.state.undoConfirm
+    }
+    return origRequest(connId, method, params)
+  }) as (typeof store)['api']['request']
+
+  await store.confirmUndo()
+  expect(openDuringRequest).toBeUndefined()
+  expect(store.state.undoConfirm).toBeUndefined()
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(2)
+  expect(view(store).turns.every((t) => t.undone)).toBe(true)
+  expect(view(store).snapshots.every((s) => s.undone)).toBe(true)
+  expect(view(store).canUndo).toBe(false)
+})
+
+test('single-step undo triggers (turn-end / menu / Ctrl+Z / /undo) confirm before sending session/undo', async () => {
+  const { store, control } = await openMultiTurn()
+
+  await store.send('/undo')
+  expect(store.state.undoConfirm).toMatchObject({ sessionId: 's-format', steps: 1, turn: 2 })
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(0)
+
+  store.cancelUndo()
+  expect(store.state.undoConfirm).toBeUndefined()
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(0)
+
+  store.askUndo(1)
+  expect(store.state.undoConfirm).toMatchObject({ sessionId: 's-format', steps: 1, turn: 2 })
+  await store.confirmUndo()
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(1)
+  expect(view(store).turns[0]?.undone).toBe(false)
+  expect(view(store).turns[1]?.undone).toBe(true)
+  expect(view(store).canUndo).toBe(true)
+})
+
+test('askUndo refuses non-undoable or running sessions and route navigation clears undoConfirm', async () => {
+  const { store, control } = await openMultiTurn()
+  store.askUndo(1)
+  expect(store.state.undoConfirm).toBeDefined()
+  store.goHome()
+  expect(store.state.undoConfirm).toBeUndefined()
+
+  await store.openSession('s-format')
+  const turn = store.send(BUG)
+  await until(() => view(store).approval !== undefined)
+  store.askUndo(1)
+  expect(store.state.undoConfirm).toBeUndefined()
+  await store.abort()
+  await turn
+
+  // Undo all remaining turns and verify askUndo shows a toast without opening the dialog.
+  await store.undo(3)
+  expect(view(store).canUndo).toBe(false)
+  const before = control.calls.filter((c) => c.method === 'session/undo').length
+  store.askUndo(1)
+  expect(store.state.undoConfirm).toBeUndefined()
+  expect(store.state.toast).toBe('没有可以撤销的回合')
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(before)
+})

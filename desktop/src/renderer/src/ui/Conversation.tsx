@@ -274,7 +274,7 @@ export function Conversation(props: { live: Live }) {
     }),
     [store],
   )
-  const onUndo = useMemo(() => () => void store.undo(1), [store])
+  const onUndo = useMemo(() => () => store.askUndo(1), [store])
 
   useLayoutEffect(() => {
     stick.current = true

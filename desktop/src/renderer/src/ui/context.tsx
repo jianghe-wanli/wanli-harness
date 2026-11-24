@@ -11,7 +11,7 @@ export function useStore(): Store {
 
 export function useApp(): AppState {
   const store = useStore()
-  return useSyncExternalStore(store.subscribe, store.getState)
+  return useSyncExternalStore(store.subscribe, store.getState, store.getState)
 }
 
 export const MODE_TEXT = {
