@@ -62,7 +62,7 @@ async function until(test: () => boolean): Promise<void> {
 
 async function stage(store: Store): Promise<void> {
   await until(() => store.state.boot !== 'loading')
-  if (still) store.set({ unread: { 's-daily': true } })
+  if (still) store.set({ unread: { 's-nav': true } })
   const approve = async (): Promise<void> => {
     await until(() => store.current()?.state.view.approval !== undefined)
     const ask = store.current()?.state.view.approval
