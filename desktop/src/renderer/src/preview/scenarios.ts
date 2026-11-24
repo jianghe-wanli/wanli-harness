@@ -2,12 +2,12 @@ import type { Project } from '../../../shared/api.ts'
 import type { AgentEvent, ToolCall, Usage } from '../../../../../src/core/types.ts'
 import { appendEvent, type FakeSession, type Step } from './fake.ts'
 
-export const CART = '/home/jianghe/code/cart'
+export const CART = '/home/me/code/cart'
 
 export const PROJECTS: Project[] = [
   { id: 'p-cart', name: 'cart', path: CART },
-  { id: 'p-zhuangzi', name: 'zhuangzi-site', path: '/home/jianghe/code/zhuangzi-site' },
-  { id: 'p-shangan', name: 'shangan', path: '/home/jianghe/code/shangan' },
+  { id: 'p-notes', name: 'notes-web', path: '/home/me/code/notes-web' },
+  { id: 'p-ledger', name: 'ledger', path: '/home/me/code/ledger' },
 ]
 
 const call = (id: string, name: string, args: Record<string, unknown>): ToolCall => ({
@@ -434,10 +434,10 @@ export function seed(scenario: ScenarioName, now: number): FakeSession[] {
     discount,
     format,
     stub('s-echo', 'p-cart', '用 MCP 的 echo 工具回显', now - day),
-    stub('s-daily', 'p-zhuangzi', '每日一庄：修复日期切换', now - 3 * day),
-    stub('s-graph', 'p-zhuangzi', '给思想图谱加搜索', now - 5 * day),
-    stub('s-export', 'p-shangan', '错题本导出为 JSON', now - 8 * day),
-    stub('s-prompt', 'p-shangan', '申论批改的提示词整理', now - 11 * day),
+    stub('s-nav', 'p-notes', '标签视图：修复日期筛选', now - 3 * day),
+    stub('s-search', 'p-notes', '给笔记列表加搜索', now - 5 * day),
+    stub('s-export', 'p-ledger', '流水账导出为 JSON', now - 8 * day),
+    stub('s-rules', 'p-ledger', '对账单的分类规则整理', now - 11 * day),
   ]
 }
 

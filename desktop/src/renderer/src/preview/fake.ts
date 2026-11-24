@@ -99,7 +99,7 @@ export function appendEvent(
 export function createFake(options: FakeOptions): { api: DesktopApi; control: FakeControl } {
   let settings: Settings = {
     theme: 'dark',
-    provider: { baseUrl: 'https://ai.09292026.xyz/v1', model: 'gemini-3.8-flash' },
+    provider: { baseUrl: 'https://api.example.com/v1', model: 'gemini-3.8-flash' },
     hasApiKey: true,
     permissionMode: 'default',
     ...options.settings,
@@ -408,7 +408,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       const project = {
         id: `p-added-${n}`,
         name: `project-${n}`,
-        path: `/home/jianghe/code/project-${n}`,
+        path: `/home/me/code/project-${n}`,
       }
       projects = [...projects, project]
       return project
