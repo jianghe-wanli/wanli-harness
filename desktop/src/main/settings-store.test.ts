@@ -1,0 +1,186 @@
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { SettingsStore } from './settings-store.ts'
+import type { Cipher } from './settings-store.ts'
+
+const SECRET = 'sk-test-0123456789'
+
+function fakeCipher(available = true): Cipher {
+  return {
+    available: () => available,
+    encrypt: (text) => Buffer.from(`enc:${[...text].reverse().join('')}`),
+    decrypt: (data) => {
+      const text = data.toString()
+      if (!text.startsWith('enc:')) throw new Error('bad ciphertext')
+      return [...text.slice(4)].reverse().join('')
+    },
+  }
+}
+
+describe('SettingsStore', () => {
+  let dir: string
+  let file: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'wanli-settings-'))
+    file = join(dir, 'nested', 'settings.json')
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  const open = (cipher = fakeCipher(), platform: NodeJS.Platform = 'linux') =>
+    new SettingsStore({ file, cipher, platform })
+
+  it('starts with defaults and no key', () => {
+    expect(open().settings()).toEqual({
+      theme: 'system',
+      provider: { baseUrl: '', model: '' },
+      hasApiKey: false,
+      permissionMode: 'default',
+    })
+  })
+
+  it('persists a patch and reads it back in a new instance', () => {
+    const updated = open().update({
+      theme: 'dark',
+      provider: { baseUrl: ' https://api.example.com/v1 ', model: 'm-1' },
+      permissionMode: 'accept-edits',
+      wslDistro: 'Ubuntu-22.04',
+    })
+    expect(updated).toEqual({
+      theme: 'dark',
+      provider: { baseUrl: 'https://api.example.com/v1', model: 'm-1' },
+      hasApiKey: false,
+      permissionMode: 'accept-edits',
+      wslDistro: 'Ubuntu-22.04',
+    })
+    expect(open().settings()).toEqual(updated)
+    expect(open().update({ wslDistro: undefined }).wslDistro).toBeUndefined()
+  })
+
+  it('refuses invalid patches and keeps the stored settings', () => {
+    const store = open()
+    const bad: unknown[] = [
+      null,
+      'x',
+      { theme: 'pink' },
+      { permissionMode: 'root' },
+      { provider: { baseUrl: 'ftp://x', model: 'm' } },
+      { provider: { baseUrl: 'https://user:pw@x', model: 'm' } },
+      { provider: { baseUrl: 'https://x', model: '--mode' } },
+      { provider: { baseUrl: 'https://x' } },
+      { wslDistro: '-d evil' },
+      { hasApiKey: true },
+      { apiKey: 'x' },
+    ]
+    for (const patch of bad) expect(() => store.update(patch), JSON.stringify(patch)).toThrow()
+    expect(store.settings().theme).toBe('system')
+  })
+
+  it('stores the key encrypted and never in the clear or in settings()', () => {
+    const store = open()
+    store.setApiKey(SECRET)
+    expect(store.settings().hasApiKey).toBe(true)
+    expect(JSON.stringify(store.settings())).not.toContain(SECRET)
+    const onDisk = readFileSync(file, 'utf8')
+    expect(onDisk).not.toContain(SECRET)
+    expect(Buffer.from(JSON.parse(onDisk).apiKey as string, 'base64').toString()).toMatch(/^enc:/)
+    expect(open().apiKey()).toBe(SECRET)
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
+  })
+
+  it('removes the key with an empty string', () => {
+    const store = open()
+    store.setApiKey(SECRET)
+    store.setApiKey('')
+    expect(store.settings().hasApiKey).toBe(false)
+    expect(store.apiKey()).toBeUndefined()
+    expect(readFileSync(file, 'utf8')).not.toContain('apiKey')
+  })
+
+  it('refuses to store a key when no encryption is available', () => {
+    const store = open(fakeCipher(false))
+    expect(() => store.setApiKey(SECRET)).toThrow(/没有保存/)
+    expect(store.settings().hasApiKey).toBe(false)
+    expect(() => store.setApiKey('')).not.toThrow()
+  })
+
+  it('refuses keys with line breaks and non-strings', () => {
+    const store = open()
+    expect(() => store.setApiKey('a\nb')).toThrow()
+    expect(() => store.setApiKey(42)).toThrow()
+    expect(() => store.setApiKey('x'.repeat(5000))).toThrow()
+  })
+
+  it('reports a key that can no longer be decrypted instead of returning garbage', () => {
+    open().setApiKey(SECRET)
+    const data = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+    data.apiKey = Buffer.from('tampered').toString('base64')
+    writeFileSync(file, JSON.stringify(data))
+    expect(() => open().apiKey()).toThrow(/解密失败/)
+  })
+
+  it('adds, deduplicates, lists and removes projects', () => {
+    const store = open()
+    const first = store.addProject('/home/me/cart')
+    expect(first).toMatchObject({ name: 'cart', path: '/home/me/cart' })
+    expect(store.addProject('/home/me/cart')).toEqual(first)
+    const second = store.addProject('/home/me/Cart')
+    expect(second.id).not.toBe(first.id)
+    expect(open().projects()).toEqual([first, second])
+    expect(store.project(first.id)).toEqual(first)
+    store.removeProject(first.id)
+    expect(store.projects()).toEqual([second])
+    expect(() => store.project(first.id)).toThrow(/不在列表/)
+  })
+
+  it('names and compares Windows paths the Windows way', () => {
+    const store = open(fakeCipher(), 'win32')
+    const project = store.addProject('C:\\Users\\me\\cart')
+    expect(project.name).toBe('cart')
+    expect(store.addProject('c:\\users\\me\\CART')).toEqual(project)
+    const lower = store.addProject('\\\\wsl.localhost\\Ubuntu\\home\\me\\cart')
+    const upper = store.addProject('\\\\wsl.localhost\\Ubuntu\\home\\me\\Cart')
+    expect(upper.id).not.toBe(lower.id)
+    expect(store.addProject('\\\\WSL.LOCALHOST\\ubuntu\\home\\me\\Cart')).toEqual(upper)
+    expect(store.projects()).toHaveLength(3)
+  })
+
+  it('treats the file as untrusted: bad fields fall back, bad projects are dropped', () => {
+    open().update({ theme: 'light' })
+    writeFileSync(
+      file,
+      JSON.stringify({
+        theme: 'neon',
+        provider: { baseUrl: 'javascript:alert(1)', model: 'ok-model' },
+        permissionMode: 'yolo',
+        wslDistro: '--exec',
+        apiKey: 'not base64 !!',
+        projects: [
+          { id: 'x', name: 'bad id', path: '/a' },
+          { id: '123e4567-e89b-12d3-a456-426614174000', name: 'ok', path: '/b' },
+          { id: '123e4567-e89b-12d3-a456-426614174000', name: 'dup', path: '/c' },
+          'nonsense',
+        ],
+      }),
+    )
+    const store = open()
+    expect(store.settings()).toEqual({
+      theme: 'system',
+      provider: { baseUrl: '', model: 'ok-model' },
+      hasApiKey: false,
+      permissionMode: 'yolo',
+    })
+    expect(store.projects()).toEqual([
+      { id: '123e4567-e89b-12d3-a456-426614174000', name: 'ok', path: '/b' },
+    ])
+  })
+
+  it('keeps an unreadable file aside and starts from defaults', () => {
+    open().update({ theme: 'dark' })
+    writeFileSync(file, '{ not json')
+    expect(open().settings().theme).toBe('system')
+    expect(readFileSync(`${file}.unreadable`, 'utf8')).toBe('{ not json')
+  })
+})

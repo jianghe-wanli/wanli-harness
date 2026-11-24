@@ -1,0 +1,538 @@
+import type {
+  Connection,
+  ConnectionMessage,
+  DesktopApi,
+  EnvironmentStatus,
+  Project,
+  Settings,
+  SettingsPatch,
+} from '../../../shared/api.ts'
+import type { PermissionMode } from '../../../../../src/core/config.ts'
+import type { ServerInfo, SessionSummary } from '../../../../../src/core/protocol.ts'
+import type { ApprovalAnswer } from '../../../../../src/core/types.ts'
+import {
+  messageAction,
+  openSession,
+  reduce,
+  type Action,
+  type SessionState,
+} from '../state/reduce.ts'
+
+export const MODES: PermissionMode[] = ['read-only', 'default', 'accept-edits', 'yolo']
+
+export type Route = { kind: 'home' } | { kind: 'session'; sessionId: string }
+export type PaneTab = 'diff' | 'snapshots' | 'usage'
+export type Popover = 'mode' | 'project' | 'session' | 'slash'
+
+export interface Live {
+  connectionId: string
+  projectId: string
+  summary: SessionSummary
+  state: SessionState
+}
+
+export interface AppState {
+  boot: 'loading' | 'ready' | 'failed'
+  bootError?: string
+  env?: EnvironmentStatus
+  settings?: Settings
+  projects: Project[]
+  sessions: Record<string, SessionSummary[]>
+  route: Route
+  /** Project of the new-session page. */
+  projectId?: string
+  homeMode?: PermissionMode
+  /** Connected sessions by session id. */
+  live: Record<string, Live>
+  /** Session being connected, and what went wrong when it failed. */
+  opening?: { sessionId?: string; projectId: string }
+  openError?: { sessionId?: string; projectId: string; message: string }
+  unread: Record<string, true>
+  lastInfo: Record<string, ServerInfo>
+  drafts: Record<string, string>
+  busy?: 'undo' | 'compact' | 'mode'
+  sidebar: boolean
+  pane: boolean
+  paneTab: PaneTab
+  paneWide: boolean
+  terminal: boolean
+  popover?: Popover
+  settingsOpen: boolean
+  searchOpen: boolean
+  toast?: string
+  now: number
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Holds application state and is the only caller of `window.wanli`. */
+export class Store {
+  state: AppState
+  private readonly api: DesktopApi
+  private readonly listeners = new Set<() => void>()
+  private readonly byConnection = new Map<string, string>()
+  /** Messages of connections `connect` has not returned yet. */
+  private early: ConnectionMessage[] = []
+  private toastTimer: ReturnType<typeof setTimeout> | undefined
+  private readonly clock: () => number
+
+  constructor(api: DesktopApi, clock: () => number = Date.now) {
+    this.api = api
+    this.clock = clock
+    this.state = {
+      boot: 'loading',
+      projects: [],
+      sessions: {},
+      route: { kind: 'home' },
+      live: {},
+      unread: {},
+      lastInfo: {},
+      drafts: {},
+      sidebar: true,
+      pane: true,
+      paneTab: 'diff',
+      paneWide: false,
+      terminal: false,
+      settingsOpen: false,
+      searchOpen: false,
+      now: clock(),
+    }
+    api.onMessage((message) => this.onMessage(message))
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  getState = (): AppState => this.state
+
+  set(patch: Partial<AppState>): void {
+    const next = { ...this.state, ...patch }
+    for (const key of Object.keys(patch) as (keyof AppState)[]) {
+      if (patch[key] === undefined) delete next[key]
+    }
+    this.state = next
+    for (const listener of this.listeners) listener()
+  }
+
+  private at(): string {
+    return new Date(this.clock()).toISOString()
+  }
+
+  tick(): void {
+    this.set({ now: this.clock() })
+  }
+
+  toast(text: string): void {
+    clearTimeout(this.toastTimer)
+    this.set({ toast: text })
+    this.toastTimer = setTimeout(() => this.set({ toast: undefined }), 2600)
+  }
+
+  // ───────── start-up ─────────
+
+  async init(): Promise<void> {
+    try {
+      const [env, settings] = await Promise.all([this.api.environment(), this.api.getSettings()])
+      this.set({ env, settings })
+      if (env.ok) await this.loadProjects()
+      this.set({ boot: 'ready', bootError: undefined })
+    } catch (error) {
+      this.set({ boot: 'failed', bootError: messageOf(error) })
+    }
+  }
+
+  async loadProjects(): Promise<void> {
+    const projects = await this.api.listProjects()
+    const lists = await Promise.all(
+      projects.map((p) => this.api.listSessions(p.id).catch((): SessionSummary[] => [])),
+    )
+    const sessions: Record<string, SessionSummary[]> = {}
+    projects.forEach((p, i) => (sessions[p.id] = lists[i] ?? []))
+    const keep = projects.some((p) => p.id === this.state.projectId)
+    this.set({ projects, sessions, projectId: keep ? this.state.projectId : projects[0]?.id })
+  }
+
+  async refreshSessions(projectId: string): Promise<void> {
+    try {
+      const list = await this.api.listSessions(projectId)
+      this.set({ sessions: { ...this.state.sessions, [projectId]: list } })
+    } catch {
+      // The sidebar keeps its last list; the next refresh tries again.
+    }
+  }
+
+  // ───────── connections ─────────
+
+  current(): Live | undefined {
+    const route = this.state.route
+    return route.kind === 'session' ? this.state.live[route.sessionId] : undefined
+  }
+
+  private dispatch(sessionId: string, action: Action): void {
+    const live = this.state.live[sessionId]
+    if (!live) return
+    const state = reduce(live.state, action)
+    if (state === live.state) return
+    this.set({ live: { ...this.state.live, [sessionId]: { ...live, state } } })
+  }
+
+  private onMessage(message: ConnectionMessage): void {
+    const sessionId = this.byConnection.get(message.connectionId)
+    if (sessionId === undefined) {
+      if (this.state.opening) this.early = [...this.early.slice(-500), message]
+      return
+    }
+    this.dispatch(sessionId, messageAction(message, this.at()))
+    if (message.kind === 'closed') this.byConnection.delete(message.connectionId)
+  }
+
+  private adopt(connection: Connection): Live {
+    const live: Live = {
+      connectionId: connection.id,
+      projectId: connection.projectId,
+      summary: connection.session,
+      state: openSession(connection),
+    }
+    const id = connection.session.meta.id
+    this.byConnection.set(connection.id, id)
+    this.set({
+      live: { ...this.state.live, [id]: live },
+      lastInfo: { ...this.state.lastInfo, [connection.projectId]: connection.info },
+    })
+    const early = this.early.filter((m) => m.connectionId === connection.id)
+    this.early = []
+    for (const message of early) this.onMessage(message)
+    return this.state.live[id] ?? live
+  }
+
+  private async drop(sessionId: string): Promise<void> {
+    const live = this.state.live[sessionId]
+    if (!live) return
+    const rest = { ...this.state.live }
+    delete rest[sessionId]
+    this.byConnection.delete(live.connectionId)
+    this.set({ live: rest })
+    if (!live.state.closed) await this.api.disconnect(live.connectionId).catch(() => undefined)
+  }
+
+  /** Ends processes nobody looks at and nothing runs in. */
+  private sweep(): void {
+    const route = this.state.route
+    for (const [id, live] of Object.entries(this.state.live)) {
+      const selected = route.kind === 'session' && route.sessionId === id
+      if (!selected && !live.state.running) void this.drop(id)
+    }
+  }
+
+  private projectOf(sessionId: string): string | undefined {
+    const live = this.state.live[sessionId]
+    if (live) return live.projectId
+    for (const [projectId, list] of Object.entries(this.state.sessions)) {
+      if (list.some((s) => s.meta.id === sessionId)) return projectId
+    }
+    return undefined
+  }
+
+  async openSession(sessionId: string, mode?: PermissionMode, project?: string): Promise<void> {
+    const projectId = this.projectOf(sessionId) ?? project
+    if (!projectId) return
+    const unread = { ...this.state.unread }
+    delete unread[sessionId]
+    this.set({
+      route: { kind: 'session', sessionId },
+      unread,
+      popover: undefined,
+      searchOpen: false,
+      openError: undefined,
+    })
+    const existing = this.state.live[sessionId]
+    if (existing && !existing.state.closed) {
+      this.sweep()
+      return
+    }
+    if (existing) await this.drop(sessionId)
+    this.set({ opening: { sessionId, projectId } })
+    try {
+      const connection = await this.api.connect({ projectId, sessionId, ...(mode ? { mode } : {}) })
+      this.adopt(connection)
+      this.set({ opening: undefined })
+      this.sweep()
+    } catch (error) {
+      this.set({
+        opening: undefined,
+        openError: { sessionId, projectId, message: messageOf(error) },
+      })
+    }
+  }
+
+  goHome(projectId?: string): void {
+    this.set({
+      route: { kind: 'home' },
+      projectId: projectId ?? this.current()?.projectId ?? this.state.projectId,
+      popover: undefined,
+      searchOpen: false,
+      openError: undefined,
+    })
+    this.sweep()
+  }
+
+  mode(): PermissionMode {
+    return (
+      this.current()?.state.info.permissionMode ??
+      this.state.homeMode ??
+      this.state.settings?.permissionMode ??
+      'default'
+    )
+  }
+
+  /** With a session open: reconnects it in `mode`, which only works between turns. */
+  async setMode(mode: PermissionMode): Promise<void> {
+    this.set({ popover: undefined })
+    const live = this.current()
+    if (!live) {
+      this.set({ homeMode: mode })
+      return
+    }
+    if (mode === live.state.info.permissionMode && !live.state.closed) return
+    if (live.state.running) {
+      this.toast('回合进行中，结束或停止后才能切换权限模式')
+      return
+    }
+    this.set({ busy: 'mode' })
+    const id = live.summary.meta.id
+    await this.drop(id)
+    await this.openSession(id, mode, live.projectId)
+    this.set({ busy: undefined })
+  }
+
+  cycleMode(): void {
+    const next = MODES[(MODES.indexOf(this.mode()) + 1) % MODES.length] ?? 'default'
+    void this.setMode(next)
+  }
+
+  async reconnect(): Promise<void> {
+    const route = this.state.route
+    if (route.kind !== 'session') return
+    const live = this.state.live[route.sessionId]
+    // A session started a moment ago is not in the listed sessions yet; its connection knows the project.
+    const projectId = live?.projectId
+    await this.drop(route.sessionId)
+    await this.openSession(route.sessionId, live?.state.info.permissionMode, projectId)
+  }
+
+  // ───────── turns ─────────
+
+  async send(text: string): Promise<void> {
+    const input = text.trim()
+    if (!input) return
+    if (input === '/undo') return this.undo(1)
+    if (input === '/compact') return this.compact()
+    let live = this.current()
+    if (!live) {
+      const projectId = this.state.projectId
+      if (this.state.route.kind !== 'home' || !projectId || this.state.opening) return
+      this.set({ opening: { projectId }, openError: undefined })
+      try {
+        const mode = this.state.homeMode
+        live = this.adopt(await this.api.connect({ projectId, ...(mode ? { mode } : {}) }))
+        this.set({
+          opening: undefined,
+          homeMode: undefined,
+          route: { kind: 'session', sessionId: live.summary.meta.id },
+        })
+      } catch (error) {
+        this.set({ opening: undefined, openError: { projectId, message: messageOf(error) } })
+        throw error
+      }
+    }
+    if (live.state.running || live.state.closed) return
+    const id = live.summary.meta.id
+    const { connectionId, projectId } = live
+    this.dispatch(id, { type: 'turn_started', input, at: this.at() })
+    try {
+      const result = await this.api.request(connectionId, 'turn/run', { input })
+      this.dispatch(id, { type: 'turn_finished', reason: result.reason })
+    } catch (error) {
+      this.dispatch(id, { type: 'turn_finished', error: messageOf(error) })
+    }
+    const route = this.state.route
+    if (!(route.kind === 'session' && route.sessionId === id)) {
+      this.set({ unread: { ...this.state.unread, [id]: true } })
+      this.sweep()
+    }
+    this.set({ now: this.clock() })
+    await this.refreshSessions(projectId)
+  }
+
+  async abort(): Promise<void> {
+    const live = this.current()
+    if (!live?.state.running) return
+    try {
+      await this.api.request(live.connectionId, 'turn/abort', {})
+    } catch (error) {
+      this.dispatch(live.summary.meta.id, { type: 'error', message: messageOf(error) })
+    }
+  }
+
+  async answer(requestId: number, answer: ApprovalAnswer): Promise<void> {
+    const live = this.current()
+    if (!live) return
+    const id = live.summary.meta.id
+    try {
+      await this.api.answer(live.connectionId, requestId, answer)
+      this.dispatch(id, { type: 'approval_answered', requestId })
+    } catch (error) {
+      this.dispatch(id, { type: 'error', message: `批准结果没有送达：${messageOf(error)}` })
+    }
+  }
+
+  /** `session/undo` goes back one turn; `steps` repeats it. */
+  async undo(steps: number): Promise<void> {
+    const live = this.current()
+    if (!live || live.state.running || live.state.closed || this.state.busy) return
+    if (!live.state.view.canUndo) {
+      this.toast(
+        live.state.info.checkpoints ? '没有可以撤销的回合' : '这个项目没有开启快照，无法撤销',
+      )
+      return
+    }
+    this.set({ busy: 'undo' })
+    let files = 0
+    let done = 0
+    try {
+      for (let i = 0; i < steps; i++) {
+        const result = await this.api.request(live.connectionId, 'session/undo', {})
+        if (result.files === null) break
+        files += result.files.length
+        done++
+      }
+      this.toast(done === 0 ? '没有可以恢复的快照' : `已恢复 ${files} 个文件`)
+    } catch (error) {
+      this.dispatch(live.summary.meta.id, {
+        type: 'error',
+        message: `恢复失败：${messageOf(error)}`,
+      })
+    }
+    this.set({ busy: undefined })
+  }
+
+  async compact(): Promise<void> {
+    const live = this.current()
+    if (!live || live.state.running || live.state.closed || this.state.busy) return
+    this.set({ busy: 'compact' })
+    try {
+      const result = await this.api.request(live.connectionId, 'session/compact', {})
+      this.toast(result.compacted ? '已压缩较早的对话' : '对话还不长，不需要压缩')
+    } catch (error) {
+      this.dispatch(live.summary.meta.id, {
+        type: 'error',
+        message: `压缩失败：${messageOf(error)}`,
+      })
+    }
+    this.set({ busy: undefined })
+  }
+
+  async refreshStatus(): Promise<void> {
+    const live = this.current()
+    if (!live || live.state.closed) return
+    try {
+      const status = await this.api.request(live.connectionId, 'status/get', {})
+      this.dispatch(live.summary.meta.id, { type: 'status', status })
+      const info = this.state.live[live.summary.meta.id]?.state.info
+      if (info) this.set({ lastInfo: { ...this.state.lastInfo, [live.projectId]: info } })
+    } catch (error) {
+      this.toast(`读取状态失败：${messageOf(error)}`)
+    }
+  }
+
+  dismissError(): void {
+    const live = this.current()
+    if (live) this.dispatch(live.summary.meta.id, { type: 'error', message: undefined })
+    this.set({ openError: undefined })
+  }
+
+  // ───────── settings, projects ─────────
+
+  async saveSettings(patch: SettingsPatch, apiKey?: string): Promise<boolean> {
+    const before = this.state.settings
+    try {
+      // The settings go first: they are checked as a whole and, unlike a replaced key, can be put back.
+      await this.api.setSettings(patch)
+      if (apiKey !== undefined) {
+        try {
+          await this.api.setApiKey(apiKey)
+        } catch (error) {
+          if (before) {
+            const { hasApiKey: _, ...previous } = before
+            // The key failure below is the one reported; a failed put-back leaves what the dialog shows.
+            await this.api.setSettings({ wslDistro: undefined, ...previous }).catch(() => {})
+          }
+          throw error
+        }
+      }
+      this.set({ settings: await this.api.getSettings() })
+      return true
+    } catch (error) {
+      this.toast(`保存失败：${messageOf(error)}`)
+      return false
+    }
+  }
+
+  async addProject(): Promise<void> {
+    try {
+      const project = await this.api.addProject()
+      if (!project) return
+      await this.loadProjects()
+      this.goHome(project.id)
+    } catch (error) {
+      this.toast(`添加项目失败：${messageOf(error)}`)
+    }
+  }
+
+  async removeProject(projectId: string): Promise<void> {
+    const running = Object.values(this.state.live).some(
+      (l) => l.projectId === projectId && l.state.running,
+    )
+    if (running) {
+      this.toast('这个项目里还有回合在运行')
+      return
+    }
+    try {
+      for (const [id, live] of Object.entries(this.state.live)) {
+        if (live.projectId === projectId) await this.drop(id)
+      }
+      await this.api.removeProject(projectId)
+      const current = this.current()
+      await this.loadProjects()
+      if (!current) this.goHome()
+    } catch (error) {
+      this.toast(`移除项目失败：${messageOf(error)}`)
+    }
+  }
+
+  async recheckEnvironment(): Promise<void> {
+    this.set({ boot: 'loading' })
+    await this.init()
+  }
+
+  windowControl(action: 'minimize' | 'toggle-maximize' | 'close'): void {
+    void this.api.windowControl(action).catch(() => undefined)
+  }
+
+  async copy(text: string, done = '已复制'): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text)
+      this.toast(done)
+    } catch {
+      this.toast('复制失败')
+    }
+  }
+
+  setDraft(key: string, text: string): void {
+    this.set({ drafts: { ...this.state.drafts, [key]: text } })
+  }
+}

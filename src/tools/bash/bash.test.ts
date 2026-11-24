@@ -22,6 +22,7 @@ import {
   tempDir,
   ticker,
 } from './testing.ts'
+import { detectWsl } from './wsl.ts'
 
 afterAll(removeTempDirs)
 
@@ -283,8 +284,12 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
     return file
   }
 
-  /** Stands in for a bubblewrap that "works" by running the command unconfined. */
-  const passthrough = 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"'
+  /**
+   * Stands in for a bubblewrap that "works" by running the command unconfined. The check of
+   * what a command holds cannot pass outside a sandbox, so it is answered instead of run.
+   */
+  const passthrough =
+    'while [ "$1" != "--" ]; do shift; done; shift; case "$3" in *"kernel settings"*) exit 0 ;; esac; exec "$@"'
 
   async function expectRefused(
     extra: Parameters<typeof baseOptions>[1],
@@ -320,6 +325,48 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
         bwrapPath: fakeBwrap('echo "bwrap: setting up uid map: Permission denied" >&2; exit 1'),
       },
       /setting up uid map: Permission denied.*user namespaces/s,
+    )
+  })
+
+  it('refuses every call when the sandboxed command is left with capabilities', async () => {
+    // What a bubblewrap started by root gives when it is not told to drop them.
+    const status = 'CapPrm:\\t000001ffffffffff\\nCapEff:\\t000001ffffffffff\\n'
+    const keeping = [
+      'while [ "$1" != "--" ]; do shift; done; shift',
+      `printf '${status}' > "$0.status"`,
+      'script=$(printf "%s" "$3" | sed "s|/proc/self/status|$0.status|")',
+      'exec bash -c "$script"',
+    ].join('\n')
+    await expectRefused({ bwrapPath: fakeBwrap(keeping) }, /capabilities are kept.*CapPrm/s)
+  })
+
+  it('refuses every call when a kernel setting is left writable in the sandbox', async () => {
+    // What root gets from bubblewrap alone: no capability, and /proc/sys not covered.
+    const status = 'CapPrm:\\t0000000000000000\\nCapEff:\\t0000000000000000\\n'
+    const mounts = '705 673 0:49 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\\n'
+    const writable = [
+      'while [ "$1" != "--" ]; do shift; done; shift',
+      `printf '${status}' > "$0.status"`,
+      `printf '${mounts}' > "$0.mounts"`,
+      'script=$(printf "%s" "$3" | sed "s|/proc/self/status|$0.status|; s|/proc/self/mountinfo|$0.mounts|")',
+      'shift 3',
+      'exec bash -c "$script" "$@"',
+    ].join('\n')
+    await expectRefused(
+      { bwrapPath: fakeBwrap(writable) },
+      /kernel settings can be changed.*\/proc\/sys is not mounted read-only/s,
+    )
+  })
+
+  it('refuses every call when the capabilities of the sandboxed command cannot be read', async () => {
+    const silent = [
+      'while [ "$1" != "--" ]; do shift; done; shift',
+      'script=$(printf "%s" "$3" | sed "s|/proc/self/status|/dev/null|")',
+      'exec bash -c "$script"',
+    ].join('\n')
+    await expectRefused(
+      { bwrapPath: fakeBwrap(silent) },
+      /capabilities are kept.*did not list them/s,
     )
   })
 
@@ -385,7 +432,8 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
     expect(readdirSync(join(root, '.wanli', 'skills'))).toEqual([])
   })
 
-  it('recovers once the sandbox becomes available', async () => {
+  // On a WSL host a bubblewrap that confines nothing is, rightly, never accepted.
+  it.skipIf(detectWsl() !== undefined)('recovers once the sandbox becomes available', async () => {
     const root = tempDir()
     const bwrapPath = fakeBwrap('echo "bwrap: no" >&2; exit 1')
     const tool = createBashTool(

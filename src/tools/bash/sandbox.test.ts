@@ -62,6 +62,30 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
     expect(probe).toEqual({ active: true, backend: 'bubblewrap' })
   })
 
+  it('leaves the command no capability, so it cannot unmount or remount what the sandbox set up', async () => {
+    const { tool, root } = sandboxed()
+    const result = await run(tool, root, {
+      command:
+        'grep -E "^Cap(Prm|Eff|Amb)" /proc/self/status; umount /tmp && echo unmounted; mount -o remount,rw none / && echo remounted; true',
+    })
+    expect(result.content).toMatch(/CapPrm:\s+0+\n/)
+    expect(result.content).toMatch(/CapEff:\s+0+\n/)
+    expect(result.content).toMatch(/CapAmb:\s+0+\n/)
+    expect(result.content).not.toContain('unmounted')
+    expect(result.content).not.toContain('remounted')
+  })
+
+  it('keeps kernel settings read-only, which uid 0 could otherwise write without a capability', async () => {
+    const { tool, root } = sandboxed()
+    const result = await run(tool, root, {
+      command:
+        'echo changed > /proc/sys/kernel/domainname; echo "write=$?"; while read -r _ _ _ _ point options _; do [ "$point" = /proc/sys ] && echo "options=$options"; done < /proc/self/mountinfo; true',
+    })
+    expect(result.content).toContain('write=1')
+    expect(result.content).toMatch(/options=ro,/)
+    expect(result.content).not.toMatch(/options=rw/)
+  })
+
   it('lets commands write inside the project', async () => {
     const { root, tool } = sandboxed()
     mkdirSync(join(root, 'sub'))

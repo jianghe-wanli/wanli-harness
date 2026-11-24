@@ -1,0 +1,165 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { DesktopApi, Settings } from '../shared/api.ts'
+import { createApiHost } from './api-host.ts'
+import type { ApiHostOptions } from './api-host.ts'
+import { API_METHODS } from './channels.ts'
+import { DesktopError } from './errors.ts'
+
+const ID = '123e4567-e89b-12d3-a456-426614174000'
+const SETTINGS: Settings = {
+  theme: 'system',
+  provider: { baseUrl: '', model: '' },
+  hasApiKey: false,
+  permissionMode: 'default',
+  wslDistro: 'Ubuntu',
+}
+
+function setup() {
+  const options = {
+    launcher: {
+      environment: vi.fn(async () => ({
+        ok: true as const,
+        platform: 'linux' as const,
+        detail: 'ok',
+      })),
+    },
+    store: {
+      settings: vi.fn(() => SETTINGS),
+      update: vi.fn(() => ({ ...SETTINGS, theme: 'dark' as const })),
+      setApiKey: vi.fn(),
+      projects: vi.fn(() => []),
+      addProject: vi.fn((path: string) => ({ id: ID, name: 'cart', path })),
+      removeProject: vi.fn(),
+    },
+    connections: {
+      connect: vi.fn(async () => 'connection'),
+      request: vi.fn(async () => 'result'),
+      answer: vi.fn(),
+      disconnect: vi.fn(async () => {}),
+      disconnectProject: vi.fn(async () => {}),
+      listSessions: vi.fn(async () => []),
+    },
+    pickFolder: vi.fn(async (): Promise<string | undefined> => '/home/me/cart'),
+    windowControl: vi.fn(),
+    settingsChanged: vi.fn(),
+    log: vi.fn(),
+  }
+  return { options, host: createApiHost(options as unknown as ApiHostOptions) }
+}
+
+describe('createApiHost', () => {
+  it('handles exactly the methods of DesktopApi that cross the process boundary', () => {
+    const methods: Record<Exclude<keyof DesktopApi, 'onMessage'>, true> = {
+      environment: true,
+      getSettings: true,
+      setSettings: true,
+      setApiKey: true,
+      listProjects: true,
+      addProject: true,
+      removeProject: true,
+      listSessions: true,
+      connect: true,
+      request: true,
+      answer: true,
+      disconnect: true,
+      windowControl: true,
+    }
+    expect([...API_METHODS].sort()).toEqual(Object.keys(methods).sort())
+  })
+
+  it('routes every method', async () => {
+    const { options, host } = setup()
+    expect(await host('environment', [])).toEqual({
+      ok: true,
+      value: { ok: true, platform: 'linux', detail: 'ok' },
+    })
+    expect(options.launcher.environment).toHaveBeenCalledWith({ wslDistro: 'Ubuntu' })
+    expect(await host('getSettings', [])).toEqual({ ok: true, value: SETTINGS })
+    expect(await host('setSettings', [{ theme: 'dark' }])).toMatchObject({
+      value: { theme: 'dark' },
+    })
+    expect(options.settingsChanged).toHaveBeenCalledWith(expect.objectContaining({ theme: 'dark' }))
+    await host('setApiKey', ['k'])
+    expect(options.store.setApiKey).toHaveBeenCalledWith('k')
+    expect(await host('listProjects', [])).toEqual({ ok: true, value: [] })
+    expect(await host('addProject', [])).toEqual({
+      ok: true,
+      value: { id: ID, name: 'cart', path: '/home/me/cart' },
+    })
+    await host('listSessions', [ID])
+    expect(options.connections.listSessions).toHaveBeenCalledWith(ID)
+    expect(await host('connect', [{ projectId: ID }])).toEqual({ ok: true, value: 'connection' })
+    await host('request', [ID, 'turn/run', { input: 'x' }])
+    expect(options.connections.request).toHaveBeenCalledWith(ID, 'turn/run', { input: 'x' })
+    await host('answer', [ID, 3, { decision: 'deny' }])
+    expect(options.connections.answer).toHaveBeenCalledWith(ID, 3, { decision: 'deny' })
+    await host('disconnect', [ID])
+    expect(options.connections.disconnect).toHaveBeenCalledWith(ID)
+    expect(await host('windowControl', ['minimize'])).toEqual({ ok: true, value: undefined })
+    expect(options.windowControl).toHaveBeenCalledWith('minimize')
+  })
+
+  it('adds no project when the picker is dismissed', async () => {
+    const { options, host } = setup()
+    options.pickFolder.mockResolvedValueOnce(undefined)
+    expect(await host('addProject', [])).toEqual({ ok: true, value: undefined })
+    expect(options.store.addProject).not.toHaveBeenCalled()
+  })
+
+  it('never takes a project path from the renderer', async () => {
+    const { options, host } = setup()
+    await host('addProject', ['/etc'])
+    expect(options.store.addProject).toHaveBeenCalledWith('/home/me/cart')
+  })
+
+  it('ends the connections of a project before removing it', async () => {
+    const { options, host } = setup()
+    const order: string[] = []
+    options.connections.disconnectProject.mockImplementation(
+      async () => void order.push('disconnect'),
+    )
+    options.store.removeProject.mockImplementation(() => void order.push('remove'))
+    expect(await host('removeProject', [ID])).toEqual({ ok: true, value: undefined })
+    expect(order).toEqual(['disconnect', 'remove'])
+    expect(await host('removeProject', [{ id: ID }])).toMatchObject({ ok: false })
+    expect(order).toHaveLength(2)
+  })
+
+  it('refuses unknown methods, inherited names and malformed arguments', async () => {
+    const { options, host } = setup()
+    for (const method of [
+      'onMessage',
+      'constructor',
+      'toString',
+      '__proto__',
+      '',
+      7,
+      null,
+      undefined,
+    ]) {
+      expect(await host(method, []), String(method)).toMatchObject({ ok: false })
+    }
+    expect(await host('getSettings', 'x')).toMatchObject({ ok: false })
+    expect(await host('getSettings', { length: 0 })).toMatchObject({ ok: false })
+    expect(await host('getSettings', [1, 2, 3, 4])).toMatchObject({ ok: false })
+    expect(await host('windowControl', ['explode'])).toMatchObject({ ok: false })
+    expect(options.windowControl).not.toHaveBeenCalled()
+    expect(options.log).not.toHaveBeenCalled()
+  })
+
+  it('shows expected errors and hides unexpected ones', async () => {
+    const { options, host } = setup()
+    options.connections.connect.mockRejectedValueOnce(
+      new DesktopError('x', '会话正在被另一个进程写入。'),
+    )
+    expect(await host('connect', [{}])).toEqual({
+      ok: false,
+      message: '会话正在被另一个进程写入。',
+    })
+    options.connections.connect.mockRejectedValueOnce(new TypeError('secret internals'))
+    const outcome = await host('connect', [{}])
+    expect(outcome).toMatchObject({ ok: false })
+    expect(JSON.stringify(outcome)).not.toContain('secret internals')
+    expect(options.log).toHaveBeenCalledOnce()
+  })
+})

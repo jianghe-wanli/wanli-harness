@@ -1,0 +1,542 @@
+import type {
+  Connection,
+  ConnectionMessage,
+  DesktopApi,
+  EnvironmentStatus,
+  Project,
+  Settings,
+} from '../../../shared/api.ts'
+import type { PermissionMode } from '../../../../../src/core/config.ts'
+import type { ServerInfo, SessionSummary } from '../../../../../src/core/protocol.ts'
+import type {
+  AgentEvent,
+  ApprovalAnswer,
+  PermissionRequest,
+  PermissionVerdict,
+  SessionEvent,
+  SessionEventBody,
+  ToolCall,
+  TurnEndReason,
+  TurnResult,
+  Usage,
+} from '../../../../../src/core/types.ts'
+
+/** One step of a scripted turn. */
+export type Step =
+  | { do: 'think'; text: string }
+  | { do: 'say'; text: string; usage: Usage; calls?: ToolCall[]; ms?: number }
+  | {
+      do: 'tool'
+      call: ToolCall
+      result: string
+      isError?: boolean
+      ms: number
+      /** What the call needs permission for; absent for reads inside the project. */
+      needs?: PermissionRequest
+      /** Events of a subagent run inside the call, and what each of its steps spent. */
+      nested?: AgentEvent[]
+      spent?: Usage[]
+    }
+
+export interface FakeSession {
+  id: string
+  projectId: string
+  title: string
+  createdAt: string
+  events: SessionEvent[]
+}
+
+export interface FakeOptions {
+  now(): number
+  environment?: EnvironmentStatus
+  settings?: Partial<Settings>
+  projects: Project[]
+  sessions: FakeSession[]
+  /** The turn a `turn/run` plays. */
+  script(input: string, session: FakeSession): Step[]
+  /** Told how long a step is meant to take, so a frozen clock can move. */
+  elapse?(ms: number): void
+  /** Milliseconds between streamed chunks; 0 plays a turn without waiting. */
+  pace?: number
+}
+
+export interface FakeControl {
+  /** Ends a connection the way a crashed process does. */
+  crash(connectionId: string, error?: string): void
+  connections(): string[]
+  setPace(ms: number): void
+  /** Everything the interface asked for, for tests. */
+  calls: { method: string; params: unknown }[]
+}
+
+interface Conn {
+  id: string
+  session: FakeSession
+  mode: PermissionMode
+  abort?: () => void
+  running: boolean
+  asks: Map<number, (answer: ApprovalAnswer) => void>
+  /** Events not yet sent as `session/appended`. */
+  unsent: SessionEvent[]
+}
+
+const MCP_TOOLS =
+  'echo add longRunningOperation printEnv sampleLLM getTinyImage annotatedMessage getResourceReference startElicitation getResourceLinks structuredContent zip listRoots'.split(
+    ' ',
+  )
+
+export function appendEvent(
+  session: FakeSession,
+  body: SessionEventBody,
+  ts: string,
+): SessionEvent {
+  const event: SessionEvent = { ...body, seq: (session.events.at(-1)?.seq ?? 0) + 1, ts }
+  session.events.push(event)
+  return event
+}
+
+/** A `DesktopApi` that lives in the page: sessions in memory, turns played from scripts. */
+export function createFake(options: FakeOptions): { api: DesktopApi; control: FakeControl } {
+  let settings: Settings = {
+    theme: 'dark',
+    provider: { baseUrl: 'https://ai.09292026.xyz/v1', model: 'gemini-3.8-flash' },
+    hasApiKey: true,
+    permissionMode: 'default',
+    ...options.settings,
+  }
+  let projects = [...options.projects]
+  const sessions = options.sessions
+  const listeners = new Set<(message: ConnectionMessage) => void>()
+  const conns = new Map<string, Conn>()
+  const remembered = new Map<string, Set<string>>()
+  const calls: FakeControl['calls'] = []
+  let pace = options.pace ?? 18
+  let counter = 0
+  let requestId = 0
+
+  const iso = (): string => new Date(options.now()).toISOString()
+  const send = (message: ConnectionMessage): void => {
+    for (const listener of listeners) listener(message)
+  }
+  const sleep = (ms: number): Promise<void> =>
+    pace === 0 || ms === 0 ? Promise.resolve() : new Promise((r) => setTimeout(r, ms))
+  const summary = (s: FakeSession): SessionSummary => ({
+    meta: {
+      id: s.id,
+      cwd: projects.find((p) => p.id === s.projectId)?.path ?? '',
+      createdAt: s.createdAt,
+    },
+    title: s.title,
+    updatedAt: s.events.at(-1)?.ts ?? s.createdAt,
+  })
+  const infoOf = (conn: Conn): ServerInfo => {
+    const root = projects.find((p) => p.id === conn.session.projectId)?.path ?? ''
+    return {
+      protocolVersion: 1,
+      version: '0.3.0',
+      cwd: root,
+      projectRoot: root,
+      provider: { id: 'openai', model: settings.provider.model, contextWindow: 128_000 },
+      permissionMode: conn.mode,
+      sandbox: { active: true, backend: 'bubblewrap', mode: 'workspace-write', network: false },
+      mcp: [
+        { name: 'everything', state: 'connected', tools: MCP_TOOLS },
+        {
+          name: 'remote',
+          state: 'failed',
+          tools: [],
+          error: 'connect ECONNREFUSED 127.0.0.1:8931',
+        },
+      ],
+      pricing: {
+        inputPerMillion: 0.25,
+        cachedInputPerMillion: 0.025,
+        outputPerMillion: 2,
+        currency: 'USD',
+      },
+      checkpoints: true,
+      warnings: [],
+    }
+  }
+  const log = (conn: Conn, body: SessionEventBody): void => {
+    conn.unsent.push(appendEvent(conn.session, body, iso()))
+  }
+  const flush = (conn: Conn): void => {
+    if (conn.unsent.length === 0 || !conns.has(conn.id)) return
+    send({
+      kind: 'notification',
+      connectionId: conn.id,
+      method: 'session/appended',
+      params: { events: conn.unsent },
+    })
+    conn.unsent = []
+  }
+  const emit = (conn: Conn, event: AgentEvent): void => {
+    if (conns.has(conn.id)) {
+      send({ kind: 'notification', connectionId: conn.id, method: 'turn/event', params: { event } })
+    }
+  }
+  const scopeKey = (request: PermissionRequest): string =>
+    request.kind === 'exec'
+      ? `exec:${request.command}`
+      : request.kind === 'mcp'
+        ? `mcp:${request.server}/${request.name}`
+        : `${request.kind}:${request.tool}`
+
+  const decide = (conn: Conn, request: PermissionRequest): PermissionVerdict => {
+    const known =
+      remembered.get(conn.session.id)?.has(scopeKey(request)) ||
+      remembered.get(`project:${conn.session.projectId}`)?.has(scopeKey(request))
+    if (conn.mode === 'read-only') {
+      return { decision: 'deny', reason: `"read-only" mode refuses every ${request.kind} request` }
+    }
+    if (known)
+      return { decision: 'allow', reason: 'allowed by a remembered answer', answered: true }
+    if (conn.mode === 'yolo') return { decision: 'allow', reason: '"yolo" mode allows this' }
+    if (conn.mode === 'accept-edits' && request.kind === 'write') {
+      return {
+        decision: 'allow',
+        reason: 'writes inside the project are allowed in "accept-edits" mode',
+      }
+    }
+    const what =
+      request.kind === 'write'
+        ? 'writes inside the project'
+        : request.kind === 'exec'
+          ? 'commands'
+          : 'MCP calls'
+    return { decision: 'ask', reason: `${what} ask in "${conn.mode}" mode` }
+  }
+
+  async function play(conn: Conn, input: string): Promise<TurnResult> {
+    let aborted = false
+    let wake: (() => void) | undefined
+    conn.abort = () => {
+      aborted = true
+      wake?.()
+    }
+    conn.running = true
+    const total: Usage = { inputTokens: 0, outputTokens: 0 }
+    let steps = 0
+    let text = ''
+    let reason: TurnEndReason = 'done'
+    let thought = ''
+    log(conn, { type: 'checkpoint', id: `ck-${++counter}`, turnStart: true })
+    log(conn, { type: 'message', message: { role: 'user', content: input } })
+    if (!conn.session.title) conn.session.title = (input.split('\n')[0] ?? '').slice(0, 80)
+    flush(conn)
+    const pause = async (ms: number): Promise<void> => {
+      if (aborted || pace === 0) return
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, ms)
+        wake = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+    }
+    for (const step of options.script(input, conn.session)) {
+      if (aborted) break
+      if (step.do === 'think') {
+        thought += step.text
+        for (const piece of step.text.match(/[\s\S]{1,6}/g) ?? []) {
+          if (aborted) break
+          emit(conn, { type: 'reasoning_delta', text: piece })
+          await pause(pace)
+        }
+      } else if (step.do === 'say') {
+        let said = ''
+        for (const piece of step.text.match(/[\s\S]{1,4}/g) ?? []) {
+          if (aborted) break
+          said += piece
+          emit(conn, { type: 'text_delta', text: piece })
+          await pause(pace)
+        }
+        if (aborted) break
+        options.elapse?.(step.ms ?? 0)
+        const message = {
+          role: 'assistant' as const,
+          content: said,
+          ...(thought ? { reasoning: thought } : {}),
+          ...(step.calls ? { toolCalls: step.calls } : {}),
+        }
+        thought = ''
+        log(conn, { type: 'message', message })
+        log(conn, { type: 'usage', usage: step.usage, model: settings.provider.model })
+        emit(conn, { type: 'assistant_message', message, usage: step.usage })
+        flush(conn)
+        total.inputTokens += step.usage.inputTokens
+        total.outputTokens += step.usage.outputTokens
+        steps++
+        text = said
+      } else {
+        const { call } = step
+        emit(conn, { type: 'tool_start', call })
+        let result = { content: step.result, isError: step.isError === true }
+        let ms = step.ms
+        if (step.needs) {
+          const verdict = decide(conn, step.needs)
+          let answer: ApprovalAnswer | undefined
+          if (verdict.decision === 'ask') {
+            const id = ++requestId
+            answer = await new Promise<ApprovalAnswer | undefined>((resolve) => {
+              conn.asks.set(id, resolve)
+              wake = () => resolve(undefined)
+              send({
+                kind: 'request',
+                connectionId: conn.id,
+                requestId: id,
+                method: 'approval/ask',
+                params: { request: step.needs as PermissionRequest, verdict },
+              })
+            })
+            conn.asks.delete(id)
+            if (answer === undefined) {
+              send({
+                kind: 'notification',
+                connectionId: conn.id,
+                method: 'approval/cancelled',
+                params: { id },
+              })
+              break
+            }
+            if (answer.decision === 'allow' && answer.remember) {
+              const scope =
+                answer.remember === 'session'
+                  ? conn.session.id
+                  : `project:${conn.session.projectId}`
+              remembered.set(scope, (remembered.get(scope) ?? new Set()).add(scopeKey(step.needs)))
+            }
+          }
+          const denied = verdict.decision === 'deny' || answer?.decision === 'deny'
+          if (answer || verdict.decision === 'deny') {
+            log(conn, {
+              type: 'permission',
+              request: step.needs,
+              verdict,
+              ...(answer ? { answer } : {}),
+            })
+          }
+          emit(conn, {
+            type: 'permission',
+            request: step.needs,
+            verdict,
+            ...(answer ? { answer } : {}),
+          })
+          if (denied) {
+            ms = 0
+            result = {
+              isError: true,
+              content: answer
+                ? `The user denied this request.${answer.feedback ? ` They said: ${answer.feedback}` : ''}`
+                : `Permission denied: ${verdict.reason}`,
+            }
+          }
+        }
+        if (!result.isError || !step.needs) {
+          for (const event of step.nested ?? []) {
+            if (aborted) break
+            emit(conn, { type: 'subagent', call, event })
+            await pause(pace * 6)
+          }
+          await pause(Math.min(ms, 1200))
+        }
+        if (aborted) break
+        options.elapse?.(ms)
+        log(conn, {
+          type: 'message',
+          message: {
+            role: 'tool',
+            toolCallId: call.id,
+            name: call.name,
+            content: result.content,
+            ...(result.isError ? { isError: true } : {}),
+          },
+        })
+        const spent =
+          step.spent && !result.isError
+            ? step.spent.map((usage) => ({ usage, model: settings.provider.model }))
+            : undefined
+        for (const s of spent ?? [])
+          log(conn, { type: 'usage', usage: s.usage, model: s.model, source: 'subagent' })
+        emit(conn, {
+          type: 'tool_end',
+          call,
+          result: { ...result, ...(spent ? { spent } : {}) },
+          durationMs: ms,
+        })
+        flush(conn)
+      }
+    }
+    if (aborted) reason = 'aborted'
+    emit(conn, { type: 'turn_end', reason })
+    flush(conn)
+    conn.running = false
+    delete conn.abort
+    return { reason, text, steps, usage: total }
+  }
+
+  const need = (connectionId: string): Conn => {
+    const conn = conns.get(connectionId)
+    if (!conn) throw new Error('这个连接已经关闭')
+    return conn
+  }
+
+  const close = (conn: Conn, error?: string): void => {
+    conns.delete(conn.id)
+    conn.abort?.()
+    send({ kind: 'closed', connectionId: conn.id, ...(error === undefined ? {} : { error }) })
+  }
+
+  const api: DesktopApi = {
+    environment: async () =>
+      options.environment ?? { ok: true, platform: 'win32', detail: 'WSL 2 · Ubuntu 24.04' },
+    getSettings: async () => structuredClone(settings),
+    setSettings: async (patch) => {
+      calls.push({ method: 'setSettings', params: patch })
+      settings = { ...settings, ...patch, provider: { ...settings.provider, ...patch.provider } }
+      return structuredClone(settings)
+    },
+    setApiKey: async (key) => {
+      // The fake keeps no key at all, only whether one was given.
+      calls.push({ method: 'setApiKey', params: { length: key.length } })
+      settings = { ...settings, hasApiKey: key !== '' }
+    },
+    listProjects: async () => [...projects],
+    addProject: async () => {
+      const n = projects.length + 1
+      const project = {
+        id: `p-added-${n}`,
+        name: `project-${n}`,
+        path: `/home/jianghe/code/project-${n}`,
+      }
+      projects = [...projects, project]
+      return project
+    },
+    removeProject: async (projectId) => {
+      projects = projects.filter((p) => p.id !== projectId)
+    },
+    listSessions: async (projectId) =>
+      sessions
+        .filter((s) => s.projectId === projectId)
+        .map(summary)
+        .sort((a, b) => b.meta.createdAt.localeCompare(a.meta.createdAt)),
+    connect: async (input) => {
+      calls.push({ method: 'connect', params: input })
+      if (!projects.some((p) => p.id === input.projectId)) throw new Error('找不到这个项目')
+      let session = sessions.find((s) => s.id === input.sessionId)
+      if (input.sessionId !== undefined && !session)
+        throw new Error(`找不到会话 ${input.sessionId}`)
+      if (session && [...conns.values()].some((c) => c.session === session)) {
+        throw new Error('这个会话正在被另一个进程写入')
+      }
+      if (!session) {
+        session = {
+          id: `s-new-${++counter}`,
+          projectId: input.projectId,
+          title: '',
+          createdAt: iso(),
+          events: [],
+        }
+        sessions.push(session)
+      }
+      const conn: Conn = {
+        id: `c-${++counter}`,
+        session,
+        mode: input.mode ?? settings.permissionMode,
+        running: false,
+        asks: new Map(),
+        unsent: [],
+      }
+      conns.set(conn.id, conn)
+      const connection: Connection = {
+        id: conn.id,
+        projectId: input.projectId,
+        info: infoOf(conn),
+        session: summary(session),
+        events: structuredClone(session.events),
+      }
+      return connection
+    },
+    request: (async (connectionId: string, method: string, params: { input?: string }) => {
+      calls.push({ method, params })
+      const conn = need(connectionId)
+      switch (method) {
+        case 'turn/run':
+          if (conn.running) throw new Error('a turn is already running')
+          return play(conn, params.input ?? '')
+        case 'turn/abort':
+          conn.abort?.()
+          return {}
+        case 'session/undo': {
+          const points = conn.session.events.filter((e) => e.type === 'checkpoint' && e.turnStart)
+          for (const e of conn.session.events) {
+            if (e.type === 'restore')
+              while ((points.at(-1)?.seq ?? -1) >= e.checkpointSeq) points.pop()
+          }
+          const target = points.at(-1)
+          if (!target) return { files: null }
+          const files = new Set<string>()
+          for (const e of conn.session.events) {
+            if (e.seq > target.seq && e.type === 'message' && e.message.role === 'assistant') {
+              for (const c of e.message.toolCalls ?? []) {
+                const path = /"path":\s*"([^"]+)"/.exec(c.arguments)?.[1]
+                if (path && (c.name === 'edit' || c.name === 'write')) files.add(path)
+              }
+            }
+          }
+          log(conn, { type: 'restore', checkpointSeq: target.seq, files: [...files] })
+          log(conn, {
+            type: 'message',
+            message: {
+              role: 'user',
+              content:
+                'The user undid the file changes of your last turn: the workspace files are back as they were before it.',
+            },
+          })
+          flush(conn)
+          return { files: [...files] }
+        }
+        case 'session/compact':
+          return { compacted: false }
+        case 'status/get': {
+          const info = infoOf(conn)
+          return { sandbox: info.sandbox, mcp: info.mcp, warnings: info.warnings }
+        }
+        default:
+          throw new Error(`unknown method ${method}`)
+      }
+    }) as DesktopApi['request'],
+    answer: async (connectionId, id, result) => {
+      calls.push({ method: 'answer', params: result })
+      const resolve = need(connectionId).asks.get(id)
+      if (!resolve) throw new Error('这个请求已经不在等待')
+      resolve(result)
+    },
+    disconnect: async (connectionId) => {
+      calls.push({ method: 'disconnect', params: connectionId })
+      const conn = conns.get(connectionId)
+      if (conn) close(conn)
+    },
+    onMessage: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    windowControl: async (action) => {
+      calls.push({ method: 'windowControl', params: action })
+    },
+  }
+
+  return {
+    api,
+    control: {
+      crash: (connectionId, error = '进程意外退出（退出码 1）') => {
+        const conn = conns.get(connectionId)
+        if (conn) close(conn, error)
+      },
+      connections: () => [...conns.keys()],
+      setPace: (ms) => (pace = ms),
+      calls,
+    },
+  }
+}

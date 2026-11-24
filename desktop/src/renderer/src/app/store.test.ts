@@ -1,0 +1,279 @@
+import { expect, test } from 'vitest'
+import type { ApprovalAnswer } from '../../../../../src/core/types.ts'
+import { createFake } from '../preview/fake.ts'
+import { PROJECTS, scriptFor, seed } from '../preview/scenarios.ts'
+import type { ToolRow } from '../state/view.ts'
+import { Store } from './store.ts'
+
+const T0 = Date.parse('2026-11-23T04:51:00Z')
+
+async function open(sessionId = 's-discount', mode?: 'read-only' | 'yolo') {
+  let t = T0
+  const now = (): number => t
+  const fake = createFake({
+    now,
+    projects: PROJECTS,
+    sessions: seed('approval', T0),
+    script: scriptFor,
+    pace: 0,
+    elapse: (ms) => (t += ms),
+  })
+  const store = new Store(fake.api, now)
+  await store.init()
+  await store.openSession(sessionId, mode)
+  return { store, ...fake }
+}
+
+async function until(test: () => boolean): Promise<void> {
+  for (let i = 0; i < 2000 && !test(); i++) await new Promise((r) => setTimeout(r, 0))
+  if (!test()) throw new Error('condition never became true')
+}
+
+const view = (store: Store) => {
+  const live = store.current()
+  if (!live) throw new Error('no session is open')
+  return live.state.view
+}
+const rows = (store: Store): ToolRow[] =>
+  view(store).turns.flatMap((t) => t.items.flatMap((i) => (i.kind === 'tools' ? i.rows : [])))
+
+async function answerNext(store: Store, answer: ApprovalAnswer): Promise<void> {
+  await until(() => view(store).approval !== undefined)
+  const ask = view(store).approval
+  if (ask) await store.answer(ask.requestId, answer)
+}
+
+const BUG = '测试挂了。找到 bug 并修复，然后重跑测试确认。'
+
+test('a turn streams into tool rows, stops at an approval with the diff, and finishes once allowed', async () => {
+  const { store } = await open()
+  const turn = store.send(BUG)
+  await answerNext(store, { decision: 'allow' })
+  await until(() => view(store).approval?.request.kind === 'write')
+
+  const waiting = view(store)
+  expect(waiting.running).toBe(true)
+  expect(waiting.turns[0]?.user).toBe(BUG)
+  expect(rows(store).map((r) => [r.kind, r.state])).toEqual([
+    ['bash', 'error'],
+    ['glob', 'done'],
+    ['read', 'done'],
+    ['read', 'done'],
+    ['edit', 'waiting'],
+  ])
+  expect(rows(store)[0]).toMatchObject({ summary: '退出码 1 · 1 个测试失败', durationMs: 1900 })
+  expect(rows(store)[2]?.summary).toBe('19 行')
+  expect(waiting.files).toMatchObject([
+    { path: 'src/cart.js', added: 1, removed: 1, pending: true },
+  ])
+
+  await answerNext(store, { decision: 'allow' })
+  await answerNext(store, { decision: 'allow' })
+  await turn
+  const done = view(store)
+  expect(done.running).toBe(false)
+  expect(done.approval).toBeUndefined()
+  expect(done.files).toMatchObject([{ path: 'src/cart.js', pending: false }])
+  expect(rows(store).find((r) => r.kind === 'edit')).toMatchObject({
+    state: 'done',
+    approval: 'approved',
+  })
+  expect(done.turns[0]?.answer).toContain('已修复')
+  expect(done.usage.input).toBeGreaterThan(0)
+})
+
+test('what the live turn showed equals what the log shows after reopening', async () => {
+  const { store } = await open()
+  const turn = store.send(BUG)
+  for (let i = 0; i < 3; i++) await answerNext(store, { decision: 'allow' })
+  await turn
+  const strip = (r: ToolRow) => ({
+    kind: r.kind,
+    code: r.code,
+    state: r.state,
+    summary: r.summary,
+    approval: r.approval,
+  })
+  const live = { rows: rows(store).map(strip), usage: view(store).usage, files: view(store).files }
+  await store.reconnect()
+  expect({
+    rows: rows(store).map(strip),
+    usage: view(store).usage,
+    files: view(store).files,
+  }).toEqual(live)
+})
+
+test('deny with feedback reaches the process and the row shows the refusal', async () => {
+  const { store, control } = await open()
+  const turn = store.send(BUG)
+  await answerNext(store, { decision: 'deny', feedback: '先别跑测试' })
+  await answerNext(store, { decision: 'deny' })
+  await answerNext(store, { decision: 'allow' })
+  await turn
+  expect(control.calls.filter((c) => c.method === 'answer').map((c) => c.params)).toEqual([
+    { decision: 'deny', feedback: '先别跑测试' },
+    { decision: 'deny' },
+    { decision: 'allow' },
+  ])
+  const bash = rows(store)[0]
+  expect(bash).toMatchObject({ state: 'error', approval: 'denied' })
+  expect(bash?.output).toContain('先别跑测试')
+  expect(view(store).files).toEqual([])
+})
+
+test('allow for the session is not asked again; allow for the project carries to another session', async () => {
+  const { store, control } = await open()
+  const turn = store.send(BUG)
+  await answerNext(store, { decision: 'allow', remember: 'session' })
+  await answerNext(store, { decision: 'allow', remember: 'project' })
+  await turn
+  const answers = control.calls.filter((c) => c.method === 'answer')
+  expect(answers.map((c) => c.params)).toEqual([
+    { decision: 'allow', remember: 'session' },
+    { decision: 'allow', remember: 'project' },
+  ])
+  expect(view(store).running).toBe(false)
+
+  await store.openSession('s-format')
+  const second = store.send(BUG)
+  await answerNext(store, { decision: 'allow' })
+  await answerNext(store, { decision: 'allow' })
+  await second
+  expect(control.calls.filter((c) => c.method === 'answer')).toHaveLength(4)
+  expect(rows(store).find((r) => r.kind === 'edit')?.state).toBe('done')
+})
+
+test('abort withdraws the pending approval and ends the turn as stopped', async () => {
+  const { store } = await open()
+  const turn = store.send(BUG)
+  await until(() => view(store).approval !== undefined)
+  await store.abort()
+  await turn
+  const v = view(store)
+  expect(v.approval).toBeUndefined()
+  expect(v.running).toBe(false)
+  expect(v.turns[0]?.end).toBe('aborted')
+  expect(rows(store)[0]?.state).toBe('interrupted')
+})
+
+test('undo restores the last turn and marks it undone', async () => {
+  const { store, control } = await open()
+  const turn = store.send(BUG)
+  for (let i = 0; i < 3; i++) await answerNext(store, { decision: 'allow' })
+  await turn
+  expect(view(store).canUndo).toBe(true)
+  expect(view(store).snapshots).toHaveLength(1)
+  await store.undo(1)
+  expect(control.calls.some((c) => c.method === 'session/undo')).toBe(true)
+  expect(view(store).turns[0]?.undone).toBe(true)
+  expect(view(store).canUndo).toBe(false)
+  expect(view(store).turns).toHaveLength(1)
+  expect(store.state.toast).toBe('已恢复 1 个文件')
+})
+
+test('switching the mode reconnects the same session, but not while a turn runs', async () => {
+  const { store, control } = await open()
+  const first = store.current()?.connectionId
+  await store.setMode('yolo')
+  expect(store.current()?.state.info.permissionMode).toBe('yolo')
+  expect(store.current()?.summary.meta.id).toBe('s-discount')
+  expect(store.current()?.connectionId).not.toBe(first)
+  expect(control.calls.filter((c) => c.method === 'connect').at(-1)?.params).toEqual({
+    projectId: 'p-cart',
+    sessionId: 's-discount',
+    mode: 'yolo',
+  })
+  expect(control.connections()).toHaveLength(1)
+
+  await store.setMode('default')
+  const turn = store.send(BUG)
+  await until(() => view(store).approval !== undefined)
+  const during = store.current()?.connectionId
+  await store.setMode('yolo')
+  expect(store.current()?.connectionId).toBe(during)
+  expect(store.current()?.state.info.permissionMode).toBe('default')
+  await store.abort()
+  await turn
+})
+
+test('read-only mode shows refused calls as blocked without asking', async () => {
+  const { store, control } = await open('s-discount', 'read-only')
+  await store.send(BUG)
+  expect(control.calls.some((c) => c.method === 'answer')).toBe(false)
+  expect(rows(store)[0]).toMatchObject({ state: 'error', approval: 'blocked' })
+})
+
+test('a connection that closes ends the turn, drops approvals and can be reopened', async () => {
+  const { store, control } = await open()
+  const turn = store.send(BUG)
+  await until(() => view(store).approval !== undefined)
+  control.crash(store.current()?.connectionId ?? '')
+  await turn
+  const state = store.current()?.state
+  expect(state?.closed?.error).toContain('退出')
+  expect(state?.view.running).toBe(false)
+  expect(state?.view.approval).toBeUndefined()
+
+  await store.send('再试一次')
+  expect(control.calls.filter((c) => c.method === 'turn/run')).toHaveLength(1)
+
+  await store.reconnect()
+  expect(store.current()?.state.closed).toBeUndefined()
+  expect(view(store).turns[0]?.user).toBe(BUG)
+})
+
+test('the first message of the new-session page starts a session in the chosen mode', async () => {
+  const { store, control } = await open()
+  store.goHome('p-cart')
+  await store.setMode('yolo')
+  await store.send('随便做点什么')
+  expect(store.state.route.kind).toBe('session')
+  expect(control.calls.filter((c) => c.method === 'connect').at(-1)?.params).toEqual({
+    projectId: 'p-cart',
+    mode: 'yolo',
+  })
+  expect(view(store).running).toBe(false)
+  expect(rows(store).map((r) => r.kind)).toEqual(['read', 'bash', 'edit', 'mcp'])
+  expect(control.connections()).toHaveLength(1)
+})
+
+test('a session that closes during its first turn can be reconnected', async () => {
+  const { store, control } = await open()
+  store.goHome('p-cart')
+  const turn = store.send('随便做点什么')
+  await until(() => store.current()?.state.view.approval !== undefined)
+  const id = store.current()?.summary.meta.id
+  control.crash(store.current()?.connectionId ?? '')
+  await until(() => store.current()?.state.closed !== undefined)
+  await store.reconnect()
+  await turn
+  expect(store.current()?.summary.meta.id).toBe(id)
+  expect(store.current()?.state.closed).toBeUndefined()
+  expect(store.state.opening).toBeUndefined()
+})
+
+test('settings never hold the key; saving passes it on once', async () => {
+  const { store, control } = await open()
+  await store.saveSettings({ theme: 'light' }, 'not-a-real-key')
+  expect(JSON.stringify(store.state)).not.toContain('not-a-real-key')
+  expect(control.calls.find((c) => c.method === 'setApiKey')?.params).toEqual({ length: 14 })
+  expect(store.state.settings).toMatchObject({ theme: 'light', hasApiKey: true })
+})
+
+test('a save that fails changes neither the key nor the settings', async () => {
+  const { store, api, control } = await open()
+  const before = structuredClone(store.state.settings)
+  const setSettings = api.setSettings
+  api.setSettings = async (patch) => {
+    if (patch.provider?.baseUrl === 'bad') throw new Error('rejected')
+    return setSettings(patch)
+  }
+  expect(await store.saveSettings({ provider: { baseUrl: 'bad', model: '' } }, 'k')).toBe(false)
+  expect(control.calls.some((c) => c.method === 'setApiKey')).toBe(false)
+
+  api.setApiKey = async () => {
+    throw new Error('no secure storage')
+  }
+  expect(await store.saveSettings({ theme: 'light' }, 'k')).toBe(false)
+  expect(await api.getSettings()).toEqual(before)
+})
