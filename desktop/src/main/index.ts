@@ -7,6 +7,7 @@ import {
   ipcMain,
   nativeTheme,
   safeStorage,
+  screen,
   session,
   shell,
 } from 'electron'
@@ -21,6 +22,12 @@ import { nodeProcessRunner } from './process-runner.ts'
 import { locateRuntime } from './runtime.ts'
 import { SettingsStore } from './settings-store.ts'
 import type { Cipher } from './settings-store.ts'
+import {
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  WindowStateTracker,
+  resolveWindowState,
+} from './window-state.ts'
 
 const outDir = dirname(import.meta.dirname)
 const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
@@ -54,12 +61,19 @@ const cipher: Cipher = {
   decrypt: (data) => safeStorage.decryptString(data),
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(store: SettingsStore): BrowserWindow {
+  const initial = resolveWindowState(
+    store.windowState(),
+    screen.getAllDisplays().map((display) => display.workArea),
+    screen.getPrimaryDisplay().workArea,
+  )
+  const tracker = new WindowStateTracker(initial)
   const window = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 900,
-    minHeight: 600,
+    width: initial.width,
+    height: initial.height,
+    ...(initial.x !== undefined && initial.y !== undefined ? { x: initial.x, y: initial.y } : {}),
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     frame: false,
     show: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#161616' : '#ffffff',
@@ -72,6 +86,27 @@ function createWindow(): BrowserWindow {
       webviewTag: false,
       devTools: !app.isPackaged,
     },
+  })
+  const captureNormalBounds = (): void => {
+    tracker.recordNormalBounds({
+      bounds: window.getBounds(),
+      maximized: window.isMaximized(),
+      minimized: window.isMinimized(),
+      fullScreen: window.isFullScreen(),
+    })
+  }
+  window.on('resize', captureNormalBounds)
+  window.on('move', captureNormalBounds)
+  window.on('maximize', () => tracker.setMaximized(true))
+  window.on('unmaximize', () => {
+    tracker.setMaximized(false)
+    captureNormalBounds()
+  })
+  window.on('restore', () => {
+    if (!window.isMinimized()) {
+      tracker.setMaximized(window.isMaximized())
+      captureNormalBounds()
+    }
   })
   const contents = window.webContents
   contents.on('will-navigate', (event, url) => {
@@ -95,7 +130,21 @@ function createWindow(): BrowserWindow {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
-  window.once('ready-to-show', () => window.show())
+  window.once('ready-to-show', () => {
+    captureNormalBounds()
+    if (initial.maximized) window.maximize()
+    window.show()
+  })
+  window.on('close', () => {
+    captureNormalBounds()
+    try {
+      store.setWindowState(tracker.state())
+    } catch (error) {
+      console.error(
+        `failed to persist window state: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  })
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = undefined
   })
@@ -181,7 +230,7 @@ function start(): void {
   )
   session.defaultSession.setPermissionCheckHandler(() => false)
 
-  mainWindow = createWindow()
+  mainWindow = createWindow(store)
 }
 
 if (!app.requestSingleInstanceLock()) {
