@@ -13,6 +13,8 @@ import {
   isTheme,
 } from './validate.ts'
 import { isDistroName } from './wsl.ts'
+import { defaultWindowState, sanitizeWindowState } from './window-state.ts'
+import type { WindowState } from './window-state.ts'
 
 /** Encrypts for the current OS user; Electron's `safeStorage` behind an interface. */
 export interface Cipher {
@@ -30,6 +32,7 @@ interface Stored {
   projects: Project[]
   /** Base64 of the encrypted key. */
   apiKey?: string
+  window?: WindowState
 }
 
 const MAX_PROJECTS = 500
@@ -84,6 +87,14 @@ export class SettingsStore {
     }
     this.#save(next)
     return this.settings()
+  }
+
+  windowState(): WindowState {
+    return this.#data.window === undefined ? defaultWindowState() : { ...this.#data.window }
+  }
+
+  setWindowState(state: WindowState): void {
+    this.#save({ ...this.#data, window: sanitizeWindowState(state) })
   }
 
   setApiKey(keyInput: unknown): void {
@@ -222,6 +233,9 @@ function sanitize(raw: unknown): Stored {
       if (data.projects.some((project) => project.id === id)) continue
       data.projects.push({ id, name: name.slice(0, 255), path })
     }
+  }
+  if (source.window !== undefined) {
+    data.window = sanitizeWindowState(source.window)
   }
   return data
 }

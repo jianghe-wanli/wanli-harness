@@ -183,4 +183,50 @@ describe('SettingsStore', () => {
     expect(open().settings().theme).toBe('system')
     expect(readFileSync(`${file}.unreadable`, 'utf8')).toBe('{ not json')
   })
+
+  it('persists window state without leaking it into settings()', () => {
+    const store = open()
+    expect(store.windowState()).toEqual({ width: 1280, height: 820, maximized: false })
+
+    store.setWindowState({ width: 1120, height: 740, x: 140, y: 90, maximized: true })
+    expect(store.settings()).not.toHaveProperty('window')
+
+    const reopened = open()
+    expect(reopened.windowState()).toEqual({
+      width: 1120,
+      height: 740,
+      x: 140,
+      y: 90,
+      maximized: true,
+    })
+  })
+
+  it('sanitizes untrusted window bounds from disk cleanly', () => {
+    open().update({ theme: 'dark' })
+    const existing = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+    existing.window = {
+      width: 400,
+      height: 750,
+      x: 999999,
+      y: 100,
+      maximized: 'nope',
+      extra: 'ignored',
+    }
+    writeFileSync(file, JSON.stringify(existing))
+
+    const reopened = open()
+    expect(reopened.settings().theme).toBe('dark')
+    expect(reopened.windowState()).toEqual({
+      width: 1280,
+      height: 750,
+      maximized: false,
+    })
+
+    writeFileSync(file, JSON.stringify({ window: 'corrupt' }))
+    expect(open().windowState()).toEqual({
+      width: 1280,
+      height: 820,
+      maximized: false,
+    })
+  })
 })
