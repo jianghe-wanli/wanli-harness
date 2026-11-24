@@ -36,17 +36,17 @@ src/testing/      测试用内存替身
 
 所有类型定义在 [`src/core/types.ts`](../src/core/types.ts)，配置在 [`src/core/config.ts`](../src/core/config.ts)。要点：
 
-| 契约                           | 实现方               | 说明                                                               |
-| ------------------------------ | -------------------- | ------------------------------------------------------------------ |
-| `LLMProvider`                  | llm                  | 一次模型请求，流式增量经 `onDelta` 回调，返回完整消息和用量        |
-| `Tool`（用 `defineTool` 构造） | tools/fs、tools/bash | `parse` 校验参数 → `permissions` 声明将要访问什么 → `execute` 执行 |
-| `PermissionEngine`             | permissions          | 同步 `evaluate` 给出 allow/ask/deny；`remember` 记住用户回答       |
-| `Approver`                     | cli                  | 仅在 `ask` 时被调用，向用户要答复                                  |
-| `SessionStore` / `Session`     | session              | 追加式事件日志；`messages()` 必须等于 `projectMessages(events())`  |
-| `Compactor`                    | session              | `shouldCompact` 轻量判断；`compact` 追加一条 `compaction` 事件     |
-| `ContextLoader`                | context              | 生成系统提示；工具访问路径后按需返回嵌套的上下文文件               |
-| `AgentEvent`                   | cli 消费             | 循环向界面层发出的流式事件                                         |
-| `Checkpointer`                 | checkpoint           | `save` 记录工作区文件并返回快照 id；`restore` 恢复到某个快照       |
+| 契约                           | 实现方               | 说明                                                                                                |
+| ------------------------------ | -------------------- | --------------------------------------------------------------------------------------------------- |
+| `LLMProvider`                  | llm                  | 一次模型请求，流式增量经 `onDelta` 回调，返回完整消息和用量                                         |
+| `Tool`（用 `defineTool` 构造） | tools/fs、tools/bash | `parse` 校验参数 → `permissions` 声明将要访问什么 → `execute` 执行                                  |
+| `PermissionEngine`             | permissions          | 同步 `evaluate` 给出 allow/ask/deny；`remember` 记住用户回答                                        |
+| `Approver`                     | cli                  | 仅在 `ask` 时被调用，向用户要答复                                                                   |
+| `SessionStore` / `Session`     | session              | 追加式事件日志；`messages()` 必须等于 `projectMessages(events())`                                   |
+| `Compactor`                    | session              | `shouldCompact` 轻量判断；`compact` 追加一条 `compaction` 事件                                      |
+| `ContextLoader`                | context              | 生成系统提示；工具访问路径后按需返回嵌套的上下文文件                                                |
+| `AgentEvent`                   | cli 消费             | 循环向界面层发出的流式事件                                                                          |
+| `Checkpointer`                 | checkpoint           | `save` 记录工作区文件并返回快照 id；`restore` 恢复到某个快照；`revert` 只还原几段快照之间改过的文件 |
 
 ### 循环（`src/core/loop.ts`）
 
@@ -58,11 +58,11 @@ src/testing/      测试用内存替身
 4. 逐个执行工具调用（顺序执行）：解码 JSON → `tool.parse` → `tool.permissions` → 对每个请求 `evaluate`（`ask` 时问 `Approver`，带 `remember` 则调用 `permissions.remember`）→ `tool.execute` → 对 read/write 请求的路径调用 `context.onPathAccess`，把返回的文本追加到工具结果后面。
 5. 触达 `maxSteps`、`maxTurnTokens` 或被中止时结束。
 
-快照：给了 `checkpointer` 时，回合开始前（user 消息之前）和每批工具调用之前各 `save` 一次，追加 `checkpoint` 事件（回合开始那条带 `turnStart`；同一回合里 id 没变就不重复记）。`save` 失败不影响回合。
+快照：给了 `checkpointer` 时，回合开始前（user 消息之前）`save` 一次，追加带 `turnStart` 的 `checkpoint` 事件。工具调用真正开始执行之前（权限已经放行之后）再 `save` 一次，事件带 `beforeTools: true`；这一批执行完、或者中途要停下来等人审批之前 `save` 一次，带 `beforeTools: false`。id 没变也照记：撤销靠这些事件确定工具是在哪几段时间里运行的，模型作答和等人审批的时间不算在内。没有执行的调用（被拒绝、参数不合法、被打断）不产生快照。`save` 失败不影响回合。
 
 嵌套运行：工具可以在 `execute` 里跑一个嵌套的 agent（子 agent）。它经 `ctx.emit` 交出的事件由循环包成 `subagent` 事件（带所属的工具调用）发给界面层；`ToolResult.spent` 里的模型用量由循环记成 `source: 'subagent'` 的 `usage` 事件，并计入本回合的 token 预算。
 
-撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。`App.undo` 恢复文件、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被恢复了。只恢复文件，不回退对话。
+撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。撤销只还原这个回合改过的文件（`undoSpans`）：从一个 `beforeTools: true` 的快照到日志里的下一个快照是一段，段内有差异的文件恢复成该段开始时的样子，其余文件不动，所以别的会话或用户在模型作答时、等审批时、回合之后做的改动不受影响。后面没有快照的一段（进程在工具执行中被杀，结果还没来得及记）算到当前工作区为止；进程在等审批时被杀则没有段，因为什么都没执行。旧版本写的日志里快照不带 `beforeTools`（回合开始那条没有这个字段即按旧规则处理）：每批调用从它的结果之前最后一个快照算到下一个快照，会把两批之间别人的改动也算进来。`App.undo` 调 `checkpointer.revert`、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被恢复了。只恢复文件，不回退对话。
 
 不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）；`onPathAccess` 返回的文本在截断之后追加，不会被截掉。压缩或请求期间被中止，回合以 `aborted` 结束。非 allow 的权限判定会写入日志。
 
@@ -237,6 +237,7 @@ src/testing/      测试用内存替身
 - `save()`：把工作区当前文件写成一个 tree（`git --git-dir=<storeDir> --work-tree=<projectRoot> add -A` + `write-tree`，或等价做法），返回 tree 的哈希作为快照 id。文件没变则 id 不变。遵守项目的 `.gitignore`；永不记录 `.git/`、`.wanli/`；超大文件（上限在实现里定）跳过并经 `onWarning` 报告一次。任何失败（没装 git、磁盘满）都 resolve `undefined` 并经 `onWarning` 报告一次，绝不 reject。
 - `restore(id)`：把工作区恢复成快照记录的样子，返回改动的相对路径：内容不同的文件写回，快照之后新建的（且未被忽略的）文件删除，快照里有而现在没有的文件恢复；保留权限位和符号链接。被忽略的文件、`.git/`、`.wanli/` 一概不动。未知 id 或失败抛 `HarnessError('checkpoint_failed')`。
 - 安全：工作区内容不可信。git 调用不得读取项目的 git 配置、钩子、属性过滤器（`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` 置空，影子目录自己的配置关掉 hooks、fsmonitor、过滤器），不得经符号链接写到项目之外；嵌套的 git 仓库（子模块或普通子目录里的 `.git`）要有明确且有测试的行为。git 子进程的环境不带模型 key。
+- `revert(spans)`：每段 `{ from, to }` 里有差异的文件恢复成第一个提到它的那段的 `from` 里的样子，其余文件不动；`to` 省略表示当前工作区。和 `restore` 一样拒绝毁掉未记录的文件，返回改动的相对路径。只写两段之间有差异的路径：别人在这期间改的其他文件不动；要还原的文件自己在这期间又被改了，或者回合之后有人在要还原的路径上建了文件或目录（挡住了位置），就报错且什么都不改。
 - 并发的 `save`/`restore` 要串行化。影子目录按项目分开（调用方已按项目给出 `storeDir`），需要能长期使用（定期 `gc` 或说明增长方式）。
 - 测试：真实 git + 临时目录；覆盖新增/修改/删除/权限位/符号链接的往返、`.gitignore`、无 git 时降级、恶意 `.gitattributes`/钩子不被执行、不改动项目自己的 `.git`。
 
@@ -327,6 +328,7 @@ src/testing/      测试用内存替身
 - **会话锁只在同一台机器上能判断持有者是否还活着。** 锁文件记录的主机名不同，或无法判断时，一律当作仍被持有；网络文件系统上的行为没有测过。
 - **MCP 服务器不在沙箱里。** stdio 服务器是以你的身份在宿主机上启动的进程（环境里不带模型密钥），HTTP 服务器由 harness 进程直接访问；约束它们的只有 `mcp` 权限审批。服务器只能在用户级配置里添加。连接断开后不自动重连，工具列表在启动时固定。配置里直接写的 `env`、`headers` 值短于 8 个字符时不做脱敏（否则 `1`、`info` 这类值会把输出改得面目全非）；密钥请用 `${环境变量}` 引用，引用的值 3 个字符起就脱敏。
 - **快照不含被忽略的文件。** `.gitignore` 忽略的文件、`.git/`、`.wanli/`、超过 10 MB 或读不了的文件不记录也不恢复；空目录记录不了；权限位只保留可执行位。恢复会覆盖未记录内容时拒绝执行，不会强行覆盖。
+- **`/undo` 按文件还原，不做合并。** 被撤销的回合改过的文件会整个恢复成回合改它之前的样子，之后别人对同一个文件的修改也会被盖掉（撤销前的状态记在 `restore` 事件的 `before` 快照里）；别的会话在这个回合的工具调用运行期间改的文件也会算进来。
 - **`/undo` 不回退对话，也管不到工作区之外。** bash 命令在项目外造成的改动、MCP 工具造成的外部影响都不会被撤销。
 - **子 agent 一次一个。** 一步里的多个 `task` 调用顺序执行；子 agent 用的是同一份价格表，模型不同时费用标为近似值。
 - **文件工具的路径检查和打开文件之间仍有极短的空档。** 执行时会重新解析路径，和循环授权的请求（`ctx.granted`）比对，不一致且权限引擎不直接放行就拒绝；但比对之后、打开文件之前再把路径换成符号链接仍会被跟过去。只有能同时在项目里跑命令的一方才能利用，而 bash 默认在沙箱里。

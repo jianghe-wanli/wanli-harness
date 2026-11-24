@@ -282,9 +282,15 @@ export type SessionEventBody =
       id: string
       /** True for the checkpoint taken before a user turn starts. */
       turnStart?: boolean
+      /**
+       * True when tool calls run right after this checkpoint: what the files
+       * gain up to the next checkpoint is theirs. False when nothing runs until
+       * a later one says true. Absent in logs of versions that did not record it.
+       */
+      beforeTools?: boolean
     }
   | {
-      /** The workspace files were put back as the checkpoint event `checkpointSeq` recorded them. */
+      /** The file changes of the turn that starts at checkpoint event `checkpointSeq` were undone. */
       type: 'restore'
       checkpointSeq: number
       /** Paths changed by restoring, relative to the project root; may be cut short. */
@@ -357,6 +363,20 @@ export interface Checkpointer {
    * `HarnessError('checkpoint_failed')` when it cannot.
    */
   restore(id: string): Promise<string[]>
+  /**
+   * Undoes the changes between pairs of checkpoints: every file that differs
+   * between `from` and `to` of a span is put back as the first span naming it
+   * recorded it in `from`; all other files are left alone. `to` left out means
+   * the workspace as it is now. Returns the paths it changed, relative to the
+   * project root. Throws `HarnessError('checkpoint_failed')` when it cannot.
+   */
+  revert(spans: readonly CheckpointSpan[]): Promise<string[]>
+}
+
+/** The file changes from checkpoint `from` to checkpoint `to`. */
+export interface CheckpointSpan {
+  from: string
+  to?: string
 }
 
 // ───────────────────────── MCP ─────────────────────────

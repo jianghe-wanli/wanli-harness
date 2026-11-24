@@ -497,25 +497,46 @@ describe('runTurn', () => {
 describe('runTurn checkpoints', () => {
   const types = (session: MemorySession) => session.events().map((event) => event.type)
 
-  it('records the files before the turn and before each batch of tool calls', async () => {
+  const checkpoints = (session: MemorySession) =>
+    session
+      .events()
+      .flatMap((event) =>
+        event.type === 'checkpoint'
+          ? [
+              `${event.id}${event.turnStart === true ? ' turn' : ''}${event.beforeTools === true ? ' before' : ''}`,
+            ]
+          : event.type === 'message' && event.message.role === 'tool'
+            ? ['tool']
+            : [],
+      )
+
+  it('records the files before the turn and around each batch of tool calls', async () => {
     const { run, session } = setup(
       [
-        { toolCalls: [call('c1', 'echo', { text: 'a' })] },
-        { toolCalls: [call('c2', 'echo', { text: 'b' })] },
+        { toolCalls: [call('c1', 'echo', { text: 'a' }), call('c2', 'echo', { text: 'b' })] },
+        { toolCalls: [call('c3', 'echo', { text: 'c' })] },
         { text: 'done' },
       ],
-      { checkpointer: new FakeCheckpointer(['k1', 'k1', 'k2']) },
+      { checkpointer: new FakeCheckpointer(['k1', 'k1', 'k2', 'k3', 'k3']) },
     )
     await run('go')
 
-    expect(session.events().filter((event) => event.type === 'checkpoint')).toMatchObject([
-      { id: 'k1', turnStart: true },
-      { id: 'k2' },
+    // Each is logged although the files may not have changed: undo reads where tools ran from them.
+    expect(checkpoints(session)).toEqual([
+      'k1 turn',
+      'k1 before',
+      'tool',
+      'tool',
+      'k2',
+      'k3 before',
+      'tool',
+      'k3',
     ])
     expect(types(session).slice(0, 2)).toEqual(['checkpoint', 'message'])
     expect(session.messages().map((message) => message.role)).toEqual([
       'user',
       'assistant',
+      'tool',
       'tool',
       'assistant',
       'tool',
@@ -523,10 +544,53 @@ describe('runTurn checkpoints', () => {
     ])
   })
 
+  it('keeps the time a person takes to answer out of what the tools are recorded to have changed', async () => {
+    const { run, session } = setup(
+      [
+        { toolCalls: [call('c1', 'echo', { text: 'a' }), call('c2', 'echo', { text: 'ask' })] },
+        { text: 'done' },
+      ],
+      {
+        checkpointer: new FakeCheckpointer(['k1', 'k2', 'k3', 'k4', 'k5']),
+        permissions: new StaticPermissions((request) => ({
+          decision: JSON.stringify(request).includes('ask') ? 'ask' : 'allow',
+          reason: 'test',
+        })),
+      },
+    )
+    await run('go')
+
+    // k3 is taken before the person is asked, k4 once they have answered.
+    expect(checkpoints(session)).toEqual([
+      'k1 turn',
+      'k2 before',
+      'tool',
+      'k3',
+      'k4 before',
+      'tool',
+      'k5',
+    ])
+  })
+
+  it('takes no checkpoint for a tool call that does not run', async () => {
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'done' }],
+      {
+        checkpointer: new FakeCheckpointer(['k1', 'k2', 'k3']),
+        permissions: new StaticPermissions('ask'),
+        approver: staticApprover({ decision: 'deny' }),
+      },
+    )
+    await run('go')
+
+    expect(checkpoints(session)).toEqual(['k1 turn', 'tool'])
+  })
+
   it('runs the turn when no checkpoint can be taken', async () => {
     const failing = {
       save: async () => Promise.reject(new Error('disk full')),
       restore: async () => [],
+      revert: async () => [],
     }
     const { run, session } = setup(
       [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'done' }],

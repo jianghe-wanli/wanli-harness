@@ -5,6 +5,7 @@ import type {
   ChatDelta,
   ChatRequest,
   ChatResponse,
+  CheckpointSpan,
   Checkpointer,
   Compactor,
   ContextLoader,
@@ -106,11 +107,12 @@ export class MemorySession implements Session {
   }
 }
 
-/** Hands out the scripted ids in order, then `undefined`; records what was restored. */
+/** Hands out the scripted ids in order, then `undefined`; records what was restored and reverted. */
 export class FakeCheckpointer implements Checkpointer {
   readonly restored: string[] = []
+  readonly reverted: CheckpointSpan[][] = []
   readonly #ids: Array<string | undefined>
-  /** Paths `restore` reports as changed. */
+  /** Paths `restore` and `revert` report as changed. */
   files: string[] = []
 
   constructor(ids: Array<string | undefined> = []) {
@@ -123,6 +125,11 @@ export class FakeCheckpointer implements Checkpointer {
 
   async restore(id: string): Promise<string[]> {
     this.restored.push(id)
+    return this.files
+  }
+
+  async revert(spans: readonly CheckpointSpan[]): Promise<string[]> {
+    this.reverted.push([...spans])
     return this.files
   }
 }

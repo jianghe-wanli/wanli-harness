@@ -71,6 +71,24 @@ async function waitFor(condition: () => boolean, withinMs = 5000): Promise<void>
 }
 
 describe('undo', () => {
+  it('leaves alone what was changed after the turn by somebody else', async () => {
+    await writeFile(join(project, 'a.txt'), 'before\n')
+    await writeFile(join(project, 'other.txt'), 'one\n')
+    const app = await createApp(options(rewriteFile))
+    const session = await app.newSession()
+    await app.run(session, 'change a.txt')
+    await writeFile(join(project, 'other.txt'), 'two\n')
+    await writeFile(join(project, 'new.txt'), 'new\n')
+
+    expect(await app.undo(session)).toEqual({ files: ['a.txt'] })
+
+    expect(await readFile(join(project, 'a.txt'), 'utf8')).toBe('before\n')
+    expect(await readFile(join(project, 'other.txt'), 'utf8')).toBe('two\n')
+    expect(await readFile(join(project, 'new.txt'), 'utf8')).toBe('new\n')
+    await session.close()
+    await app.close()
+  })
+
   it('puts the files of the last turn back and tells the model', async () => {
     await writeFile(join(project, 'a.txt'), 'before\n')
     const app = await createApp(options(rewriteFile))

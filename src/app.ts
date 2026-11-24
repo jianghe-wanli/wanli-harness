@@ -4,7 +4,7 @@ import { createContextLoader } from './context/index.ts'
 import { loadConfig, type Config, type ConfigOverrides, type Paths } from './core/config.ts'
 import { answerUnansweredCalls, runTurn, type RunOptions } from './core/loop.ts'
 import { ToolRegistry } from './core/tool.ts'
-import { undoTarget } from './core/undo.ts'
+import { undoSpans, undoTarget } from './core/undo.ts'
 import type {
   Approver,
   Checkpointer,
@@ -185,7 +185,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         // Restoring changes the workspace: refuse before that when another process owns the session.
         await session.claim()
         const before = await checkpointer.save()
-        const files = await checkpointer.restore(target.id)
+        const files = await checkpointer.revert(undoSpans(session.events(), target))
         await answerUnansweredCalls(session)
         await session.append({
           type: 'restore',
@@ -201,7 +201,7 @@ export async function createApp(options: AppOptions): Promise<App> {
             message: {
               role: 'user',
               content: [
-                'The user undid the file changes of your last turn: the workspace files are back as they were before it.',
+                'The user undid the file changes of your last turn: the files it changed are back as they were before it.',
                 `Files put back: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
                 'Read a file again before you edit it. Do not redo the changes unless asked.',
               ].join('\n'),

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import {
   access,
@@ -12,7 +13,7 @@ import {
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { HarnessError, errorMessage } from '../core/errors.ts'
-import type { Checkpointer } from '../core/types.ts'
+import type { CheckpointSpan, Checkpointer } from '../core/types.ts'
 import { SAFE_CONFIG, createGit, type Git, type GitResult } from './git.ts'
 
 export interface CheckpointerOptions {
@@ -428,19 +429,85 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
     }
   }
 
-  const restore = async (id: string): Promise<string[]> => {
+  const mustBeCheckpoint = async (id: string): Promise<void> => {
     if (!ID_PATTERN.test(id)) throw failed(`"${id}" is not a checkpoint id.`)
+    const type = await git.run(['cat-file', '-t', id], { timeoutMs: RESTORE_TIMEOUT_MS })
+    if (type.spawnError !== undefined) {
+      throw new GitFailure(`git could not be started (${errorMessage(type.spawnError)})`)
+    }
+    if (type.code !== 0 || type.stdout.trim() !== 'tree') {
+      throw failed(`Checkpoint ${id} does not exist for this project.`)
+    }
+  }
+
+  const restore = (id: string): Promise<string[]> =>
+    restoring('all', async () => {
+      await mustBeCheckpoint(id)
+      return id
+    })
+
+  const revert = (spans: readonly CheckpointSpan[]): Promise<string[]> =>
+    restoring('differing', async (current, deadline) => {
+      for (const span of spans) {
+        await mustBeCheckpoint(span.from)
+        if (span.to !== undefined) await mustBeCheckpoint(span.to)
+      }
+      const raw = (from: string, to: string): Promise<RawChange[]> =>
+        must(['diff-tree', '-r', '-z', '--no-renames', '--raw', '--no-abbrev', from, to], {
+          deadline,
+        }).then(parseRaw)
+      /** For each path, the checkpoint of the first span that changed it. */
+      const source = new Map<string, string>()
+      for (const span of spans) {
+        for (const change of await raw(span.from, span.to ?? current)) {
+          if (!source.has(change.path)) source.set(change.path, span.from)
+        }
+      }
+      let entries = ''
+      for (const from of new Set(source.values())) {
+        for (const change of await raw(current, from)) {
+          if (source.get(change.path) !== from) continue
+          entries += `${change.mode === '000000' ? '0' : change.mode} ${change.object}\t${change.path}\0`
+        }
+      }
+      if (entries === '') return current
+      // Worked out in an index of its own: the real one has to keep saying what is in the workspace.
+      // Its name is this call's alone: another session may be undoing in this store right now.
+      const indexFile = join(storeDir, `wanli-revert-index-${randomUUID()}`)
+      let tree: string
+      try {
+        await must(['read-tree', current], { indexFile, deadline })
+        await must(['update-index', '-z', '--index-info'], { indexFile, input: entries, deadline })
+        tree = (await must(['write-tree'], { indexFile, deadline })).trim()
+      } finally {
+        await rm(indexFile, { force: true }).catch(() => undefined)
+        await rm(`${indexFile}.lock`, { force: true }).catch(() => undefined)
+      }
+      // Git makes room for a file by dropping what lies below its name, and the other way round.
+      const dropped = (await raw(current, tree)).find((change) => !source.has(change.path))
+      if (dropped !== undefined) {
+        throw failed(
+          `Cannot undo: ${display(dropped.path)} was made after the turn and is in the way of a file to put back. Move it away and undo again.`,
+        )
+      }
+      return tree
+    })
+
+  /**
+   * Makes the workspace match the tree `target` resolves to, given the tree of
+   * the workspace as it is, and returns the paths that changed. `all` also
+   * rewrites a file that changed since that tree was taken; `differing` writes
+   * only where the two trees differ and gives up when such a file has changed.
+   */
+  const restoring = async (
+    scope: 'all' | 'differing',
+    target: (current: string, deadline: number) => Promise<string>,
+  ): Promise<string[]> => {
     try {
       const deadline = Date.now() + RESTORE_TIMEOUT_MS
       await init(deadline)
-      const type = await git.run(['cat-file', '-t', id], { timeoutMs: RESTORE_TIMEOUT_MS })
-      if (type.spawnError !== undefined) {
-        throw new GitFailure(`git could not be started (${errorMessage(type.spawnError)})`)
-      }
-      if (type.code !== 0 || type.stdout.trim() !== 'tree') {
-        throw failed(`Checkpoint ${id} does not exist for this project.`)
-      }
       const current = await stage(deadline)
+      const id = await target(current, deadline)
       if (current === id) return []
       const changes = parseNameStatus(
         await must(['diff-tree', '-r', '-z', '--no-renames', '--name-status', current, id], {
@@ -454,7 +521,12 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
         const info = await lstatOrUndefined(absolute(change.path))
         if (info !== undefined && info.isFile()) modes.set(change.path, info.mode & 0o777)
       }
-      await must(['read-tree', '--reset', '-u', id], { deadline })
+      await must(
+        scope === 'all'
+          ? ['read-tree', '--reset', '-u', id]
+          : ['read-tree', '-m', '-u', current, id],
+        { deadline },
+      )
       // Git keeps only the executable bit; a rewritten file keeps the other bits it had.
       for (const [path, before] of modes) {
         const info = await lstatOrUndefined(absolute(path))
@@ -529,6 +601,7 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
   return {
     save: () => serial(save),
     restore: (id) => serial(() => restore(id)),
+    revert: (spans) => serial(() => revert(spans)),
   }
 }
 
@@ -539,6 +612,24 @@ interface Change {
 
 function failed(message: string, cause?: unknown): HarnessError {
   return new HarnessError('checkpoint_failed', message, cause !== undefined ? { cause } : undefined)
+}
+
+interface RawChange {
+  /** Mode and object of the path on the right-hand side; mode `000000` when it is absent there. */
+  mode: string
+  object: string
+  path: string
+}
+
+function parseRaw(out: string): RawChange[] {
+  const fields = splitZ(out)
+  const changes: RawChange[] = []
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, mode, , object] = (fields[i] as string).split(' ')
+    if (mode === undefined || object === undefined) continue
+    changes.push({ mode, object, path: fields[i + 1] as string })
+  }
+  return changes
 }
 
 function parseNameStatus(out: string): Change[] {

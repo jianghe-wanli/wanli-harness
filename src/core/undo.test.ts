@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MemorySession } from '../testing/fakes.ts'
 import { costOf } from './tokens.ts'
-import { undoTarget } from './undo.ts'
+import { undoSpans, undoTarget } from './undo.ts'
 
 describe('undoTarget', () => {
   it('is the checkpoint taken before the latest turn', async () => {
@@ -48,5 +48,140 @@ describe('costOf', () => {
   it('is unknown when no price is configured', () => {
     const none = { ...pricing, inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0 }
     expect(costOf({ inputTokens: 10, outputTokens: 10 }, none)).toBeUndefined()
+  })
+})
+
+describe('undoSpans', () => {
+  it('is what changed between a checkpoint before tool calls and the next checkpoint', async () => {
+    const session = new MemorySession()
+    const start = await session.append({
+      type: 'checkpoint',
+      id: 'a',
+      turnStart: true,
+      beforeTools: false,
+    })
+    // Somebody else changed files while the model was answering.
+    await session.append({ type: 'checkpoint', id: 'b', beforeTools: true })
+    await session.append({ type: 'checkpoint', id: 'c', beforeTools: false })
+    // And again while a person was deciding on the next call.
+    await session.append({ type: 'checkpoint', id: 'd', beforeTools: true })
+    await session.append({ type: 'checkpoint', id: 'e', beforeTools: false })
+    // Tools that changed nothing.
+    await session.append({ type: 'checkpoint', id: 'e', beforeTools: true })
+    await session.append({ type: 'checkpoint', id: 'e', beforeTools: false })
+    await session.append({ type: 'checkpoint', id: 'f', turnStart: true, beforeTools: false })
+    await session.append({ type: 'checkpoint', id: 'f', beforeTools: true })
+    await session.append({ type: 'checkpoint', id: 'g', beforeTools: false })
+
+    expect(undoSpans(session.events(), { id: 'a', seq: start.seq })).toEqual([
+      { from: 'b', to: 'c' },
+      { from: 'd', to: 'e' },
+    ])
+  })
+
+  it('is empty when the run died before a tool call ran, and reaches up to now once one had started', async () => {
+    const session = new MemorySession()
+    const start = await session.append({
+      type: 'checkpoint',
+      id: 'a',
+      turnStart: true,
+      beforeTools: false,
+    })
+    await session.append({
+      type: 'message',
+      message: {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c', name: 't', arguments: '{}' }],
+      },
+    })
+    const target = { id: 'a', seq: start.seq }
+    // Killed while a person was asked: nothing ran, whatever changed since is somebody else's.
+    expect(undoSpans(session.events(), target)).toEqual([])
+
+    // Killed while the call ran, before its result could be logged.
+    await session.append({ type: 'checkpoint', id: 'b', beforeTools: true })
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'b' }])
+
+    // The next turn closes it.
+    await session.append({ type: 'checkpoint', id: 'c', turnStart: true, beforeTools: false })
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'b', to: 'c' }])
+  })
+})
+
+describe('undoSpans for a turn logged before checkpoints said whether tool calls follow', () => {
+  const tool = {
+    type: 'message',
+    message: { role: 'tool', toolCallId: 'c', name: 't', content: '' },
+  } as const
+
+  it('is one span per batch of tool calls, leaving out what changed between them', async () => {
+    const session = new MemorySession()
+    const start = await session.append({ type: 'checkpoint', id: 'a', turnStart: true })
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'b' })
+    // Somebody else changed files while the model was answering.
+    await session.append({ type: 'checkpoint', id: 'c' })
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'd' })
+    await session.append({ type: 'checkpoint', id: 'e', turnStart: true })
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'f' })
+
+    expect(undoSpans(session.events(), { id: 'a', seq: start.seq })).toEqual([
+      { from: 'a', to: 'b' },
+      { from: 'c', to: 'd' },
+    ])
+  })
+
+  it('is empty for a turn whose tools changed nothing, or that ran none', async () => {
+    const session = new MemorySession()
+    const first = await session.append({ type: 'checkpoint', id: 'a', turnStart: true })
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'a' })
+    const second = await session.append({ type: 'checkpoint', id: 'b', turnStart: true })
+
+    expect(undoSpans(session.events(), { id: 'a', seq: first.seq })).toEqual([])
+    expect(undoSpans(session.events(), { id: 'b', seq: second.seq })).toEqual([])
+  })
+
+  it('spans up to now when the run died before a tool call was answered', async () => {
+    const session = new MemorySession()
+    const start = await session.append({ type: 'checkpoint', id: 'a', turnStart: true })
+    await session.append({
+      type: 'message',
+      message: {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'c', name: 't', arguments: '{}' }],
+      },
+    })
+    const target = { id: 'a', seq: start.seq }
+    // The call may have changed files before its result could be logged.
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'a' }])
+
+    await session.append({ type: 'checkpoint', id: 'b' })
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'b' }])
+
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'c' })
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'b', to: 'c' }])
+  })
+
+  it('ends a batch that was cut short at the next turn, or now when there is none', async () => {
+    const session = new MemorySession()
+    const start = await session.append({ type: 'checkpoint', id: 'a', turnStart: true })
+    await session.append(tool)
+    await session.append({ type: 'checkpoint', id: 'b' })
+    await session.append({ type: 'checkpoint', id: 'c' })
+    await session.append(tool)
+    const target = { id: 'a', seq: start.seq }
+    expect(undoSpans(session.events(), target)).toEqual([{ from: 'a', to: 'b' }, { from: 'c' }])
+
+    await session.append({ type: 'checkpoint', id: 'd', turnStart: true })
+    expect(undoSpans(session.events(), target)).toEqual([
+      { from: 'a', to: 'b' },
+      { from: 'c', to: 'd' },
+    ])
   })
 })
