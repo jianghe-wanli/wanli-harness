@@ -657,8 +657,18 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
     turn.running = isLast && live.running
     for (const row of turn.rows.values()) {
       const done = row.state === 'done' || row.state === 'error'
-      const liveDuration = live.durations[row.id]
-      if (liveDuration !== undefined) row.durationMs = liveDuration
+      // tool_end includes approval wait; prefer the log's execution span once confirmed.
+      if (row.durationMs === undefined) {
+        const liveDuration = live.durations[row.id]
+        if (liveDuration !== undefined) {
+          row.durationMs = liveDuration
+          for (const command of turn.commands) {
+            if (command.id === row.id && command.durationMs === undefined) {
+              command.durationMs = liveDuration
+            }
+          }
+        }
+      }
       const nested = live.subs[row.id]
       if (row.sub && nested) {
         row.sub.steps = 0
