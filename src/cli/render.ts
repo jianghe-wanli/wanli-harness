@@ -1,5 +1,6 @@
 import type { AgentEvent, ToolCall, ToolResult, TurnEndReason } from '../core/types.ts'
 import { summarizeRequest } from './approval.ts'
+import { createMarkdownStream } from './markdown.ts'
 import type { Printer } from './printer.ts'
 import { formatDuration, oneLine, sanitize, type Style } from './style.ts'
 
@@ -108,11 +109,21 @@ export function createSubagentTracker(): {
   }
 }
 
+export interface Renderer {
+  (event: AgentEvent): void
+  /** Flushes any buffered Markdown or open reasoning block (e.g., on mid-stream abort/error). */
+  flush(): void
+}
+
 /** Turns loop events into terminal output. */
-export function createRenderer(options: RendererOptions): (event: AgentEvent) => void {
+export function createRenderer(options: RendererOptions): Renderer {
   const { out, style, showText, transient } = options
+  const rich = style.enabled
+  const md = rich ? createMarkdownStream((text) => out.write(text), style) : undefined
   let streamed = false
   let reasoning = false
+  let reasoningAtLineStart = true
+  let skipLeadingTextNewlines = false
   let placeholder = false
   /** Model requests seen per call that runs a subagent. */
   const subagentSteps = new Map<string, number>()
@@ -126,10 +137,78 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
     out.atLineStart = true
   }
 
-  const endReasoning = (): void => {
+  const flushText = (): void => {
+    md?.flush()
+  }
+
+  const endReasoning = (withGap = false): void => {
     if (!reasoning) return
     reasoning = false
-    out.freshLine()
+    if (!rich) {
+      out.freshLine()
+      return
+    }
+    if (!reasoningAtLineStart) out.write('\n')
+    out.line(style.dim('└─'))
+    reasoningAtLineStart = true
+    if (withGap) {
+      out.write('\n')
+      skipLeadingTextNewlines = true
+    }
+  }
+
+  const writeReasoning = (text: string): void => {
+    if (!rich) {
+      reasoning = true
+      out.write(style.dim(text))
+      return
+    }
+    let body = text
+    if (!reasoning) {
+      if (body.replace(/\n/g, '') === '') return
+      flushText()
+      body = body.replace(/^\n+/, '')
+      reasoning = true
+      reasoningAtLineStart = true
+      out.line(style.dim('┌─ thinking'))
+    }
+    const lines = body.split('\n')
+    for (let i = 0; i < lines.length; i++) {
+      const segment = lines[i] ?? ''
+      if (segment !== '') {
+        if (reasoningAtLineStart) {
+          out.write(style.dim('│ '))
+          reasoningAtLineStart = false
+        }
+        out.write(style.dim(segment))
+      }
+      if (i < lines.length - 1) {
+        if (reasoningAtLineStart) out.write(style.dim('│'))
+        out.write('\n')
+        reasoningAtLineStart = true
+      }
+    }
+  }
+
+  const writeText = (text: string): void => {
+    if (!rich || md === undefined) {
+      endReasoning()
+      streamed = true
+      out.write(text)
+      return
+    }
+    let body = text
+    if (reasoning) {
+      if (body.replace(/\n/g, '') === '') return
+      endReasoning(true)
+    }
+    if (skipLeadingTextNewlines) {
+      body = body.replace(/^\n+/, '')
+      if (body === '') return
+      skipLeadingTextNewlines = false
+    }
+    streamed = true
+    md.push(body)
   }
 
   const permissionLine = (
@@ -154,6 +233,7 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
       subagentSteps.set(key, 0)
       clearPlaceholder()
       endReasoning()
+      flushText()
       out.line(`${'  '.repeat(depth - 1)}${style.cyan('▸')} ${style.bold(taskLabel(call))}`)
     }
     switch (event.type) {
@@ -189,36 +269,42 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
     }
   }
 
-  return (event) => {
+  const draw = ((event: AgentEvent): void => {
     switch (event.type) {
       case 'reasoning_delta': {
         if (!showText) return
         const text = sanitize(event.text)
         if (text === '') return
-        reasoning = true
-        out.write(style.dim(text))
+        writeReasoning(text)
         return
       }
       case 'text_delta': {
         if (!showText) return
-        endReasoning()
         const text = sanitize(event.text)
         if (text === '') return
-        streamed = true
-        out.write(text)
+        writeText(text)
         return
       }
       case 'assistant_message': {
         if (showText) {
-          endReasoning()
           // A provider that did not stream still has to be shown.
-          if (!streamed && event.message.content !== '') out.write(sanitize(event.message.content))
+          if (!streamed && event.message.content !== '') {
+            const text = sanitize(event.message.content)
+            if (text !== '') writeText(text)
+          }
+          endReasoning()
+          flushText()
           out.freshLine()
+          skipLeadingTextNewlines = false
         }
         streamed = false
         return
       }
       case 'tool_start': {
+        if (showText) {
+          endReasoning()
+          flushText()
+        }
         if (!transient) return
         out.freshLine()
         const argument = keyArgument(event.call)
@@ -228,19 +314,42 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
       }
       case 'tool_end':
         clearPlaceholder()
+        if (showText) {
+          endReasoning()
+          flushText()
+        }
         subagentSteps.delete(`1:${event.call.id}`)
         out.line(toolLine(event.call, event.result, event.durationMs, style))
         return
       case 'permission': {
         clearPlaceholder()
         const line = permissionLine(event)
-        if (line !== undefined) out.line(line)
+        if (line !== undefined) {
+          if (showText) {
+            endReasoning()
+            flushText()
+          }
+          out.line(line)
+        }
         return
       }
       case 'compaction':
+        if (showText) {
+          endReasoning()
+          flushText()
+        }
         out.line(style.dim('(context compacted)'))
         return
       case 'turn_end': {
+        if (showText) {
+          endReasoning()
+          if (md !== undefined) {
+            md.flush()
+            out.freshLine()
+          }
+          skipLeadingTextNewlines = false
+        }
+        streamed = false
         const note = stopNote(event.reason)
         if (note !== undefined) out.line(style.yellow(`[${note}]`))
         return
@@ -249,5 +358,17 @@ export function createRenderer(options: RendererOptions): (event: AgentEvent) =>
         nested(event.call, event.event, 1)
         return
     }
+  }) as Renderer
+
+  draw.flush = (): void => {
+    if (showText) {
+      endReasoning()
+      flushText()
+      out.freshLine()
+    }
+    skipLeadingTextNewlines = false
+    streamed = false
   }
+
+  return draw
 }
