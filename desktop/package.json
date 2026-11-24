@@ -4,6 +4,7 @@
   "private": true,
   "description": "Desktop interface of wanli-harness.",
   "type": "module",
+  "license": "MIT",
   "main": "out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
