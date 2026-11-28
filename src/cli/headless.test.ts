@@ -95,6 +95,7 @@ describe('headless mode (-p)', () => {
 
     const lines = t.out().split('\n')
     expect(lines.pop()).toBe('')
+    expect(JSON.parse(lines.pop() ?? '')).toMatchObject({ type: 'result', text: 'ok' })
     const events = lines.map((line) => JSON.parse(line) as AgentEvent)
     expect(events.map((event) => event.type)).toEqual([
       'text_delta',
@@ -150,14 +151,14 @@ describe('headless mode (-p)', () => {
     expect(t.out()).toBe('')
   })
 
-  it('exits 1 and says why when the turn stops at a limit', async () => {
+  it('exits 3 and says why when the turn stops at a limit', async () => {
     const t = cli({
       config: (config) => {
         config.limits.maxSteps = 1
       },
       steps: [{ text: 'working', toolCalls: [call('c1', 'bash', { command: 'ls' })] }],
     })
-    expect(await t.run(['-p', 'go'])).toBe(1)
+    expect(await t.run(['-p', 'go'])).toBe(3)
     expect(t.err()).toContain('step limit reached')
   })
 
