@@ -90,7 +90,7 @@ src/testing/      测试用内存替身
 
 `createProvider(options): LLMProvider` —— OpenAI 兼容的 `/chat/completions`。
 
-- 始终流式请求（`stream: true`，并请求 usage）；按 `index` 组装工具调用增量；缺失的工具调用 id 自行生成。
+- 始终流式请求（`stream: true`，并请求 usage）；`max_tokens` 取请求的 `maxOutputTokens`，没有给就用 `provider.maxOutputTokens`；按 `index` 组装工具调用增量；缺失的工具调用 id 自行生成。
 - 消息映射：`toolCalls` ↔ `tool_calls`，`toolCallId` ↔ `tool_call_id`。`reasoning`（如 DeepSeek 的 `reasoning_content`）要采集并经 `onDelta` 发出；是否回传给模型按目标接口的现行文档决定，不改内核类型。带工具调用或带文本的 assistant 消息回传 `reasoning_content`；既无文本也无工具调用的 assistant 消息不回传（有的网关对这种消息返回 HTTP 400）。
 - 用量：`inputTokens` 为含缓存的提示 token 总数；`cachedInputTokens` 兼容 OpenAI（`prompt_tokens_details.cached_tokens`）和 DeepSeek（`prompt_cache_hit_tokens`）两种字段。流里没有 usage 时用 `estimateTokens` 估算。
 - 重试：网络错误、408、429、5xx，指数退避加抖动，遵守 `Retry-After`，最多 `maxRetries` 次。只在尚未发出任何增量时重试；已发出增量后中断则抛 `ProviderError`（`retryable: true`）。

@@ -102,6 +102,17 @@ async function rejection(promise: Promise<unknown>): Promise<any> {
 }
 
 describe('request', () => {
+  it('uses the output limit of the request in place of the configured one', async () => {
+    const { provider, calls } = setup([textStream(), textStream()])
+
+    await provider.chat({ messages: ask.messages, maxOutputTokens: 2_500 })
+    await provider.chat({ messages: ask.messages })
+
+    expect(calls.map((call) => (call.body as { max_tokens?: number }).max_tokens)).toEqual([
+      2_500, 1_000,
+    ])
+  })
+
   it('posts a streaming chat-completions request with usage enabled', async () => {
     const { provider, calls } = setup([textStream()], {
       config: { ...config, baseUrl: 'https://llm.test/v1/', temperature: 0.2 },
