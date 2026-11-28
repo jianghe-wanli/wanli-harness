@@ -411,9 +411,9 @@ describe('compact', () => {
     // The fake reports 10 input and 5 output tokens: a window of 15 is full.
     const llm = new ScriptedLLM([{ text: '', finishReason: 'length' }, { text: 'NEVER ASKED' }], 15)
 
-    await expect(
-      createCompactor({ config: { ...config, minCompactTokens: 0 } }).compact({ session, llm }),
-    ).rejects.toThrow('provider.maxOutputTokens')
+    await expect(createCompactor({ config }).compact({ session, llm })).rejects.toThrow(
+      'provider.maxOutputTokens',
+    )
     expect(llm.requests).toHaveLength(1)
   })
 
