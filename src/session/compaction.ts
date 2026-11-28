@@ -29,7 +29,10 @@ type SummarisableEvent = MessageEvent & { message: Summarisable }
 
 /** One summary request as it was sent, rebuilt from the log. */
 export interface RebuiltSummaryRequest {
-  /** `seq` of the compaction or compaction_part event the request belongs to. */
+  /**
+   * `seq` of the event that records the request: the compaction or compaction_part
+   * event it led to, or the usage event of the reply that held no summary.
+   */
   seq: number
   level: number
   /** True when the provider refused this request as too long and a smaller one followed. */
@@ -56,10 +59,8 @@ const MIN_CAPS: Caps = { text: 400, toolResult: 200, toolArguments: 100 }
 /** Each level halves the caps and the transcript budget of the one before. */
 const MAX_DEGRADE_LEVEL = 4
 
-/** A summary request that spent its whole output limit without text is sent once more with this multiple of what it spent. */
+/** A summary request that spent its whole output limit without text is sent once more with this multiple of the limit. */
 const RETRY_OUTPUT_FACTOR = 2
-/** The retry asks for at least this much: the default `provider.maxOutputTokens`. */
-const RETRY_OUTPUT_FLOOR = 8192
 const RETRY_OUTPUT_CAP = 32_768
 
 const CUT_OFF_NOTE =
@@ -252,44 +253,55 @@ async function summarise(input: {
       }
     }
 
-    await session.append({
-      type: 'usage',
-      usage: response.usage,
-      model: llm.model,
-      source: 'compaction',
+    const record = (retryMaxOutputTokens?: number): SummaryRequestRecord => ({
+      ...(previous !== undefined ? { previousSeq: previous.seq } : {}),
+      cutSeq: firstKeptSeq,
+      level,
+      overflows,
+      contextWindow: llm.contextWindow,
+      ...(retryMaxOutputTokens !== undefined ? { retryMaxOutputTokens } : {}),
     })
+    // A reply without a summary gets no summary event: its usage event carries the request record instead.
+    const logUsage = (reply: ChatResponse, request?: SummaryRequestRecord): Promise<SessionEvent> =>
+      session.append({
+        type: 'usage',
+        usage: reply.usage,
+        model: llm.model,
+        source: 'compaction',
+        ...(request !== undefined ? { request } : {}),
+      })
+
     let retryMaxOutputTokens: number | undefined
     if (spentOnNothing(response)) {
       // A reasoning model can use the whole limit before its first word of text: give it more room once.
-      retryMaxOutputTokens = retryOutputLimit(response.usage, llm.contextWindow)
+      retryMaxOutputTokens = retryOutputLimit(response.usage, llm)
       if (retryMaxOutputTokens === undefined) {
+        await logUsage(response, record())
         throw new HarnessError('compaction_failed', outputSpentMessage(response.usage.outputTokens))
       }
-      signal?.throwIfAborted()
+      const first = response
       try {
+        signal?.throwIfAborted()
         response = await llm.chat({ messages, signal, maxOutputTokens: retryMaxOutputTokens })
       } catch (error) {
+        await logUsage(first, record())
         if (signal?.aborted || !(error instanceof HarnessError)) throw error
         throw new HarnessError(
           'compaction_failed',
-          `${outputSpentMessage(response.usage.outputTokens)} A retry with a limit of ${retryMaxOutputTokens} failed: ${error.message}`,
+          `${outputSpentMessage(first.usage.outputTokens)} A retry with a limit of ${retryMaxOutputTokens} failed: ${error.message}`,
           { cause: error },
         )
       }
-      await session.append({
-        type: 'usage',
-        usage: response.usage,
-        model: llm.model,
-        source: 'compaction',
-      })
-      if (spentOnNothing(response)) {
-        throw new HarnessError(
-          'compaction_failed',
-          `${outputSpentMessage(response.usage.outputTokens)} A retry with a limit of ${retryMaxOutputTokens} ended the same way.`,
-        )
-      }
+      await logUsage(first)
     }
     const text = response.message.content.trim()
+    await logUsage(response, text === '' ? record(retryMaxOutputTokens) : undefined)
+    if (spentOnNothing(response)) {
+      throw new HarnessError(
+        'compaction_failed',
+        `${outputSpentMessage(response.usage.outputTokens)} A retry with a limit of ${retryMaxOutputTokens} ended the same way.`,
+      )
+    }
     if (text === '') {
       throw new HarnessError(
         'compaction_failed',
@@ -298,14 +310,7 @@ async function summarise(input: {
     }
     // A cut-off summary still beats failing the turn, but the agent must know it is incomplete.
     const summary = response.finishReason === 'length' ? `${text}\n\n${CUT_OFF_NOTE}` : text
-    const request: SummaryRequestRecord = {
-      ...(previous !== undefined ? { previousSeq: previous.seq } : {}),
-      cutSeq: firstKeptSeq,
-      level,
-      overflows,
-      contextWindow: llm.contextWindow,
-      ...(retryMaxOutputTokens !== undefined ? { retryMaxOutputTokens } : {}),
-    }
+    const request = record(retryMaxOutputTokens)
     const throughSeq = old[end - 1]?.seq
     if (end >= old.length || throughSeq === undefined) {
       const body: SessionEventBody = {
@@ -338,13 +343,19 @@ function spentOnNothing(response: ChatResponse): boolean {
 }
 
 /**
- * Output limit for the one retry of a summary request that spent `usage.outputTokens`
- * without text, or `undefined` when the context window leaves no room for a larger one.
+ * Output limit for the one retry of a summary request that spent its limit without
+ * text: twice the limit it had, or `undefined` when that cannot be more than it had.
  */
-function retryOutputLimit(usage: Usage, contextWindow: number): number | undefined {
-  const wanted = Math.max(RETRY_OUTPUT_FLOOR, usage.outputTokens * RETRY_OUTPUT_FACTOR)
-  const limit = Math.min(wanted, RETRY_OUTPUT_CAP, Math.floor(contextWindow - usage.inputTokens))
-  return limit > usage.outputTokens ? limit : undefined
+function retryOutputLimit(usage: Usage, llm: LLMProvider): number | undefined {
+  // The reported output tokens stand in for a limit the provider does not tell; they
+  // can also exceed it when they are an estimate.
+  const first = llm.maxOutputTokens ?? usage.outputTokens
+  const limit = Math.min(
+    RETRY_OUTPUT_CAP,
+    Math.floor(llm.contextWindow - usage.inputTokens),
+    RETRY_OUTPUT_FACTOR * Math.max(first, usage.outputTokens),
+  )
+  return limit > first ? limit : undefined
 }
 
 /** For a summary request whose whole output budget went on reasoning, leaving no text. */
@@ -389,16 +400,18 @@ function buildRequest(
 }
 
 /**
- * Rebuilds, from the log alone, every summary request behind the `compaction`
- * and `compaction_part` events in `events`, in the order they were sent.
- * Events without a readable `request` record (logs of older versions) are
- * left out.
+ * Rebuilds, from the log alone, every summary request that got a reply, in the
+ * order they were sent: those behind the `compaction` and `compaction_part`
+ * events in `events`, and those whose reply held no summary, recorded on their
+ * usage event. Events without a readable `request` record (logs of older
+ * versions) are left out.
  */
 export function rebuildSummaryRequests(events: readonly SessionEvent[]): RebuiltSummaryRequest[] {
   const bySeq = new Map(events.map((event) => [event.seq, event]))
   const rebuilt: RebuiltSummaryRequest[] = []
   for (const event of events) {
-    if (event.type !== 'compaction' && event.type !== 'compaction_part') continue
+    const failed = event.type === 'usage' && event.source === 'compaction'
+    if (!failed && event.type !== 'compaction' && event.type !== 'compaction_part') continue
     const record = requestRecord(event)
     if (record === undefined) continue
     let previous: SummaryEvent | undefined
@@ -438,7 +451,7 @@ export function rebuildSummaryRequests(events: readonly SessionEvent[]): Rebuilt
   return rebuilt
 }
 
-function requestRecord(event: SummaryEvent): SummaryRequestRecord | undefined {
+function requestRecord(event: SessionEvent): SummaryRequestRecord | undefined {
   const value: unknown = (event as { request?: unknown }).request
   if (typeof value !== 'object' || value === null) return undefined
   const { previousSeq, cutSeq, level, overflows, contextWindow, retryMaxOutputTokens } =
