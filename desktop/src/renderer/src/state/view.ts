@@ -92,6 +92,10 @@ export interface TurnView {
   undone: boolean
   /** True for the turn `session/undo` would undo next. */
   undoable: boolean
+  /** `uptoSeq` of a `session/fork` that keeps everything before this turn; absent for a turn the log does not start. */
+  forkSeq?: number
+  /** True when `session/fork` can also put the files back as they were before this turn. */
+  restorable: boolean
 }
 
 export interface Snapshot {
@@ -150,6 +154,7 @@ export interface Overlay {
 }
 
 const EMPTY_REMINDER_HEAD = 'Your last reply had no text and no tool call.'
+const UNDO_NOTE_HEAD = 'The user undid the file changes of your last turn'
 
 function parseArgs(raw: string): Record<string, unknown> {
   try {
@@ -454,7 +459,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
   let reminded = false
   let n = 0
 
-  const startTurn = (user: string, ts: string): Draft => {
+  const startTurn = (user: string, ts: string, seq?: number): Draft => {
     const turn: Draft = {
       key: `t${turns.length + 1}`,
       index: turns.length + 1,
@@ -470,10 +475,12 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
       commands: [],
       undone: false,
       undoable: false,
+      restorable: false,
       rows: new Map(),
       lastTs: ts,
       permissions: [],
       ...(checkpoint ? { checkpointSeq: checkpoint.seq } : {}),
+      ...(seq !== undefined ? { forkSeq: (checkpoint?.seq ?? seq) - 1 } : {}),
       ...(priced ? { cost: 0 } : {}),
     }
     checkpoint = undefined
@@ -500,7 +507,8 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
         const message = event.message
         if (message.role === 'user') {
           // Two user messages are written by the harness, not typed by the person.
-          const undoNote = previous?.type === 'restore'
+          const undoNote =
+            previous?.type === 'restore' && message.content.startsWith(UNDO_NOTE_HEAD)
           const reminder =
             lastAssistantEmpty &&
             !reminded &&
@@ -512,7 +520,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
             break
           }
           reminded = false
-          startTurn(message.content, event.ts)
+          startTurn(message.content, event.ts, event.seq)
         } else if (message.role === 'assistant') {
           const t = current(event.ts)
           lastAssistantEmpty = message.content.trim() === '' && !message.toolCalls?.length
@@ -721,6 +729,21 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
     ? active.findLast((t) => t.checkpointSeq !== undefined)
     : undefined
   if (undoTarget && !live.running) undoTarget.undoable = true
+  // Going back to before a turn undoes it and every later one: each needs its checkpoint.
+  let restorable = info.checkpoints
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i]
+    if (!turn) continue
+    restorable = restorable && turn.checkpointSeq !== undefined
+    const cut = turn.forkSeq
+    // An undo after this point that reached back before it cannot be taken back.
+    const undone =
+      cut !== undefined &&
+      log.some(
+        (e) => e.type === 'restore' && e.files.length > 0 && e.seq > cut && e.checkpointSeq <= cut,
+      )
+    turn.restorable = restorable && cut !== undefined && !undone
+  }
 
   const files: FileChange[] = []
   if (last && !last.undone) for (const file of last.files) files.push(file)

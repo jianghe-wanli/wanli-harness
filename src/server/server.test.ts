@@ -378,7 +378,7 @@ describe('turn/run', () => {
     }
   })
 
-  it('refuses a second turn, undo and compaction while one runs', async () => {
+  it('refuses a second turn, undo, compaction and fork while one runs', async () => {
     const server = startServer(fakeWorld({ steps: [hang] }))
     await server.start()
     const turn = server.request('turn/run', { input: 'first' })
@@ -386,6 +386,7 @@ describe('turn/run', () => {
     expect((await server.failure('turn/run', { input: 'second' })).code).toBe('busy')
     expect((await server.failure('session/undo', {})).code).toBe('busy')
     expect((await server.failure('session/compact', {})).code).toBe('busy')
+    expect((await server.failure('session/fork', {})).code).toBe('busy')
     expect(await server.request('status/get', {})).toMatchObject({ sandbox: { active: true } })
     await server.request('turn/abort', {})
     expect(await turn).toMatchObject({ reason: 'aborted' })
