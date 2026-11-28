@@ -40,6 +40,29 @@ describe('htmlToMarkdown', () => {
     )
   })
 
+  it('leaves trailing spaces and blank lines inside code alone', () => {
+    expect(md('<p>a   </p><pre>s = """x  \n\n\n\ny"""</pre>')).toBe(
+      'a\n\n```\ns = """x  \n\n\n\ny"""\n```',
+    )
+  })
+
+  it('resolves links against the first base element', () => {
+    const html =
+      '<base href="/v2/docs/"><base href="https://other.example.test/"><a href="api.html">API</a>'
+    const at = 'https://docs.example.test/guide/index.html'
+    expect(md(html, at)).toBe('[API](https://docs.example.test/v2/docs/api.html)')
+    expect(md('<base href="javascript:1"><a href="b.html">B</a>', at)).toBe(
+      '[B](https://docs.example.test/guide/b.html)',
+    )
+  })
+
+  it('handles long runs of spaces inside code quickly', () => {
+    const started = Date.now()
+    const { text } = htmlToMarkdown(`<pre>${' '.repeat(300_000)}x</pre>`)
+    expect(text.length).toBeGreaterThan(300_000)
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
   it('writes simple tables and quotes', () => {
     expect(md('<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>')).toBe(
       '| A | B |\n| --- | --- |\n| 1 | 2 |',

@@ -185,6 +185,17 @@ interface TableState {
   inRow: boolean
 }
 
+/** Drops trailing spaces and tabs line by line, in one pass: a regex with `+$` rescans long runs. */
+function tidy(text: string): string {
+  const lines = text.split('\n')
+  for (const [index, line] of lines.entries()) {
+    let end = line.length
+    while (end > 0 && (line[end - 1] === ' ' || line[end - 1] === '\t')) end -= 1
+    if (end < line.length) lines[index] = line.slice(0, end)
+  }
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n')
+}
+
 /**
  * Turns HTML into Markdown-like text for a reader: headings, paragraphs, lists, links, code
  * blocks, simple tables. It is a tolerant single pass over the tags, not a browser: scripts and
@@ -201,6 +212,10 @@ export function htmlToMarkdown(html: string, base?: URL): { title?: string; text
   let at = 0
   let quotes = 0
   let title: string | undefined
+  let linkBase = base
+  let baseSeen = false
+  let preStart = 0
+  const preSpans: [number, number][] = []
   const lists: ListState[] = []
   const tables: TableState[] = []
   const links: { href: string | undefined; mark: number }[] = []
@@ -288,6 +303,7 @@ export function htmlToMarkdown(html: string, base?: URL): { title?: string; text
       breakLines(2)
       write('```')
       out += '\n'
+      if (pre === 0) preStart = out.length
       pre += 1
       // The line break that often follows the tag is not part of the code.
       if (html[at] === '\n') at += 1
@@ -297,12 +313,24 @@ export function htmlToMarkdown(html: string, base?: URL): { title?: string; text
       if (pre === 0) write('**', true)
     } else if (name === 'em' || name === 'i') {
       if (pre === 0) write('*', true)
+    } else if (name === 'base') {
+      // As in a browser, only the first <base href> counts.
+      const raw = attribute(attrs, 'href')
+      if (!baseSeen && raw !== undefined && raw.trim() !== '') {
+        baseSeen = true
+        try {
+          const url = new URL(raw.trim(), base)
+          if (url.protocol === 'http:' || url.protocol === 'https:') linkBase = url
+        } catch {
+          // An unusable base leaves links resolved against the page.
+        }
+      }
     } else if (name === 'a') {
       const raw = attribute(attrs, 'href')
       let href: string | undefined
       if (raw !== undefined && raw !== '' && !raw.startsWith('#') && pre === 0) {
         try {
-          const url = new URL(raw, base)
+          const url = new URL(raw, linkBase)
           if (url.protocol === 'http:' || url.protocol === 'https:' || url.protocol === 'mailto:') {
             href = url.href
           }
@@ -364,6 +392,7 @@ export function htmlToMarkdown(html: string, base?: URL): { title?: string; text
     } else if (name === 'pre') {
       if (pre === 0) return
       pre -= 1
+      if (pre === 0) preSpans.push([preStart, out.length])
       if (!out.endsWith('\n')) out += '\n'
       out += '```'
       lineStart = false
@@ -458,9 +487,14 @@ export function htmlToMarkdown(html: string, base?: URL): { title?: string; text
   }
   for (let left = pre; left > 0; left -= 1) close('pre')
 
-  const cleaned = out
-    .replace(/[ \t]+$/gm, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
+  // Code keeps its spaces and blank lines; everything else loses trailing spaces and extra blank lines.
+  let cleaned = ''
+  let from = 0
+  const end: [number, number] = [out.length, out.length]
+  for (const [start, stop] of [...preSpans, end]) {
+    cleaned += tidy(out.slice(from, start)) + out.slice(start, stop)
+    from = stop
+  }
+  cleaned = cleaned.trim()
   return { ...(title !== undefined ? { title } : {}), text: cleaned }
 }
