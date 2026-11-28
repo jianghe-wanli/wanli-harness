@@ -122,7 +122,13 @@ describe('Windows drives of a WSL host', () => {
     const projectRoot = tempDir()
     const built = buildBwrapArgs(
       {
-        sandbox: { mode: 'workspace-write', network: true, writableRoots: [], readableRoots: [] },
+        sandbox: {
+          mode: 'workspace-write',
+          network: true,
+          writableRoots: [],
+          readableRoots: [],
+          allowedDomains: [],
+        },
         projectRoot,
         home: tempDir('wanli-home-'),
       },
@@ -163,7 +169,13 @@ describe('bubblewrap arguments on a WSL host', () => {
     const interopDir = join(tempDir('.wsl-', join(process.cwd(), 'node_modules')), 'WSL')
     mkdirSync(interopDir)
     return {
-      sandbox: { mode: 'workspace-write', network, writableRoots: [], readableRoots: [] },
+      sandbox: {
+        mode: 'workspace-write',
+        network,
+        writableRoots: [],
+        readableRoots: [],
+        allowedDomains: [],
+      },
       projectRoot: tempDir(),
       home: tempDir('wanli-home-'),
       interopDir,
@@ -226,6 +238,7 @@ describe('platforms without a sandbox backend', () => {
         network: false,
         writableRoots: [],
         readableRoots: [],
+        allowedDomains: [],
       },
       projectRoot: '/project',
       home: '/home',

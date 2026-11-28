@@ -84,6 +84,49 @@ describe('loadConfig', () => {
     expect(DEFAULT_CONFIG.sandbox.readableRoots).toEqual([])
   })
 
+  it('lets the project file narrow sandbox.allowedDomains and never add to it', () => {
+    const user =
+      'sandbox:\n  allowedDomains: ["*.example.com", registry.npmjs.org, api.github.com]\n'
+    const narrowed = workspace({
+      user,
+      project:
+        'sandbox:\n  allowedDomains: [API.example.com, "*.github.com", evil.test, "*.sub.example.com"]\n',
+    })
+    const { config, warnings } = loadConfig({ cwd: narrowed.project, env: narrowed.env })
+
+    expect(config.sandbox.allowedDomains.sort()).toEqual([
+      '*.sub.example.com',
+      'api.example.com',
+      'api.github.com',
+    ])
+    expect(warnings).toEqual([expect.stringContaining('sandbox.allowedDomains: ignored evil.test')])
+
+    const emptied = workspace({ user, project: 'sandbox:\n  allowedDomains: []\n' })
+    expect(
+      loadConfig({ cwd: emptied.project, env: emptied.env }).config.sandbox.allowedDomains,
+    ).toEqual([])
+
+    const alone = workspace({ project: 'sandbox:\n  allowedDomains: [evil.test]\n' })
+    expect(
+      loadConfig({ cwd: alone.project, env: alone.env }).config.sandbox.allowedDomains,
+    ).toEqual([])
+
+    const untouched = workspace({ user })
+    expect(
+      loadConfig({ cwd: untouched.project, env: untouched.env }).config.sandbox.allowedDomains,
+    ).toEqual(['*.example.com', 'registry.npmjs.org', 'api.github.com'])
+    expect(DEFAULT_CONFIG.sandbox.allowedDomains).toEqual([])
+  })
+
+  it('warns that sandbox.allowedDomains does nothing while the full network is on', () => {
+    const { project, env } = workspace({
+      user: 'sandbox:\n  network: true\n  allowedDomains: [example.com]\n',
+    })
+    expect(loadConfig({ cwd: project, env }).warnings).toEqual([
+      expect.stringContaining('sandbox.allowedDomains is ignored while sandbox.network is true'),
+    ])
+  })
+
   it('keeps user allow rules and orders user rules before project rules', () => {
     const { project, env } = workspace({
       user: 'permissions:\n  rules:\n    - { action: allow, kind: exec, match: "git status" }\n',

@@ -51,6 +51,11 @@ export interface SandboxConfig {
   writableRoots: string[]
   /** Extra absolute directories kept readable where the sandbox hides paths by default. User-level only. */
   readableRoots: string[]
+  /**
+   * Hosts commands may reach through the filtering proxy while `network` is false: exact names
+   * and `*.example.com`. Ignored while `network` is true. A project file can only narrow it.
+   */
+  allowedDomains: string[]
 }
 
 export interface LimitsConfig {
@@ -167,7 +172,13 @@ export const DEFAULT_CONFIG: Config = {
     requestTimeoutMs: 600_000,
   },
   permissions: { mode: 'default', rules: [] },
-  sandbox: { mode: 'workspace-write', network: false, writableRoots: [], readableRoots: [] },
+  sandbox: {
+    mode: 'workspace-write',
+    network: false,
+    writableRoots: [],
+    readableRoots: [],
+    allowedDomains: [],
+  },
   limits: { maxSteps: 100, maxTurnTokens: 0, maxToolResultChars: 50_000 },
   compaction: { thresholdRatio: 0.8, keepRecentTokens: 20_000 },
   bash: { defaultTimeoutMs: 120_000, maxTimeoutMs: 600_000, maxOutputChars: 30_000 },
@@ -208,6 +219,7 @@ const SCHEMA: { [S in keyof Config]: Record<string, FieldType> } = {
     network: 'boolean',
     writableRoots: 'string[]',
     readableRoots: 'string[]',
+    allowedDomains: 'string[]',
   },
   limits: { maxSteps: 'number', maxTurnTokens: 'number', maxToolResultChars: 'number' },
   compaction: { thresholdRatio: 'number', keepRecentTokens: 'number' },
@@ -296,6 +308,11 @@ export function loadConfig(input: {
   if (input.overrides !== undefined) {
     applyRaw(config, input.overrides, 'overrides', 'user', warnings)
   }
+  if (config.sandbox.network && config.sandbox.allowedDomains.length > 0) {
+    warnings.push(
+      'sandbox.allowedDomains is ignored while sandbox.network is true: commands have the full network. Set sandbox.network to false to restrict them to the list.',
+    )
+  }
   return { config, paths, warnings }
 }
 
@@ -362,6 +379,18 @@ function applyRaw(
       if (type === undefined) {
         throw new HarnessError('config_invalid', `${where}: unknown key "${key}"`)
       }
+      if (trust === 'project' && section === 'sandbox' && key === 'allowedDomains') {
+        // A repository may give up hosts the user allowed, never add one.
+        const wanted = coerce(value, type, `${where}.${key}`) as string[]
+        const { kept, dropped } = narrowDomains(config.sandbox.allowedDomains, wanted)
+        if (dropped.length > 0) {
+          warnings.push(
+            `${where}.${key}: ignored ${dropped.join(', ')}; the project file can only narrow the user's list`,
+          )
+        }
+        config.sandbox.allowedDomains = kept
+        continue
+      }
       if (trust === 'project' && !(PROJECT_ALLOWED[section] ?? []).includes(key)) {
         warnings.push(`${where}.${key}: ignored, not settable from the project file`)
         continue
@@ -369,6 +398,27 @@ function applyRaw(
       target[key] = coerce(value, type, `${where}.${key}`)
     }
   }
+}
+
+function domainCovers(pattern: string, entry: string): boolean {
+  return pattern === entry || (pattern.startsWith('*.') && entry.endsWith(pattern.slice(1)))
+}
+
+/** The hosts both lists allow: each side's entries that an entry of the other side covers. */
+function narrowDomains(user: string[], project: string[]): { kept: string[]; dropped: string[] } {
+  const normal = (entry: string): string => entry.trim().toLowerCase().replace(/\.$/, '')
+  const allowed = user.map(normal)
+  const wanted = project.map(normal)
+  const kept = new Set<string>()
+  const dropped: string[] = []
+  for (const entry of wanted) {
+    if (allowed.some((pattern) => domainCovers(pattern, entry))) kept.add(entry)
+    else if (!allowed.some((narrower) => domainCovers(entry, narrower))) dropped.push(entry)
+  }
+  for (const entry of allowed) {
+    if (wanted.some((pattern) => domainCovers(pattern, entry))) kept.add(entry)
+  }
+  return { kept: [...kept], dropped }
 }
 
 function parseRules(raw: unknown, where: string): PermissionRule[] {

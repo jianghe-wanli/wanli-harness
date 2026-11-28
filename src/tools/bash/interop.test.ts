@@ -16,6 +16,7 @@ const workspaceWrite: SandboxConfig = {
   network: false,
   writableRoots: [],
   readableRoots: [],
+  allowedDomains: [],
 }
 
 const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
@@ -94,7 +95,7 @@ describe.skipIf(!probe.active)('WSL interop is out of reach in the sandbox', () 
   ): { root: string; options: BashToolOptions; backend: SandboxBackend } {
     const root = tempDir()
     const options = baseOptions(root, {
-      sandbox: { mode, network, writableRoots: [], readableRoots: [] },
+      sandbox: { mode, network, writableRoots: [], readableRoots: [], allowedDomains: [] },
       env: {
         PATH: process.env.PATH,
         HOME: join(root, 'no-such-home'),
