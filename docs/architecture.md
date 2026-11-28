@@ -53,7 +53,7 @@ src/testing/      测试用内存替身
 `runTurn(deps, session, input, options)`：
 
 1. 上一回合若因进程中断留下没有结果的工具调用，先为它们补上错误结果；然后追加 user 消息。
-2. 每一步：检查中止 → `shouldCompact` 为真则压缩 → 用 `session.messages()` 请求模型；遇到 `ContextOverflowError` 压缩一次后重试。
+2. 每一步：检查中止 → `shouldCompact` 为真则压缩 → 用 `session.messages()` 请求模型；遇到 `ContextOverflowError` 压缩一次后重试。传给 `shouldCompact` 的 `lastUsage` 是本回合上一次响应的用量；回合的第一步还没有响应，就取日志里最后一条不带 `source` 的 `usage` 事件，把它之后追加的消息按 `estimateTokens` 估算加到输入里。那条事件之后有过压缩，或者它来自另一个模型，就不用它（`lastUsage` 为空）。
 3. 追加 assistant 消息和 usage 事件。没有工具调用则结束（`done` 或 `length`）；既没有文本也没有工具调用时，追加一条 user 提醒消息后再请求一次（每回合一次），仍为空则以 `empty` 结束。响应因输出上限被截断（`length`）而带有工具调用时，这些调用不执行，各返回一条错误结果，让模型缩短后重试。
 4. 逐个执行工具调用（顺序执行）：解码 JSON → `tool.parse` → `tool.permissions` → 对每个请求 `evaluate`（`ask` 时问 `Approver`，带 `remember` 则调用 `permissions.remember`）→ `tool.execute` → 对 read/write 请求的路径调用 `context.onPathAccess`，把返回的文本追加到工具结果后面。
 5. 触达 `maxSteps`、`maxTurnTokens` 或被中止时结束。
