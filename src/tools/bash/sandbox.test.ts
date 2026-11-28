@@ -17,7 +17,12 @@ import { baseOptions, hasStopped, removeTempDirs, run, tempDir, ticker } from '.
 
 afterAll(removeTempDirs)
 
-const workspaceWrite: SandboxConfig = { mode: 'workspace-write', network: false, writableRoots: [] }
+const workspaceWrite: SandboxConfig = {
+  mode: 'workspace-write',
+  network: false,
+  writableRoots: [],
+  readableRoots: [],
+}
 
 // One real probe decides whether this host can run bubblewrap at all.
 const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
@@ -182,6 +187,94 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
     expect(readFileSync(join(root, '.git', 'config'), 'utf8')).toBe(configBefore)
     expect(readdirSync(join(root, '.git', 'hooks')).sort()).toEqual(hooksBefore)
     expect(git(['log', '--oneline']).toString()).toContain('first')
+  })
+
+  it('tells the model why git could not change the repository config, and what to do', async () => {
+    const { root, tool } = sandboxed()
+    execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'pipe' })
+    const configBefore = readFileSync(join(root, '.git', 'config'), 'utf8')
+
+    const refused = await run(tool, root, { command: 'git config user.name x' })
+    expect(refused.isError).toBe(true)
+    expect(refused.content).toContain('The sandbox keeps `.git/config` and `.git/hooks` read-only')
+    expect(refused.content).toContain('ask the user to run this git command themselves')
+    expect(readFileSync(join(root, '.git', 'config'), 'utf8')).toBe(configBefore)
+
+    const work = await run(tool, root, {
+      command:
+        'export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.com; ' +
+        'echo hi > a.txt && git add a.txt && git commit -q -m first && git branch topic && git checkout -q topic && git log --oneline',
+    })
+    expect(work.isError).toBeUndefined()
+    expect(work.content).toContain('first')
+    expect(work.content).not.toContain('The sandbox keeps')
+  })
+
+  it('names the protection for every git command that needs to write the config, and leaves the others alone', async () => {
+    const { root, tool } = sandboxed()
+    execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'pipe' })
+    const configBefore = readFileSync(join(root, '.git', 'config'), 'utf8')
+    const id =
+      'export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.com; '
+    const first = await run(tool, root, {
+      command:
+        id + 'echo hi > a.txt && git add a.txt && git commit -q -m first && git branch topic',
+    })
+    expect(first.isError).toBeUndefined()
+    const hint = 'The sandbox keeps `.git/config` and `.git/hooks` read-only'
+
+    // git gives up on these.
+    for (const command of [
+      'git config --unset core.bare',
+      'git remote add origin https://example.com/r.git',
+      'git init',
+    ]) {
+      const result = await run(tool, root, { command })
+      expect(result.isError, command).toBe(true)
+      expect(result.content, command).toContain(hint)
+    }
+    // git reports the error, carries on and exits 0; the tracking branch is not recorded.
+    for (const command of [
+      'git branch --set-upstream-to=topic',
+      'git checkout -q --track -b tracked topic',
+      'git init -q --bare /tmp/remote.git && git push -q -u /tmp/remote.git HEAD',
+    ]) {
+      const result = await run(tool, root, { command })
+      expect(result.isError, command).toBeUndefined()
+      expect(result.content, command).toContain(hint)
+    }
+    for (const command of [
+      'git checkout -q -b other && git tag v1 && git merge -q topic && git status --short',
+      'echo more >> a.txt && git commit -q -am second && git rebase -q topic && git reset -q --hard HEAD~1',
+      'git init -q --bare /tmp/remote.git && git push -q /tmp/remote.git HEAD',
+      'git init -q --bare /tmp/remote.git && git clone -q /tmp/remote.git sub',
+      'git worktree add -q wt topic && git gc -q',
+    ]) {
+      const result = await run(tool, root, { command: id + command })
+      expect(result.isError, command).toBeUndefined()
+      expect(result.content, command).not.toContain(hint)
+    }
+    expect(readFileSync(join(root, '.git', 'config'), 'utf8')).toBe(configBefore)
+  })
+
+  it('names the git protection for the errors git prints, not for the same words in other output', async () => {
+    const { root, tool } = sandboxed()
+    const busy = 'error: could not write config file .git/config: Device or resource busy'
+    const failed = await run(tool, root, { command: `echo '${busy}' >&2; exit 4` })
+    expect(failed.content).toContain('The sandbox keeps `.git/config` and `.git/hooks` read-only')
+    expect(failed.content).not.toContain('This may be a sandbox restriction')
+    const locked = await run(tool, root, {
+      command:
+        "echo 'error: could not lock config file .git/config: Read-only file system' >&2; exit 255",
+    })
+    expect(locked.content).toContain('ask the user to run this git command themselves')
+    const missing = await run(tool, root, {
+      command:
+        "echo 'error: could not lock config file /nowhere/x: No such file or directory' >&2; exit 255",
+    })
+    expect(missing.content).not.toContain('The sandbox keeps')
+    const quoted = await run(tool, root, { command: `echo 'the docs say: ${busy}'` })
+    expect(quoted.content).not.toContain('The sandbox keeps')
   })
 
   it('keeps the hooks and config of submodule git directories read-only', async () => {

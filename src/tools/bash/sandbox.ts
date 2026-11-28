@@ -12,14 +12,26 @@ export interface SandboxLayout {
   home: string
   /** Host directory with spilled outputs, exposed read-only. */
   spillDir?: string
+  /** The user's home directory; the credential paths in it are hidden. Nothing is hidden there when omitted. */
+  userHome?: string
 }
 
-export type BwrapArgs = { ok: true; args: string[] } | { ok: false; reason: string }
+/** A path the sandbox hides, and an entry that was in it on the host, used to check that it is gone. */
+export interface HiddenPath {
+  path: string
+  kind: 'directory' | 'file'
+  witness?: string
+}
 
+export type BwrapArgs =
+  { ok: true; args: string[]; hidden: HiddenPath[] } | { ok: false; reason: string }
+
+// `mask` puts an empty read-only directory over a directory, `blank` an unreadable empty file over a file.
 type Mount =
   | { path: string; rank: 0; kind: 'bind' }
   | { path: string; rank: 1; kind: 'dev' | 'proc' | 'tmpfs' }
-  | { path: string; rank: 2; kind: 'ro-bind' | 'mask' }
+  | { path: string; rank: 2; kind: 'ro-bind' | 'mask' | 'blank' }
+  | { path: string; rank: 2; kind: 'symlink'; target: string }
 
 /** Resolves symlinks in the part of `path` that exists; the rest is kept as written. */
 export function resolveExisting(path: string): string {
@@ -44,6 +56,15 @@ function isInside(path: string, root: string): boolean {
 
 function depth(path: string): number {
   return path.split(sep).filter((part) => part !== '').length
+}
+
+function exists(path: string): boolean {
+  try {
+    statSync(path)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function isDirectory(path: string): boolean {
@@ -72,6 +93,23 @@ export const KERNEL_SETTINGS = [
   '/proc/dynamic_debug',
   '/proc/latency_stats',
   '/proc/mtrr',
+  // World-writable: a write registers a PSI trigger in the host kernel, with no capability needed.
+  '/proc/pressure',
+]
+
+/**
+ * Places in the user's home directory that hold keys and tokens, hidden from commands. The home
+ * directory itself stays readable: toolchains and `~/.gitconfig` live there.
+ */
+export const HIDDEN_HOME_PATHS = [
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.kube',
+  '.docker',
+  '.config/gh',
+  '.netrc',
+  '.npmrc',
 ]
 
 /**
@@ -80,8 +118,11 @@ export const KERNEL_SETTINGS = [
  * The host filesystem is mounted read-only; writable roots, the private
  * `/tmp`, and the read-only carve-outs are layered on top, shallowest path
  * first, so a deeper mount always wins and a read-only carve-out beats a
- * writable root at the same path. On a WSL host the interop socket directory
- * is hidden as well, whatever the network setting.
+ * writable root at the same path. The harness home, the credential paths of
+ * the user's home and, on a WSL host, the Windows drives are hidden; the
+ * project, the working directory, `sandbox.readableRoots` and writable roots
+ * stay visible when they are such a path or lie below one. On a WSL host the
+ * interop socket directory is hidden as well, whatever the network setting.
  */
 export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost): BwrapArgs {
   const { sandbox } = layout
@@ -92,6 +133,16 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost
   ]
   for (const path of KERNEL_SETTINGS) {
     if (entryKind(path) !== undefined) mounts.push({ path, rank: 2, kind: 'ro-bind' })
+  }
+
+  const readable: string[] = []
+  for (const root of sandbox.readableRoots) {
+    if (typeof root !== 'string' || !isAbsolute(root)) {
+      return { ok: false, reason: `sandbox.readableRoots entry "${root}" is not an absolute path` }
+    }
+    const real = resolveExisting(root)
+    // A root that does not exist shows nothing; leaving it out only tightens the sandbox.
+    if (exists(real) && !readable.includes(real)) readable.push(real)
   }
 
   if (sandbox.mode === 'workspace-write') {
@@ -131,13 +182,28 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost
   // Sockets of host daemons (Docker, D-Bus, ...) live under /run and would reach around --unshare-net.
   if (!sandbox.network && isDirectory('/run')) mounts.push({ path: '/run', rank: 1, kind: 'tmpfs' })
 
-  // The empty mounts would otherwise hide a project or working directory that lives under them.
-  const emptied = mounts.filter((mount) => mount.kind === 'tmpfs').map((mount) => mount.path)
   const visible = mounts.filter((mount) => mount.kind === 'bind').map((mount) => mount.path)
-  const dirs = [resolveExisting(layout.projectRoot), resolveExisting(cwd)]
+  const home = resolveExisting(layout.home)
+  // Skills are instructions the model is given anyway, and may come with scripts it is told to run.
+  const skills = join(home, 'skills')
+  const dirs = [
+    resolveExisting(layout.projectRoot),
+    resolveExisting(cwd),
+    ...readable,
+    ...(isDirectory(skills) ? [resolveExisting(skills)] : []),
+  ]
+  const shown = [...visible, ...dirs]
+  const emptied = mounts.filter((mount) => mount.kind === 'tmpfs').map((mount) => mount.path)
+  /** Whether the deepest of the emptied and shown directories above `path` is an emptied one. */
+  const isHidden = (path: string): boolean => {
+    const above = (roots: string[]): number =>
+      Math.max(-1, ...roots.filter((root) => root !== path && isInside(path, root)).map(depth))
+    return above(emptied) > above(shown)
+  }
+
   if (emptied.includes('/run')) {
     // Re-exposing a runtime directory would bring its sockets back; only removable-media mount points are safe.
-    const exposed = [...visible, ...dirs].find(
+    const exposed = shown.find(
       (dir) => isInside(dir, '/run') && !RUN_MEDIA.some((ok) => dir !== ok && isInside(dir, ok)),
     )
     if (exposed !== undefined) {
@@ -147,26 +213,58 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost
       }
     }
   }
-  for (const dir of dirs) {
-    const hidden = emptied.some((root) => dir !== root && isInside(dir, root))
-    if (hidden && !visible.some((root) => isInside(dir, root)) && isDirectory(dir)) {
-      mounts.push({ path: dir, rank: 2, kind: 'ro-bind' })
-      visible.push(dir)
-    }
-  }
-
-  if (wsl !== undefined) {
-    const interopDir = resolveExisting(wsl.interopDir)
+  const interopDir = wsl === undefined ? undefined : resolveExisting(wsl.interopDir)
+  if (interopDir !== undefined) {
     // A bind below the hidden directory would bring the sockets, or a place to proxy them, back.
-    const exposed = [...visible, ...dirs].find((dir) => isInside(dir, interopDir))
+    const exposed = shown.find((dir) => isInside(dir, interopDir))
     if (exposed !== undefined) {
       return {
         ok: false,
         reason: `${exposed} lies under ${interopDir}, which holds the WSL interop sockets and is hidden in the sandbox; work from a directory outside it`,
       }
     }
-    const gone = emptied.some((root) => interopDir !== root && isInside(interopDir, root))
-    if (!gone && isDirectory(interopDir)) mounts.push({ path: interopDir, rank: 2, kind: 'mask' })
+  }
+  if (wsl?.drivesUnknown !== undefined) {
+    return {
+      ok: false,
+      reason: `this host is WSL and its Windows drives could not be listed, so they cannot be hidden (${wsl.drivesUnknown})`,
+    }
+  }
+
+  const secrets = [
+    home,
+    ...(layout.userHome === undefined
+      ? []
+      : HIDDEN_HOME_PATHS.map((name) => resolveExisting(join(layout.userHome as string, name)))),
+    ...(wsl?.drives ?? []).map(resolveExisting),
+  ]
+  const hidden: HiddenPath[] = []
+  for (const path of [...new Set(secrets)].sort((a, b) => depth(a) - depth(b))) {
+    const kind = entryKind(path)
+    // What a command was shown by name stays; what an emptied directory covers is gone already.
+    if (kind === undefined || path === sep || shown.includes(path) || isHidden(path)) continue
+    const at = mounts.findIndex((mount) => mount.rank === 2 && mount.path === path)
+    if (at !== -1) mounts.splice(at, 1)
+    mounts.push({ path, rank: 2, kind: kind === 'directory' ? 'mask' : 'blank' })
+    hidden.push({ path, kind })
+    if (kind === 'directory') emptied.push(path)
+  }
+
+  // The empty mounts would otherwise hide a project or working directory that lives under them.
+  for (const dir of dirs) {
+    if (isHidden(dir) && !visible.includes(dir) && exists(dir)) {
+      mounts.push({ path: dir, rank: 2, kind: 'ro-bind' })
+      visible.push(dir)
+    }
+  }
+
+  // The system prompt names skill files by this path, also when it is a link to somewhere else.
+  if (isDirectory(skills) && resolveExisting(skills) !== skills && isHidden(skills)) {
+    mounts.push({ path: skills, rank: 2, kind: 'symlink', target: resolveExisting(skills) })
+  }
+
+  if (interopDir !== undefined && !isHidden(interopDir) && isDirectory(interopDir)) {
+    mounts.push({ path: interopDir, rank: 2, kind: 'mask' })
   }
 
   if (layout.spillDir !== undefined && isDirectory(layout.spillDir)) {
@@ -187,6 +285,7 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost
   ]
   if (!sandbox.network) args.push('--unshare-net')
   args.push('--ro-bind', '/', '/')
+  const masks: string[] = []
   for (const mount of mounts) {
     switch (mount.kind) {
       case 'bind':
@@ -194,14 +293,34 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost
         args.push(`--${mount.kind}`, mount.path, mount.path)
         break
       case 'mask':
-        args.push('--tmpfs', mount.path, '--remount-ro', mount.path)
+        args.push('--tmpfs', mount.path)
+        masks.push(mount.path)
+        break
+      case 'blank':
+        // Bound without device access, the null device cannot even be opened.
+        args.push('--ro-bind', '/dev/null', mount.path)
+        break
+      case 'symlink':
+        args.push('--symlink', mount.target, mount.path)
         break
       default:
         args.push(`--${mount.kind}`, mount.path)
     }
   }
-  args.push('--chdir', cwd)
-  return { ok: true, args }
+  // Only once everything is in place: a directory shown below a mask needs its mount point created in it.
+  for (const path of masks) args.push('--remount-ro', path)
+  // A working directory reached through a link that is now hidden is entered where the link led.
+  args.push('--chdir', isHidden(cwd) ? resolveExisting(cwd) : cwd)
+
+  for (const entry of hidden) {
+    if (entry.kind !== 'directory') continue
+    // Not a name bubblewrap recreates as the way down to something shown below.
+    const witness = listDir(entry.path)
+      .map((name) => join(entry.path, name))
+      .find((inner) => !mounts.some((mount) => isInside(mount.path, inner)))
+    if (witness !== undefined) entry.witness = witness
+  }
+  return { ok: true, args, hidden }
 }
 
 /**
@@ -392,6 +511,27 @@ done
 exit 0
 `
 
+/**
+ * Takes `kind path witness` triples and fails unless every path is hidden: a file cannot be
+ * opened, a directory is a read-only mount of its own and no longer holds its host entry.
+ */
+const HIDDEN_CHECK_SCRIPT = `
+while [ "$#" -ge 3 ]; do
+  kind=$1; path=$2; witness=$3; shift 3
+  if [ "$kind" = file ]; then
+    if { : < "$path"; } 2>/dev/null; then echo "$path can be read inside the sandbox"; exit 1; fi
+    continue
+  fi
+  if [ -n "$witness" ] && { [ -e "$witness" ] || [ -L "$witness" ]; }; then
+    echo "$path is visible inside the sandbox ($witness)"; exit 1
+  fi
+  if { : > "$path/.wanli-probe"; } 2>/dev/null; then
+    rm -f "$path/.wanli-probe"; echo "$path can be written inside the sandbox"; exit 1
+  fi
+done
+exit 0
+`
+
 /** Starts a real command under the exact mounts a call would get and checks what it is left with. */
 export async function probeSandbox(input: ProbeInput): Promise<Probe> {
   const bwrap =
@@ -441,6 +581,23 @@ export async function probeSandbox(input: ProbeInput): Promise<Probe> {
       reason: `bubblewrap could not start a sandbox (${failure}). ${hint}${OFF_HINT}`,
     }
   }
+  if (built.hidden.length > 0) {
+    const shown = await runBwrap(
+      bwrap,
+      [...built.args, '--', 'bash', '-c', HIDDEN_CHECK_SCRIPT, 'bash'].concat(
+        built.hidden.flatMap((entry) => [entry.kind, entry.path, entry.witness ?? '']),
+      ),
+      env,
+      timeoutMs,
+    )
+    if (!shown.ok) {
+      const detail = [shown.stdout, shown.stderr].find((text) => text !== '') ?? shown.error
+      return {
+        ok: false,
+        reason: `the sandbox could not be shown to hide what it has to hide: ${detail}. ${OFF_HINT}`,
+      }
+    }
+  }
   if (input.wsl === undefined) return { ok: true, bwrap }
 
   const { interopDir } = input.wsl
@@ -459,9 +616,17 @@ export async function probeSandbox(input: ProbeInput): Promise<Probe> {
     const real = resolveExisting(exe)
     return !writable.some((root) => isInside(exe, root) || isInside(real, root))
   })
+  // Tried with the drives in view: a program hidden along with its drive would not start for that reason alone.
+  const { drives: _drives, ...withDrives } = input.wsl
+  const unhidden = buildBwrapArgs(
+    input.layout,
+    resolveExisting(input.layout.projectRoot),
+    withDrives,
+  )
+  if (!unhidden.ok) return unhidden
   const checked = await runBwrap(
     bwrap,
-    [...built.args, '--', 'bash', '-c', INTEROP_CHECK_SCRIPT, 'bash', interopDir].concat(
+    [...unhidden.args, '--', 'bash', '-c', INTEROP_CHECK_SCRIPT, 'bash', interopDir].concat(
       windowsExecutables,
     ),
     env,

@@ -4,7 +4,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { selectSandboxBackend } from './backend.ts'
 import { buildBwrapArgs, type SandboxLayout } from './sandbox.ts'
 import { removeTempDirs, tempDir } from './testing.ts'
-import { detectWsl, withoutInteropEnv, type WslSources } from './wsl.ts'
+import { detectWsl, windowsMounts, withoutInteropEnv, type WslSources } from './wsl.ts'
 
 afterAll(removeTempDirs)
 
@@ -85,6 +85,54 @@ describe('WSL detection', () => {
   })
 })
 
+describe('Windows drives of a WSL host', () => {
+  const table = [
+    '/dev/sdc / ext4 rw,relatime 0 0',
+    'none /usr/lib/wsl/drivers 9p ro,nosuid,nodev,noatime,aname=drivers;fmask=222;dmask=222 0 0',
+    'none /usr/lib/wsl/lib 9p ro,nosuid,nodev,noatime,aname=lib 0 0',
+    'C:\\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\;uid=1000;gid=1000 0 0',
+    'drvfs /mnt/my\\040drive 9p rw,noatime,aname=drvfs;path=D:\\ 0 0',
+    'drvfsa /mnt/e virtiofs rw,noatime 0 0',
+    'E: /mnt/f drvfs rw,noatime 0 0',
+    'none /mnt/wslg tmpfs rw,relatime 0 0',
+    'C:\\134 /mnt/c 9p rw,noatime 0 0',
+    '',
+  ].join('\n')
+
+  it('lists drive mounts and leaves out the 9p mounts of the WSL system directory', () => {
+    expect(windowsMounts(table)).toEqual(['/mnt/c', '/mnt/my drive', '/mnt/e', '/mnt/f'])
+  })
+
+  it('reports the drives of the host, and that they are unknown when the mount table cannot be read', () => {
+    const dir = tempDir()
+    const mountsFile = join(dir, 'mounts')
+    writeFileSync(mountsFile, table)
+    const kernel = ['5.15.153.1-microsoft-standard-WSL2']
+    expect(detectWsl(plainHost({ kernel, mountsFile }))?.drives).toEqual([
+      '/mnt/c',
+      '/mnt/my drive',
+      '/mnt/e',
+      '/mnt/f',
+    ])
+    const unknown = detectWsl(plainHost({ kernel, mountsFile: join(dir, 'missing') }))
+    expect(unknown?.drivesUnknown).toContain(join(dir, 'missing'))
+  })
+
+  it('refuses to build a sandbox when the drives are unknown', () => {
+    const projectRoot = tempDir()
+    const built = buildBwrapArgs(
+      {
+        sandbox: { mode: 'workspace-write', network: true, writableRoots: [], readableRoots: [] },
+        projectRoot,
+        home: tempDir('wanli-home-'),
+      },
+      projectRoot,
+      { interopDir: join(projectRoot, 'no-interop'), windowsExecutables: [], drivesUnknown: 'x' },
+    )
+    expect(built).toEqual({ ok: false, reason: expect.stringContaining('could not be listed') })
+  })
+})
+
 describe('an unreadable Windows program', () => {
   it.skipIf(process.getuid?.() === 0)('is reported as uninspected, not as absent', () => {
     const dir = tempDir()
@@ -115,21 +163,19 @@ describe('bubblewrap arguments on a WSL host', () => {
     const interopDir = join(tempDir('.wsl-', join(process.cwd(), 'node_modules')), 'WSL')
     mkdirSync(interopDir)
     return {
-      sandbox: { mode: 'workspace-write', network, writableRoots: [] },
+      sandbox: { mode: 'workspace-write', network, writableRoots: [], readableRoots: [] },
       projectRoot: tempDir(),
       home: tempDir('wanli-home-'),
       interopDir,
     }
   }
 
-  function mask(interopDir: string): string {
-    return `--tmpfs ${interopDir} --remount-ro ${interopDir}`
-  }
-
   it.each([true, false])('hides the interop directory when sandbox.network is %s', (network) => {
     const { interopDir, ...rest } = layout(network)
     const built = buildBwrapArgs(rest, rest.projectRoot, { interopDir, windowsExecutables: [] })
-    expect(built.ok && built.args.join(' ')).toContain(mask(interopDir))
+    const args = built.ok ? built.args.join(' ') : ''
+    expect(args).toContain(`--tmpfs ${interopDir} `)
+    expect(args).toContain(`--remount-ro ${interopDir} `)
   })
 
   it('adds nothing for an interop directory that an emptied directory already hides', () => {
@@ -175,7 +221,12 @@ describe('bubblewrap arguments on a WSL host', () => {
 describe('platforms without a sandbox backend', () => {
   const request = {
     layout: {
-      sandbox: { mode: 'workspace-write' as const, network: false, writableRoots: [] },
+      sandbox: {
+        mode: 'workspace-write' as const,
+        network: false,
+        writableRoots: [],
+        readableRoots: [],
+      },
       projectRoot: '/project',
       home: '/home',
     },
