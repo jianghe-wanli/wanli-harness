@@ -195,3 +195,20 @@ test('/plan and /go do what the selector and the approve button do', async () =>
   await store.abort()
   await go
 })
+
+test('a fork that is still planning is approved into the mode its source came from', async () => {
+  const { store } = await boot()
+  await store.openSession('s-format', 'accept-edits')
+  await store.setMode('plan')
+  await store.send('修一下折扣')
+  await store.send('再短一点')
+  const source = live(store).summary.meta.id
+  const last = live(store).state.view.turns.at(-1)
+  store.askRewind(last?.index ?? 0)
+  await store.confirmRewind(false)
+
+  expect(live(store).summary.meta.id).not.toBe(source)
+  expect(store.dockMode()).toBe('plan')
+  expect(live(store).state.info.permissionMode).toBe('read-only')
+  expect(store.planBack()).toBe('accept-edits')
+})
