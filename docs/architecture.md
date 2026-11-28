@@ -135,10 +135,10 @@ src/testing/      测试用内存替身
   - `workspace-write`：文件系统只读挂载，只有 `projectRoot`、`sandbox.writableRoots` 和私有 `/tmp` 可写；`<projectRoot>/.wanli` 保持只读；harness 的 `home` 目录不可写；`<projectRoot>/.git/hooks` 和 `<projectRoot>/.git/config` 只读（它们会让 git 之后在沙箱外执行命令，且不出现在 diff 里），提交、分支、暂存区仍可写。
   - git 的限制（在真实 bubblewrap 里实测，git 2.56）：`git add`、`git commit`、`git branch`、`git checkout`、`git tag`、`git merge`、`git rebase`、`git reset`、`git worktree add`、`git gc`、不带 `-u` 的 `git push`、在项目里 `git clone` 出新仓库都正常。要改写 `.git/config` 的命令分两种：`git config <键> <值>`、`git config --unset`、`git remote add`、在已有仓库里再次 `git init`、`git lfs install --local` 直接失败，报 `error: could not write config file .git/config: Device or resource busy`（git 把锁文件改名覆盖只读挂载的 `config` 时被拒）；`git branch --set-upstream-to`（`-u`）、`git checkout --track`、`git push -u` 打印同一条报错后继续并以 0 退出（推送本身成功，甚至照常打印 `branch … set up to track …`），但上游分支没有记下来。这是有意的保护，没有开关。工具描述里写明了这一点；输出里出现这条报错时（无论退出码）追加一行说明，告诉模型这是沙箱保护、不要重试或绕过、请用户自己在沙箱外执行。
   - 读范围：除下面几项外，主机文件系统只读可见。
-    - harness 的 `home`（`~/.wanli`：配置、会话记录、已记住的授权）被空目录盖住，只有其中的 `skills/` 仍只读可见（技能本来就给模型看，可能附带要它执行的脚本）。
+    - harness 的 `home`（`~/.wanli`：配置、会话记录、已记住的授权）被空目录盖住，只有其中的 `skills/` 仍只读可见（技能本来就给模型看，可能附带要它执行的脚本）。`skills` 本身是符号链接时，它指向的目录保持可见，并在被盖住的 `home` 里重建同名链接，系统提示里给出的技能路径照样能用。
     - 用户目录整体可读（工具链、`~/.gitconfig` 都在里面），其中存放密钥的位置被遮住：`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、`~/.docker`、`~/.config/gh`、`~/.netrc`、`~/.npmrc`（目录换成空的只读目录，文件换成打不开的空文件）。用户目录取 `$HOME`。
-    - WSL2 上，Windows 盘的挂载点（`/proc/mounts` 里类型为 `9p`、`drvfs`、`virtiofs` 的挂载，如 `/mnt/c`）被空目录盖住；`/usr/lib/wsl` 下的 9p 挂载是 WSL 的显卡驱动和库，不算盘，保持可见。读不到挂载表就拒绝。
-    - 项目目录、当前工作目录、`sandbox.writableRoots` 和 `sandbox.readableRoots` 即使正好是上面的路径或在其下面，也照常可见（`readableRoots` 只读）。`sandbox.readableRoots` 只能在用户配置里设置，项目配置里的会被忽略并给出警告；必须是绝对路径，不存在的条目忽略。项目在 Windows 盘上时，项目可读写，`.wanli`、`.git/hooks`、`.git/config` 的只读保护照旧，同一个盘上的其他目录不可见。
+    - WSL2 上，Windows 盘的挂载点（`/proc/mounts` 里类型为 `9p`、`drvfs`、`virtiofs` 的挂载，如 `/mnt/c`）被空目录盖住；`/usr/lib/wsl` 下的 9p 挂载是 WSL 的显卡驱动和库，不算盘，保持可见。读不到挂载表就拒绝。盘的列表在每条命令执行前重新从 `/proc/mounts` 读取，会话中途新挂载的盘同样被遮住。
+    - 项目目录、当前工作目录、`sandbox.writableRoots` 和 `sandbox.readableRoots` 即使正好是上面的路径或在其下面，也照常可见（`readableRoots` 只读）。`sandbox.readableRoots` 只能在用户配置里设置，项目配置里的会被忽略并给出警告；必须是绝对路径，不存在的条目忽略。项目在 Windows 盘上时，项目可读写，`.wanli`、`.git/hooks`、`.git/config` 的只读保护照旧，同一个盘上的其他目录不可见。当前工作目录是经由一个已被遮住的符号链接到达时（比如盘上指向项目的链接），命令在链接指向的真实目录里启动，`pwd` 显示真实路径。
     - 探测时在沙箱里逐项核对：被遮的文件打不开，被遮的目录里看不到主机上原有的条目、也不能写；任何一项不成立就拒绝。
     - 限制：
       - 清单之外的凭据不遮（例如 `~/.config/gcloud`、`~/.git-credentials`、项目里的 `.env`、浏览器配置目录）；需要的话把项目放到不含这些文件的位置，或者不要把它们放在用户目录下可读的地方。`$HOME` 以外的另一个用户目录不处理。
@@ -305,7 +305,7 @@ src/testing/      测试用内存替身
 ### tools/bash（第三轮）
 
 - 把 bubblewrap 相关代码整理到一个 `SandboxBackend` 接口之后（探测、为一次命令生成启动参数、名字），`createBashTool` 和 `sandboxStatus` 只通过接口使用它。对外行为、导出的工厂签名、错误措辞都不变。后端由平台决定，不加配置项。
-- WSL2：在 WSL 里（`/proc/sys/fs/binfmt_misc/WSLInterop*` 存在或内核版本串含 `microsoft`），沙箱内的命令不得能启动 Windows 程序（`cmd.exe`、`powershell.exe` 经 binfmt 互操作会在沙箱外以用户身份运行）。无论 `sandbox.network` 取何值都要挡住：去掉 `WSL_INTEROP` 等互操作环境变量，遮住 `/run/WSL` 和互操作用的套接字，并在探测时实际验证挡住了；验证不了就让探测失败（fail closed）；`/run/WSL` 存在而项目之外找不到可以试着启动的 Windows 程序（比如没有挂载 Windows 盘）也算验证不了。`/mnt/<盘符>` 下的项目要能正常读写。
+- WSL2：在 WSL 里（`/proc/sys/fs/binfmt_misc/WSLInterop*` 存在或内核版本串含 `microsoft`），沙箱内的命令不得能启动 Windows 程序（`cmd.exe`、`powershell.exe` 经 binfmt 互操作会在沙箱外以用户身份运行）。无论 `sandbox.network` 取何值都要挡住：去掉 `WSL_INTEROP` 等互操作环境变量，遮住 `/run/WSL` 和互操作用的套接字，并在探测时实际验证挡住了；验证不了就让探测失败（fail closed）；`/run/WSL` 存在而项目之外找不到可以试着启动的 Windows 程序（比如没有挂载 Windows 盘）也算验证不了。`/mnt/<盘符>` 下的项目要能正常读写。启动时“Windows 程序启动不了”的检查在不遮盘的挂载布局下进行（其余挂载相同）：盘被遮住后候选程序本身就不存在，那样检查会什么都没试就通过。
 - 非 Linux 平台的探测失败信息要说明：Windows 上请通过桌面应用或在 WSL2 里运行。
 
 ### desktop-main（`desktop/src/main/`、`desktop/src/preload/`）
