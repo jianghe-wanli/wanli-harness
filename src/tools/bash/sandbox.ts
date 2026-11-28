@@ -31,6 +31,7 @@ type Mount =
   | { path: string; rank: 0; kind: 'bind' }
   | { path: string; rank: 1; kind: 'dev' | 'proc' | 'tmpfs' }
   | { path: string; rank: 2; kind: 'ro-bind' | 'mask' | 'blank' }
+  | { path: string; rank: 2; kind: 'symlink'; target: string }
 
 /** Resolves symlinks in the part of `path` that exists; the rest is kept as written. */
 export function resolveExisting(path: string): string {
@@ -257,6 +258,11 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost
     }
   }
 
+  // The system prompt names skill files by this path, also when it is a link to somewhere else.
+  if (isDirectory(skills) && resolveExisting(skills) !== skills && isHidden(skills)) {
+    mounts.push({ path: skills, rank: 2, kind: 'symlink', target: resolveExisting(skills) })
+  }
+
   if (interopDir !== undefined && !isHidden(interopDir) && isDirectory(interopDir)) {
     mounts.push({ path: interopDir, rank: 2, kind: 'mask' })
   }
@@ -294,13 +300,17 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost
         // Bound without device access, the null device cannot even be opened.
         args.push('--ro-bind', '/dev/null', mount.path)
         break
+      case 'symlink':
+        args.push('--symlink', mount.target, mount.path)
+        break
       default:
         args.push(`--${mount.kind}`, mount.path)
     }
   }
   // Only once everything is in place: a directory shown below a mask needs its mount point created in it.
   for (const path of masks) args.push('--remount-ro', path)
-  args.push('--chdir', cwd)
+  // A working directory reached through a link that is now hidden is entered where the link led.
+  args.push('--chdir', isHidden(cwd) ? resolveExisting(cwd) : cwd)
 
   for (const entry of hidden) {
     if (entry.kind !== 'directory') continue
@@ -606,9 +616,17 @@ export async function probeSandbox(input: ProbeInput): Promise<Probe> {
     const real = resolveExisting(exe)
     return !writable.some((root) => isInside(exe, root) || isInside(real, root))
   })
+  // Tried with the drives in view: a program hidden along with its drive would not start for that reason alone.
+  const { drives: _drives, ...withDrives } = input.wsl
+  const unhidden = buildBwrapArgs(
+    input.layout,
+    resolveExisting(input.layout.projectRoot),
+    withDrives,
+  )
+  if (!unhidden.ok) return unhidden
   const checked = await runBwrap(
     bwrap,
-    [...built.args, '--', 'bash', '-c', INTEROP_CHECK_SCRIPT, 'bash', interopDir].concat(
+    [...unhidden.args, '--', 'bash', '-c', INTEROP_CHECK_SCRIPT, 'bash', interopDir].concat(
       windowsExecutables,
     ),
     env,

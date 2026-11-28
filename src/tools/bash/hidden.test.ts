@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { SandboxConfig } from '../../core/config.ts'
@@ -167,6 +167,25 @@ describe.skipIf(!probe.active)('the harness home', () => {
   })
 })
 
+describe.skipIf(!probe.active)('user skills behind a link', () => {
+  it('stay reachable by the path in the harness home', async () => {
+    const root = tempDir()
+    const home = outsideDir()
+    const real = join(outsideDir(), 'my-skills')
+    mkdirSync(join(real, 'demo'), { recursive: true })
+    writeFileSync(join(real, 'demo', 'SKILL.md'), 'skill-text\n')
+    writeFileSync(join(home, 'config.yaml'), 'home-secret\n')
+    symlinkSync(real, join(home, 'skills'))
+    const options = baseOptions(root, { sandbox: workspaceWrite, home })
+    expect(await sandboxStatus(options)).toEqual({ active: true, backend: 'bubblewrap' })
+    const result = await run(createBashTool(options), root, {
+      command: `cat '${join(home, 'skills', 'demo', 'SKILL.md')}'; cat '${join(home, 'config.yaml')}' 2>&1; true`,
+    })
+    expect(result.content).toContain('skill-text')
+    expect(result.content).not.toContain('home-secret')
+  })
+})
+
 describe.skipIf(!probe.active)('Windows drives on a WSL host', () => {
   /** A stand-in drive with a Windows side, a project and another directory on it. */
   function drive(): { mount: string; project: string; other: string } {
@@ -239,6 +258,56 @@ describe.skipIf(!probe.active)('Windows drives on a WSL host', () => {
     expect(result.content).toContain('touch=1')
     expect(readFileSync(join(project, 'made.txt'), 'utf8')).toBe('data\n')
     expect(readFileSync(join(project, '.git', 'config'), 'utf8')).toBe('[core]\n')
+  })
+
+  it('hides a drive that was mounted after the sandbox was checked', async () => {
+    const { mount } = drive()
+    const root = tempDir()
+    const options = baseOptions(root, { sandbox: workspaceWrite })
+    let drives: string[] = []
+    const backend = createBubblewrapBackend({
+      wsl: () => ({ interopDir: join(mount, 'no-interop'), windowsExecutables: [] }),
+      wslDrives: () => (drives.length > 0 ? { drives } : {}),
+    })
+    const tool = bashTool(options, backend)
+    const read = `cat '${mount}/Users/me/passwords.txt' 2>&1; true`
+    expect((await run(tool, root, { command: read })).content).toContain('windows-secret')
+    drives = [mount]
+    expect((await run(tool, root, { command: read })).content).not.toContain('windows-secret')
+  })
+
+  it('starts in a working directory that is a link on the drive to the project', async () => {
+    const { mount, project } = drive()
+    writeFileSync(join(project, 'a.txt'), 'project-file\n')
+    const link = join(mount, 'link')
+    symlinkSync(project, link)
+    const { tool } = setup(project, mount)
+    const result = await run(tool, link, {
+      command: `cat a.txt; pwd; cat '${mount}/Users/me/passwords.txt' 2>&1`,
+    })
+    expect(result.content).toContain('project-file')
+    expect(result.content).toContain(project)
+    expect(result.content).not.toContain('windows-secret')
+  })
+
+  it('tries Windows programs with the drives in view, so a program that starts is noticed', async () => {
+    const { mount } = drive()
+    const exe = join(mount, 'Windows', 'cmd.exe')
+    mkdirSync(join(mount, 'Windows'))
+    writeFileSync(exe, '#!/bin/sh\nexit 0\n')
+    chmodSync(exe, 0o755)
+    const root = tempDir()
+    const options = baseOptions(root, { sandbox: workspaceWrite })
+    const backend = createBubblewrapBackend({
+      wsl: () => ({
+        interopDir: join(mount, 'no-interop'),
+        windowsExecutables: [exe],
+        drives: [mount],
+      }),
+    })
+    const status = await backendStatus(options, backend)
+    expect(status.active).toBe(false)
+    expect(JSON.stringify(status)).toContain('started from inside the sandbox')
   })
 
   it('keeps a project on the drive readable in read-only mode', async () => {
