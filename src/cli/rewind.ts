@@ -62,7 +62,11 @@ export function restoreProblem(
   // An undo logged after the fork point that reached back before it: the fork would
   // keep the conversation of turns whose file changes are gone and stay gone.
   const undone = events.some(
-    (event) => event.type === 'restore' && event.seq > uptoSeq && event.checkpointSeq <= uptoSeq,
+    (event) =>
+      event.type === 'restore' &&
+      event.files.length > 0 &&
+      event.seq > uptoSeq &&
+      event.checkpointSeq <= uptoSeq,
   )
   if (undone) {
     return 'the file changes of a turn before that point were undone later, and an undo cannot be taken back'

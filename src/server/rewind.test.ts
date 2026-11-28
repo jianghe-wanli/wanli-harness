@@ -84,6 +84,9 @@ describe('turnPoints', () => {
     // Before turn 2 keeps nothing that was undone.
     expect(restoreProblem(events, 2)).toBeUndefined()
     expect(turnPoints(events)).toHaveLength(3)
+    // An undo that put no file back took nothing away.
+    const noop = events.map((e) => (e.type === 'restore' ? { ...e, files: [] } : e))
+    expect(restoreProblem(noop, 5)).toBeUndefined()
   })
 
   it('names the turns whose changes cannot be undone', async () => {

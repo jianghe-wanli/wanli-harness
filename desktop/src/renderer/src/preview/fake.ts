@@ -512,7 +512,11 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
           if (params.restoreFiles === true) {
             if (
               source.events.some(
-                (e) => e.type === 'restore' && e.seq > cut && e.checkpointSeq <= cut,
+                (e) =>
+                  e.type === 'restore' &&
+                  e.files.length > 0 &&
+                  e.seq > cut &&
+                  e.checkpointSeq <= cut,
               )
             ) {
               throw new Error(

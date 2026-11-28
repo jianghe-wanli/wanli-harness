@@ -739,7 +739,9 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
     // An undo after this point that reached back before it cannot be taken back.
     const undone =
       cut !== undefined &&
-      log.some((e) => e.type === 'restore' && e.seq > cut && e.checkpointSeq <= cut)
+      log.some(
+        (e) => e.type === 'restore' && e.files.length > 0 && e.seq > cut && e.checkpointSeq <= cut,
+      )
     turn.restorable = restorable && cut !== undefined && !undone
   }
 
