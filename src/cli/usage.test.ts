@@ -174,6 +174,7 @@ describe('headless usage summary', () => {
     const t = cli({ ...delegating, config: priced })
     expect(await t.run(['-p', 'go', '--json'])).toBe(0)
     const lines = t.out().trimEnd().split('\n')
+    expect(JSON.parse(lines.pop() ?? '')).toMatchObject({ type: 'result', reason: 'done' })
     const events = lines.map((line) => JSON.parse(line) as AgentEvent)
     const known = [
       'text_delta',

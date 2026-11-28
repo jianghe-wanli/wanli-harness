@@ -36,7 +36,7 @@ function isDirectory(path: string): boolean {
 
 /**
  * CLI entry. Returns the process exit code: 0 completed, 1 error, 2 usage
- * error, 130 interrupted. See docs/architecture.md#cli.
+ * error, 3 stopped at a limit, 130 interrupted. See docs/architecture.md#cli.
  *
  * @param argv Arguments after the executable name.
  * @param io Streams, environment and `createApp` replacements for tests.
