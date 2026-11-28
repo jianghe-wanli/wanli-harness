@@ -89,6 +89,16 @@ describe('/plan', () => {
     expect(userMessages(t)[1]).toBe(planOffNote('default', true))
   })
 
+  it('a fork cut before the plan was approved is planning again', async () => {
+    const t = cli({ steps: [{ text: 'The plan: write a.ts.' }, { text: 'done' }, { text: 'v2' }] })
+    expect(await t.run([], '/plan add a flag\n/go\n/fork 2\n/status\nshorter\n/exit\n')).toBe(0)
+
+    expect(modes(t)).toEqual(['default', 'read-only', 'default', 'default', 'read-only'])
+    expect(t.out()).toContain('(plan mode; /go switches to default)')
+    // The copy already holds the instruction, so it is not said again.
+    expect(userMessages(t, 1)).toEqual([`add a flag\n\n${PLAN_ON_NOTE}`, 'shorter'])
+  })
+
   it('/go refuses when there is no plan to approve', async () => {
     const t = cli({ steps: [] })
     expect(await t.run([], '/go\n/plan\n/go\n/exit\n')).toBe(0)

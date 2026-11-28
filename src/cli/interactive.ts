@@ -372,6 +372,8 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
   const switchToFork = async (source: Session, turn: TurnPoint | undefined): Promise<void> => {
     await switchSession((next) => next.sessions.fork(source.meta.id, turn?.cut))
     if (session === undefined) return
+    // A copy cut before its plan was approved is planning again.
+    await restorePlan()
     out.line(
       style.dim(
         `session ${session.meta.id} (${messageCount(session)} messages), forked from ${source.meta.id}`,
