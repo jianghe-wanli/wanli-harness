@@ -275,24 +275,23 @@ async function summarise(input: {
     if (spentOnNothing(response)) {
       // A reasoning model can use the whole limit before its first word of text: give it more room once.
       retryMaxOutputTokens = retryOutputLimit(response.usage, llm)
+      // Logged before the retry is sent, so a process that dies during it has still recorded this request.
+      await logUsage(response, record())
       if (retryMaxOutputTokens === undefined) {
-        await logUsage(response, record())
         throw new HarnessError('compaction_failed', outputSpentMessage(response.usage.outputTokens))
       }
-      const first = response
+      const spent = response.usage.outputTokens
+      signal?.throwIfAborted()
       try {
-        signal?.throwIfAborted()
         response = await llm.chat({ messages, signal, maxOutputTokens: retryMaxOutputTokens })
       } catch (error) {
-        await logUsage(first, record())
         if (signal?.aborted || !(error instanceof HarnessError)) throw error
         throw new HarnessError(
           'compaction_failed',
-          `${outputSpentMessage(first.usage.outputTokens)} A retry with a limit of ${retryMaxOutputTokens} failed: ${error.message}`,
+          `${outputSpentMessage(spent)} A retry with a limit of ${retryMaxOutputTokens} failed: ${error.message}`,
           { cause: error },
         )
       }
-      await logUsage(first)
     }
     const text = response.message.content.trim()
     await logUsage(response, text === '' ? record(retryMaxOutputTokens) : undefined)
@@ -431,20 +430,16 @@ export function rebuildSummaryRequests(events: readonly SessionEvent[]): Rebuilt
       (each): each is SummarisableEvent =>
         isSummarisable(each) && each.seq >= from && each.seq < record.cutSeq,
     )
-    for (let level = record.level - record.overflows; level <= record.level; level += 1) {
+    // A record of a retry is that one sending: the first, and the refusals before it, are on the first reply's usage event.
+    const retry = record.retryMaxOutputTokens
+    const lowest = retry === undefined ? record.level - record.overflows : record.level
+    for (let level = lowest; level <= record.level; level += 1) {
       rebuilt.push({
         seq: event.seq,
         level,
         overflowed: level < record.level,
         messages: buildRequest(old, 0, level, previous?.summary, record.contextWindow).messages,
-      })
-    }
-    const last = rebuilt.at(-1)
-    if (record.retryMaxOutputTokens !== undefined && last !== undefined) {
-      rebuilt.push({
-        ...last,
-        messages: structuredClone(last.messages),
-        maxOutputTokens: record.retryMaxOutputTokens,
+        ...(retry !== undefined ? { maxOutputTokens: retry } : {}),
       })
     }
   }

@@ -446,6 +446,31 @@ describe('compact', () => {
     expect(sendings(rebuildSummaryRequests(session.events()))).toEqual(sendings(llm.requests))
   })
 
+  it('has logged the first request by the time the retry is sent', async () => {
+    const session = new MemorySession()
+    await seed(session, 3)
+    let loggedAtRetry: SessionEvent[] = []
+    const llm = limited(
+      new ScriptedLLM([
+        { text: '', finishReason: 'length' },
+        () => {
+          loggedAtRetry = compactionUsage(session)
+          // The process goes away here: nothing after this point reaches the log.
+          return { error: new Error('killed') }
+        },
+      ]),
+      4096,
+    )
+
+    await expect(createCompactor({ config }).compact({ session, llm })).rejects.toThrow('killed')
+
+    expect(loggedAtRetry).toHaveLength(1)
+    expect(loggedAtRetry[0]).toMatchObject({ usage: { inputTokens: 10, outputTokens: 5 } })
+    expect(sendings(rebuildSummaryRequests(session.events()))).toEqual(
+      sendings(llm.requests.slice(0, 1)),
+    )
+  })
+
   it('rebuilds a failed retry and the compaction that later succeeded from a reopened file', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wanli-compaction-'))
     try {
