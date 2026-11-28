@@ -132,6 +132,7 @@ export function decodeEntities(text: string): string {
 const MAX_DEPTH = 8
 /** Conversion stops here; the caller shows far less. */
 const MAX_OUTPUT_CHARS = 2_000_000
+const MAX_BASE_CHARS = 2000
 
 interface Tag {
   name: string
@@ -318,6 +319,8 @@ export function htmlToMarkdown(html: string, base?: URL): { title?: string; text
       const raw = attribute(attrs, 'href')
       if (!baseSeen && raw !== undefined && raw.trim() !== '') {
         baseSeen = true
+        // Every link is resolved against it, so a huge one would make each link expensive.
+        if (raw.length > MAX_BASE_CHARS) return
         try {
           const url = new URL(raw.trim(), base)
           if (url.protocol === 'http:' || url.protocol === 'https:') linkBase = url
@@ -328,7 +331,9 @@ export function htmlToMarkdown(html: string, base?: URL): { title?: string; text
     } else if (name === 'a') {
       const raw = attribute(attrs, 'href')
       let href: string | undefined
-      if (raw !== undefined && raw !== '' && !raw.startsWith('#') && pre === 0) {
+      // A link to the page itself says nothing, unless <base> makes it point somewhere else.
+      const elsewhere = linkBase !== base || (raw !== '' && raw?.startsWith('#') === false)
+      if (raw !== undefined && elsewhere && pre === 0) {
         try {
           const url = new URL(raw, linkBase)
           if (url.protocol === 'http:' || url.protocol === 'https:' || url.protocol === 'mailto:') {

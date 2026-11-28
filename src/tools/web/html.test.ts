@@ -56,6 +56,17 @@ describe('htmlToMarkdown', () => {
     )
   })
 
+  it('points fragment links at the base page and ignores an oversized base', () => {
+    const at = 'https://docs.example.test/guide/index.html'
+    expect(md('<base href="/other.html"><a href="#s">S</a>', at)).toBe(
+      '[S](https://docs.example.test/other.html#s)',
+    )
+    expect(md('<a href="#s">S</a>', at)).toBe('S')
+    expect(md(`<base href="/${'a'.repeat(5000)}/"><a href="b.html">B</a>`, at)).toBe(
+      '[B](https://docs.example.test/guide/b.html)',
+    )
+  })
+
   it('handles long runs of spaces inside code quickly', () => {
     const started = Date.now()
     const { text } = htmlToMarkdown(`<pre>${' '.repeat(300_000)}x</pre>`)
