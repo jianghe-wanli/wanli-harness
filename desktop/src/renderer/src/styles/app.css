@@ -1212,3 +1212,33 @@ html.mock .shade {
   height: 34px;
   color: var(--amber);
 }
+
+/* plan mode */
+.planbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 7px 8px 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line2);
+  background: var(--raised);
+  font-size: 12.5px;
+  color: var(--text2);
+}
+.planbar > span {
+  flex: 1;
+  min-width: 0;
+}
+.planbar svg {
+  flex: none;
+}
+.plan-mark {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text3);
+}

@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { App, AppOptions } from '../app.ts'
-import type { ConfigOverrides } from '../core/config.ts'
+import { loadConfig, type ConfigOverrides } from '../core/config.ts'
 import { HarnessError, errorMessage } from '../core/errors.ts'
 import {
   PROTOCOL_VERSION,
@@ -249,12 +249,20 @@ export class ProtocolServer {
     }
     if (this.#app === undefined) {
       if (this.#initializing) throw new ProtocolFailure('busy', 'initialize is already running.')
+      const { cwd, env } = this.#options
+      let overrides = this.#options.overrides
+      // In read-only permission mode the bash sandbox is read-only too, unless the user turned
+      // the sandbox off.
+      const { permissions, sandbox } = loadConfig({ cwd, env, overrides }).config
+      if (permissions.mode === 'read-only' && sandbox.mode === 'workspace-write') {
+        overrides = { ...overrides, sandbox: { ...overrides.sandbox, mode: 'read-only' } }
+      }
       this.#initializing = true
       const creating = this.#options.createApp({
-        cwd: this.#options.cwd,
+        cwd,
         approver: this.#approver,
-        env: this.#options.env,
-        overrides: this.#options.overrides,
+        env,
+        overrides,
         version: this.#options.version,
       })
       this.#starting = creating.then(

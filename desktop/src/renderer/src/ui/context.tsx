@@ -15,6 +15,12 @@ export function useApp(): AppState {
 }
 
 export const MODE_TEXT = {
+  plan: {
+    icon: 'list',
+    chip: '计划模式',
+    name: '计划',
+    about: '只读调查，先给出计划；你批准后回到原来的权限模式再动手。',
+  },
   'read-only': {
     icon: 'eye',
     chip: '只读',

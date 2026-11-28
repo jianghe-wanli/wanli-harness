@@ -85,6 +85,9 @@ export async function openApp(runtime: Runtime, approver: Approver): Promise<App
     if (restricting.limits !== undefined) overrides.limits = restricting.limits
     if (restricting.subagents !== undefined) overrides.subagents = restricting.subagents
   }
+  if (needsReadOnlySandbox(loadConfig({ cwd, env, overrides }).config)) {
+    overrides.sandbox = { ...overrides.sandbox, mode: 'read-only' }
+  }
   const app = await runtime.createApp({ cwd, approver, env, overrides, version: runtime.version })
   try {
     checkRestrictions(options, app)
@@ -93,6 +96,11 @@ export async function openApp(runtime: Runtime, approver: Approver): Promise<App
     throw error
   }
   return app
+}
+
+/** In read-only permission mode the bash sandbox is read-only too, unless the user turned the sandbox off. */
+function needsReadOnlySandbox(config: Config): boolean {
+  return config.permissions.mode === 'read-only' && config.sandbox.mode === 'workspace-write'
 }
 
 /** A restriction that cannot be applied refuses the run instead of being dropped. */

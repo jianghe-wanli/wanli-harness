@@ -187,6 +187,16 @@ const Turn = memo(function Turn(props: {
     )
   return (
     <div className="turn">
+      {turn.plan && (
+        <div className="plan-mark">
+          <Icon name={turn.plan === 'on' ? 'list' : turn.plan === 'approved' ? 'check' : 'x'} />
+          {turn.plan === 'on'
+            ? '进入计划模式 · 只读'
+            : turn.plan === 'approved'
+              ? '计划已批准 · 开始执行'
+              : '退出计划模式 · 计划未批准'}
+        </div>
+      )}
       {turn.user !== '' && (
         <div className="msg-u">
           <div>{turn.user}</div>

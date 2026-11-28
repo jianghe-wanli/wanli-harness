@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { PermissionMode } from '../../../../../src/core/config.ts'
 import type { ServerInfo } from '../../../../../src/core/protocol.ts'
 import type { PermissionRequest } from '../../../../../src/core/types.ts'
-import { MODES, type Live } from '../app/store.ts'
+import { DOCK_MODES, type Live } from '../app/store.ts'
 import { relativePath } from '../state/format.ts'
 import type { Approval } from '../state/view.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
@@ -11,14 +11,16 @@ import { Icon } from './icons.tsx'
 const SLASH = [
   { cmd: '/compact', about: '把较早的对话压缩成摘要' },
   { cmd: '/undo', about: '撤销上一回合的文件改动' },
+  { cmd: '/plan', about: '计划模式：只读调查，先给出计划' },
+  { cmd: '/go', about: '批准计划，回到原来的权限模式并执行' },
 ]
 
 function ModePopover(props: { up?: boolean; style?: React.CSSProperties }) {
   const store = useStore()
-  const current = store.mode()
+  const current = store.dockMode()
   return (
     <div className={props.up ? 'pop up' : 'pop'} style={props.style} role="menu">
-      {MODES.map((mode: PermissionMode) => {
+      {DOCK_MODES.map((mode) => {
         const text = MODE_TEXT[mode]
         return (
           <button
@@ -55,7 +57,7 @@ function Chips(props: {
 }) {
   const store = useStore()
   const app = useApp()
-  const mode = store.mode()
+  const mode = store.dockMode()
   const sandbox = props.info?.sandbox
   const percent = Math.round(props.ratio * 100)
   const model = props.info?.provider.model ?? app.settings?.provider.model ?? ''
@@ -391,8 +393,43 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
   )
 }
 
+/** Shown above the input while the session is in plan mode: what the mode does, and the way out. */
+function PlanBar(props: { back: PermissionMode; ready: boolean; disabled: boolean }) {
+  const store = useStore()
+  return (
+    <div className="planbar" role="region" aria-label="计划模式">
+      <Icon name="list" />
+      <span>
+        {props.ready
+          ? `计划就绪。批准后切换到「${MODE_TEXT[props.back].name}」并开始执行；想调整就继续提要求。`
+          : '计划模式：只读。Wanli 只调查并给出计划，写入、命令和 MCP 调用一律拒绝。'}
+      </span>
+      <button
+        type="button"
+        className="btn sm g"
+        disabled={props.disabled}
+        onClick={() => void store.leavePlan()}
+      >
+        退出计划模式
+      </button>
+      {props.ready && (
+        <button
+          type="button"
+          className="btn sm p"
+          disabled={props.disabled}
+          onClick={() => void store.approvePlan()}
+        >
+          批准计划并执行
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function Dock(props: { live: Live }) {
   const app = useApp()
+  const store = useStore()
+  const back = store.planBack()
   const { live } = props
   const state = live.state
   const view = state.view
@@ -409,21 +446,30 @@ export function Dock(props: { live: Live }) {
             <div className="under">{chips}</div>
           </>
         ) : (
-          <Composer
-            draftKey={live.summary.meta.id}
-            placeholder={
-              state.closed
-                ? '连接已断开，重新连接后继续'
-                : view.running
-                  ? '回合进行中… 按 Esc 停止'
-                  : view.turns.length > 0
-                    ? '继续提要求…'
-                    : '描述任务。输入 @ 引用文件，输入 / 使用命令'
-            }
-            running={view.running}
-            disabled={state.closed !== undefined || app.busy !== undefined}
-            chips={chips}
-          />
+          <>
+            {back && !state.closed && (
+              <PlanBar
+                back={back}
+                ready={store.planReady()}
+                disabled={view.running || app.busy !== undefined}
+              />
+            )}
+            <Composer
+              draftKey={live.summary.meta.id}
+              placeholder={
+                state.closed
+                  ? '连接已断开，重新连接后继续'
+                  : view.running
+                    ? '回合进行中… 按 Esc 停止'
+                    : view.turns.length > 0
+                      ? '继续提要求…'
+                      : '描述任务。输入 @ 引用文件，输入 / 使用命令'
+              }
+              running={view.running}
+              disabled={state.closed !== undefined || app.busy !== undefined}
+              chips={chips}
+            />
+          </>
         )}
         {app.popover === 'mode' && <ModePopover up style={{ left: view.approval ? 90 : 118 }} />}
       </div>

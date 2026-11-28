@@ -112,7 +112,9 @@ describe('mcp config rules', () => {
     [[allow('github/*'), { action: 'ask', kind: 'mcp', match: '**' }], 'github/x', 'ask', 'yolo'],
     // Rules override the mode default.
     [[deny('github/*')], 'github/get_issue', 'deny', 'yolo'],
-    [[allow('github/*')], 'github/get_issue', 'allow', 'read-only'],
+    // Except what read-only denies: no rule loosens that.
+    [[allow('github/*')], 'github/get_issue', 'deny', 'read-only'],
+    [[{ action: 'ask', kind: 'mcp', match: 'github/*' }], 'github/get_issue', 'deny', 'read-only'],
     [[allow('github/*')], 'other/get_issue', 'deny', 'read-only'],
     // The `tool` filter is the name the model calls the tool by.
     [[allow('**', { tool: 'mcp__github__get_issue' })], 'github/get_issue', 'allow'],

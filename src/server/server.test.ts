@@ -36,6 +36,23 @@ describe('initialize', () => {
     expect(await finish(server)).toBe(0)
   })
 
+  it('makes the bash sandbox read-only in read-only mode, unless the sandbox is off', async () => {
+    const readOnly = startServer(fakeWorld(), ['--mode', 'read-only'])
+    const info = (await readOnly.request('initialize', INIT)) as ServerInfo
+    expect(info).toMatchObject({ permissionMode: 'read-only', sandbox: { mode: 'read-only' } })
+    expect(await finish(readOnly)).toBe(0)
+
+    const off = startServer(fakeWorld(), ['--mode', 'read-only', '--sandbox', 'off'])
+    expect(await off.request('initialize', INIT)).toMatchObject({ sandbox: { mode: 'off' } })
+    expect(await finish(off)).toBe(0)
+
+    const editing = startServer(fakeWorld(), ['--mode', 'default'])
+    expect(await editing.request('initialize', INIT)).toMatchObject({
+      sandbox: { mode: 'workspace-write' },
+    })
+    expect(await finish(editing)).toBe(0)
+  })
+
   it('answers requests written right behind initialize, in order', async () => {
     const server = startServer(fakeWorld())
     const first = server.request('initialize', INIT)

@@ -1,6 +1,7 @@
 import type { Project } from '../../../shared/api.ts'
 import type { AgentEvent, ToolCall, Usage } from '../../../../../src/core/types.ts'
 import { appendEvent, type FakeSession, type Step } from './fake.ts'
+import { PLAN_ON_NOTE, splitPlanNote, withPlanNote } from '../state/plan.ts'
 
 export const CART = '/home/me/code/cart'
 
@@ -151,6 +152,42 @@ const FORMAT_DIFF = `@@ -1,3 +1,7 @@
 +}`
 
 /** The turn of the third mockup: a read-only subagent, an approved edit, a test run. */
+/** A turn in plan mode: two reads, then the plan. Nothing is written. */
+export function planTurn(): Step[] {
+  const read = call('pl1', 'read', { path: 'src/format.js' })
+  const grep = call('pl2', 'grep', { pattern: 'money\\(', path: 'src' })
+  return [
+    { do: 'say', text: '', calls: [read, grep], usage: u(21_480, 96), ms: 2200 },
+    {
+      do: 'tool',
+      call: read,
+      result: 'export function money(cents) {\n  return (cents / 100).toFixed(2)\n}\n',
+      ms: 300,
+    },
+    {
+      do: 'tool',
+      call: grep,
+      result:
+        "src/cart.js:2:import { money } from './format.js'\nsrc/cart.js:31:  return money(total)",
+      ms: 400,
+    },
+    {
+      do: 'say',
+      text: [
+        '计划如下，还没有改动任何文件：',
+        '',
+        "1. **`src/format.js`**：在 `money()` 下面新增 `percent(ratio)`，返回 `(ratio * 100).toFixed(1) + '%'`。",
+        '2. **`test/format.test.js`**：补三条用例：`0.125 → 12.5%`、`0 → 0.0%`、`1 → 100.0%`。',
+        '3. **验证**：运行 `npm test`，确认原有的 `money()` 用例和新用例都通过。',
+        '',
+        '`money()` 只在 `src/cart.js` 里被调用，这次不动它。批准后我就按这个计划执行。',
+      ].join('\n'),
+      usage: u(23_950, 412),
+      ms: 6400,
+    },
+  ]
+}
+
 export function percentTurn(): Step[] {
   const task = call('d1', 'task', {
     description: '查找 money() 的调用位置',
@@ -393,7 +430,7 @@ function stub(id: string, projectId: string, title: string, at: number): FakeSes
   return session
 }
 
-export type ScenarioName = 'approval' | 'new' | 'finished' | 'live' | 'env'
+export type ScenarioName = 'approval' | 'new' | 'finished' | 'live' | 'env' | 'plan'
 
 /** Sessions as the mockups show them, relative to `now`. */
 export function seed(scenario: ScenarioName, now: number): FakeSession[] {
@@ -430,7 +467,23 @@ export function seed(scenario: ScenarioName, now: number): FakeSession[] {
       ms: 9000,
     },
   ])
+  const planned: FakeSession = {
+    id: 's-plan',
+    projectId: 'p-cart',
+    title: '给 format.js 加 percent()',
+    createdAt: new Date(now - 3 * min).toISOString(),
+    events: [],
+  }
+  if (scenario === 'plan') {
+    record(
+      planned,
+      now - 2 * min - 30_000,
+      withPlanNote('给 format.js 加一个 percent()，保留一位小数。', PLAN_ON_NOTE),
+      planTurn(),
+    )
+  }
   return [
+    ...(scenario === 'plan' ? [planned] : []),
     discount,
     format,
     stub('s-echo', 'p-cart', '用 MCP 的 echo 工具回显', now - day),
@@ -442,6 +495,7 @@ export function seed(scenario: ScenarioName, now: number): FakeSession[] {
 }
 
 export function scriptFor(input: string, session: FakeSession): Step[] {
+  if (splitPlanNote(input).mark === 'approved') return percentTurn()
   if (input.startsWith('测试挂了')) return discountTurn()
   if (session.id === 's-format' && input.includes('percent()')) return percentTurn()
   return demoTurn(input)

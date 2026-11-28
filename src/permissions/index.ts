@@ -73,7 +73,10 @@ export type RequestCategory =
   | 'exec-other'
   | 'mcp'
 
-/** What each mode decides before config rules and remembered answers apply. */
+/**
+ * What each mode decides before config rules and remembered answers apply.
+ * A deny of `read-only` is final: only deny rules apply on top of it.
+ */
 export const MODE_DEFAULTS: Readonly<Record<RequestCategory, Record<PermissionMode, Decision>>> = {
   'read-project': {
     default: 'allow',
@@ -252,8 +255,11 @@ export async function createPermissionEngine(
     allowsApply: boolean,
   ): Outcome {
     let outcome = base
+    // Read-only means no changes: nothing in the config can loosen what the mode denies.
+    const locked = mode === 'read-only' && base.decision === 'deny' && base.cause !== undefined
     for (const [index, compiled] of rules.entries()) {
       const { rule } = compiled
+      if (locked && rule.action !== 'deny') continue
       if (rule.kind !== undefined && rule.kind !== request.kind) continue
       if (rule.tool !== undefined && rule.tool !== request.tool) continue
       if (rule.action === 'allow' && !allowsApply) continue
@@ -640,6 +646,13 @@ export async function createPermissionEngine(
   ): Outcome {
     const kind = redirect.op.includes('>') ? 'write' : 'read'
     if (redirect.target.dynamic || cwd === undefined) {
+      if (kind === 'write' && mode === 'read-only') {
+        return {
+          decision: 'deny',
+          reason:
+            'the command writes to a file that cannot be determined, and writing is denied in "read-only" mode',
+        }
+      }
       return {
         decision: 'ask',
         reason: 'the command redirects to or from a file that cannot be determined',

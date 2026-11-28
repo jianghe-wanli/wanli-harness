@@ -1,5 +1,5 @@
 // Browser preview: the renderer on a fake `window.wanli`, with the states of the design mockups.
-//   ?scenario=approval|new|finished|live|env  &theme=dark|light|system  &frame=mock
+//   ?scenario=approval|new|finished|live|env|plan  &theme=dark|light|system  &frame=mock
 import { start } from '../boot.tsx'
 import type { Store } from '../app/store.ts'
 import { createFake, type FakeControl } from './fake.ts'
@@ -13,7 +13,7 @@ declare global {
 }
 
 const query = new URLSearchParams(location.search)
-const NAMES: ScenarioName[] = ['approval', 'new', 'finished', 'live', 'env']
+const NAMES: ScenarioName[] = ['approval', 'new', 'finished', 'live', 'env', 'plan']
 const scenario = NAMES.find((n) => n === query.get('scenario')) ?? 'live'
 const theme = (['dark', 'light', 'system'] as const).find((t) => t === query.get('theme')) ?? 'dark'
 const still = scenario !== 'live' && scenario !== 'env'
@@ -87,6 +87,8 @@ async function stage(store: Store): Promise<void> {
     await approve()
     await turn
     store.set({ paneTab: 'snapshots' })
+  } else if (scenario === 'plan') {
+    await store.openSession('s-plan')
   } else if (scenario === 'live') {
     await store.openSession('s-format')
   }

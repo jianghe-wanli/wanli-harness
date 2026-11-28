@@ -11,6 +11,7 @@ import type {
 } from '../../../../../src/core/types.ts'
 import { parseDiff, type ParsedDiff } from './diff.ts'
 import { relativePath } from './format.ts'
+import { splitPlanNote, type PlanMark } from './plan.ts'
 
 export type ToolKind =
   'bash' | 'read' | 'glob' | 'grep' | 'edit' | 'write' | 'task' | 'mcp' | 'other'
@@ -74,7 +75,10 @@ export interface TurnView {
   key: string
   /** 1-based. */
   index: number
+  /** What the person typed, without the plan note the interface added after it. */
   user: string
+  /** Set when this message turned plan mode on or off. */
+  plan?: PlanMark
   startedAt: string
   items: Item[]
   running: boolean
@@ -520,7 +524,9 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
             break
           }
           reminded = false
-          startTurn(message.content, event.ts, event.seq)
+          const { text, mark } = splitPlanNote(message.content)
+          const started = startTurn(text, event.ts, event.seq)
+          if (mark !== undefined) started.plan = mark
         } else if (message.role === 'assistant') {
           const t = current(event.ts)
           lastAssistantEmpty = message.content.trim() === '' && !message.toolCalls?.length
