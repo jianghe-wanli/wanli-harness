@@ -115,7 +115,7 @@ describe('bubblewrap arguments on a WSL host', () => {
     const interopDir = join(tempDir('.wsl-', join(process.cwd(), 'node_modules')), 'WSL')
     mkdirSync(interopDir)
     return {
-      sandbox: { mode: 'workspace-write', network, writableRoots: [] },
+      sandbox: { mode: 'workspace-write', network, writableRoots: [], readableRoots: [] },
       projectRoot: tempDir(),
       home: tempDir('wanli-home-'),
       interopDir,
@@ -175,7 +175,7 @@ describe('bubblewrap arguments on a WSL host', () => {
 describe('platforms without a sandbox backend', () => {
   const request = {
     layout: {
-      sandbox: { mode: 'workspace-write' as const, network: false, writableRoots: [] },
+      sandbox: { mode: 'workspace-write' as const, network: false, writableRoots: [], readableRoots: [] },
       projectRoot: '/project',
       home: '/home',
     },

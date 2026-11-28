@@ -275,7 +275,7 @@ describe('bash tool output truncation', () => {
 })
 
 describe('sandbox fails closed (no bubblewrap needed)', () => {
-  const sandbox: SandboxConfig = { mode: 'workspace-write', network: false, writableRoots: [] }
+  const sandbox: SandboxConfig = { mode: 'workspace-write', network: false, writableRoots: [], readableRoots: [] }
 
   function fakeBwrap(script: string): string {
     const file = join(tempDir(), 'bwrap')
@@ -377,7 +377,7 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
   it('refuses in read-only mode too', async () => {
     await expectRefused(
       {
-        sandbox: { mode: 'read-only', network: true, writableRoots: [] },
+        sandbox: { mode: 'read-only', network: true, writableRoots: [], readableRoots: [] },
         bwrapPath: join(tempDir(), 'no-bwrap-here'),
       },
       /not installed/,
@@ -393,7 +393,7 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
   it('refuses a relative writable root instead of guessing what it means', async () => {
     await expectRefused(
       {
-        sandbox: { mode: 'workspace-write', network: false, writableRoots: ['relative/dir'] },
+        sandbox: { mode: 'workspace-write', network: false, writableRoots: ['relative/dir'], readableRoots: [] },
         bwrapPath: fakeBwrap(passthrough),
       },
       /not an absolute path/,
@@ -405,7 +405,7 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
     await expectRefused(
       {
         home,
-        sandbox: { mode: 'workspace-write', network: false, writableRoots: [home] },
+        sandbox: { mode: 'workspace-write', network: false, writableRoots: [home], readableRoots: [] },
         bwrapPath: fakeBwrap(passthrough),
       },
       /must stay read-only/,
@@ -421,6 +421,7 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
           mode: 'workspace-write',
           network: false,
           writableRoots: [join(root, '.wanli', 'skills')],
+          readableRoots: [],
         },
         platform: 'linux',
         bwrapPath: fakeBwrap(passthrough),

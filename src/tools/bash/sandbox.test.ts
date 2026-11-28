@@ -17,7 +17,7 @@ import { baseOptions, hasStopped, removeTempDirs, run, tempDir, ticker } from '.
 
 afterAll(removeTempDirs)
 
-const workspaceWrite: SandboxConfig = { mode: 'workspace-write', network: false, writableRoots: [] }
+const workspaceWrite: SandboxConfig = { mode: 'workspace-write', network: false, writableRoots: [], readableRoots: [] }
 
 // One real probe decides whether this host can run bubblewrap at all.
 const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
