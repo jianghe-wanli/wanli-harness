@@ -165,7 +165,7 @@ stdout 只能为空或一个 JSON 对象，出现上表以外的键算输出不�
       - { action: deny, tool: fetch, match: '*.internal.example' }
   ```
 
-  项目里的 `.wanli/config.yaml` 只能加 `deny`/`ask` 规则，不能放行任何主机。`--deny-tool fetch` 整个禁用它。
+  项目里的 `.wanli/config.yaml` 只能加 `deny`/`ask` 规则，不能放行任何主机。项目的 `ask` 规则也不会盖掉你自己的 `deny`。`--deny-tool fetch` 整个禁用它。
 
 - **不可关闭的底线。** 私有、回环、链路本地、云元数据（`169.254.169.254`）、CGNAT 和保留地址一律拒绝，写成 IP、别的进制或域名解析过去都一样；域名由 harness 自己解析，任何一个结果落在这些范围里就整个拒绝，并且只连接检查过的那个地址。重定向最多跟 5 次，每一跳重新检查；跳到没批准过的主机时停下并告诉模型，由它用新网址再发起一次，让你决定。
 

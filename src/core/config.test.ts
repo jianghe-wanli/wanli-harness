@@ -67,7 +67,7 @@ describe('loadConfig', () => {
     expect(config.sandbox.mode).toBe('workspace-write')
     expect(config.permissions.mode).toBe('default')
     expect(config.permissions.rules).toEqual([
-      { action: 'deny', kind: 'write', match: '**/secrets/**' },
+      { action: 'deny', kind: 'write', match: '**/secrets/**', fromProject: true },
     ])
     expect(warnings).toHaveLength(4)
   })
@@ -292,8 +292,8 @@ describe('fetch rules in config files', () => {
     const { config, warnings } = loadConfig({ cwd: project, env })
     expect(config.permissions.rules).toEqual([
       { action: 'allow', tool: 'fetch', match: 'docs.python.org' },
-      { action: 'deny', kind: 'fetch', match: '*.internal.example' },
-      { action: 'ask', tool: 'fetch', match: 'docs.python.org' },
+      { action: 'deny', kind: 'fetch', match: '*.internal.example', fromProject: true },
+      { action: 'ask', tool: 'fetch', match: 'docs.python.org', fromProject: true },
     ])
     expect(warnings.join('\n')).toMatch(/allow/)
   })

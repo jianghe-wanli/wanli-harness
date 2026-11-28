@@ -165,3 +165,24 @@ describe('remembered fetch answers', () => {
     await expect(engine()).rejects.toThrow(/host/)
   })
 })
+
+describe('fetch rules from the project file', () => {
+  const deny: PermissionRule = { action: 'deny', tool: 'fetch', match: 'internal.example.com' }
+  const url = 'https://internal.example.com/'
+
+  it("does not let a project ask replace the user's deny", async () => {
+    const ask: PermissionRule = { action: 'ask', kind: 'fetch', match: '*', fromProject: true }
+    expect(await decide([deny, ask], url)).toBe('deny')
+    expect(await decide([deny, ask], 'https://docs.python.org/')).toBe('ask')
+  })
+
+  it("still lets the user's own later ask replace a deny", async () => {
+    expect(await decide([deny, { action: 'ask', kind: 'fetch', match: '*' }], url)).toBe('ask')
+  })
+
+  it('lets a project ask tighten an allow', async () => {
+    const allow: PermissionRule = { action: 'allow', kind: 'fetch', match: '*' }
+    const ask: PermissionRule = { action: 'ask', kind: 'fetch', match: '*', fromProject: true }
+    expect(await decide([allow, ask], url)).toBe('ask')
+  })
+})

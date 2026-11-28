@@ -35,6 +35,8 @@ export interface PermissionRule {
   tool?: string
   /** Glob over the absolute path (read/write), the command line (exec), `<server>/<tool name>` (mcp) or the host (fetch). */
   match: string
+  /** Set by the loader on rules read from the project file; such a rule only tightens. */
+  fromProject?: true
 }
 
 export interface PermissionsConfig {
@@ -360,7 +362,9 @@ function applyRaw(
           if (kept.length !== rules.length) {
             warnings.push(`${where}.rules: ignored allow rules from the project file`)
           }
-          config.permissions.rules.push(...kept)
+          config.permissions.rules.push(
+            ...kept.map((rule): PermissionRule => ({ ...rule, fromProject: true })),
+          )
         } else {
           config.permissions.rules.push(...rules)
         }

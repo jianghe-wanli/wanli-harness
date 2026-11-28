@@ -272,6 +272,9 @@ export async function createPermissionEngine(
       if (rule.tool !== undefined && rule.tool !== request.tool) continue
       if (rule.action === 'allow' && !allowsApply) continue
       if (!matches(compiled)) continue
+      // The project file is untrusted: its ask must not turn the user's deny into a question.
+      if (rule.fromProject === true && rule.action === 'ask' && outcome.decision === 'deny')
+        continue
       outcome = {
         decision: rule.action,
         reason: `${compiled.label} matched`,
