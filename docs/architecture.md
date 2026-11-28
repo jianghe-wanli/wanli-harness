@@ -214,7 +214,7 @@ src/testing/      测试用内存替身
 - 交互模式（默认）：readline；流式显示模型输出；工具调用显示为一行（名称、关键参数、耗时、是否出错）；审批提示支持「本次允许 / 本会话总是允许 / 本项目总是允许 / 拒绝 / 拒绝并附说明」，写入类请求显示 `preview`。
 - Ctrl-C：回合进行中则中止该回合；空闲时连按两次退出。
 - 斜杠命令：`/help` `/new` `/resume [id]` `/compact` `/status` `/exit`。
-- 无界面模式：`-p <prompt>`（或从 stdin 读取）；最终文本写 stdout，过程写 stderr；`--json` 时 stdout 每行一个 `AgentEvent`。此模式下 `ask` 一律拒绝并说明原因。
+- 无界面模式：`-p <prompt>`（或从 stdin 读取）；最终文本写 stdout，过程写 stderr；`--json` 时 stdout 每行一个 `AgentEvent`。此模式下 `ask` 一律拒绝并说明原因。`--json` 的最后一行是结果行 `{type: 'result', reason, exitCode, text, sessionId, steps, usage, cost, currency, permissionDenials, error?}`，它不是 `AgentEvent`。`--max-steps`、`--max-turn-tokens`、`--deny-tool` 通过 `ConfigOverrides` 生效，只取比已加载配置更严的值；`--deny-tool` 追加为最后的 deny 规则（`task` 没有权限请求，改为关闭子 agent）；`--max-cost` 由 CLI 按 `usage` 事件和 `costOf` 计费，超出时中止回合。被限额停止时退出码为 3。
 - 选项：`--continue`（当前目录最近的会话）、`--resume <id>`、`--model`、`--mode`、`--sandbox`、`--cwd`、`--version`、`--help`。
 - 启动时显示模型、目录、权限模式、沙箱状态（未生效时醒目警告）和配置警告。
 - 退出码：0 完成，1 出错，2 用法错误，130 被中止。
