@@ -36,6 +36,33 @@ describe('initialize', () => {
     expect(await finish(server)).toBe(0)
   })
 
+  it('reports the allowlist, or why it is unavailable, with the sandbox', async () => {
+    const allowedDomains = (config: { sandbox: { allowedDomains: string[] } }): void => {
+      config.sandbox.allowedDomains = ['registry.npmjs.org', '*.github.com']
+    }
+    const listed = startServer(fakeWorld({ config: allowedDomains }))
+    const info = (await listed.request('initialize', INIT)) as ServerInfo
+    expect(info.sandbox).toMatchObject({ network: false, allowedDomains: 2 })
+    expect(info.sandbox.networkUnavailable).toBeUndefined()
+    expect(await finish(listed)).toBe(0)
+
+    const failed = startServer(
+      fakeWorld({
+        config: allowedDomains,
+        sandbox: { active: true, backend: 'bubblewrap', networkUnavailable: 'the probe failed' },
+      }),
+    )
+    const fallen = (await failed.request('initialize', INIT)) as ServerInfo
+    expect(fallen.sandbox).toMatchObject({ network: false, networkUnavailable: 'the probe failed' })
+    expect(fallen.sandbox.allowedDomains).toBeUndefined()
+    expect(await finish(failed)).toBe(0)
+
+    const plain = startServer(fakeWorld())
+    const none = (await plain.request('initialize', INIT)) as ServerInfo
+    expect(none.sandbox.allowedDomains).toBeUndefined()
+    expect(await finish(plain)).toBe(0)
+  })
+
   it('makes the bash sandbox read-only in read-only mode, unless the sandbox is off', async () => {
     const readOnly = startServer(fakeWorld(), ['--mode', 'read-only'])
     const info = (await readOnly.request('initialize', INIT)) as ServerInfo

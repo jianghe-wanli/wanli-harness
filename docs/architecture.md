@@ -152,6 +152,8 @@ src/testing/      测试用内存替身
   - `read-only`：只有私有 `/tmp` 可写。
   - `sandbox.network` 为 false 时断网（`--unshare-net`）。
   - 出口白名单（`sandbox.allowedDomains`，`egress.ts`、`network.ts`）：`sandbox.network` 为 false 且名单非空时，命令仍在独立的网络命名空间里（`--unshare-net` 不变），另外得到一个只放行名单内主机的 HTTP(S) 代理。`sandbox.network` 为 true 时命令有完整网络，名单不起作用并给出警告；名单为空就是断网。
+    - 匹配：条目是精确主机名或 `*.example.com`。`*.github.com` 匹配任意层级的子域名，不匹配 `github.com` 本身；两者都要用时两条都写。
+    - 状态显示：名单生效时，CLI 启动信息和协议的 `SandboxInfo.allowedDomains`（条目数，桌面端据此显示）报告 `network: allowlist (N domains)`；退回断网时，`SandboxInfo.networkUnavailable` 和 CLI 的启动警告给出原因。完整网络和断网的显示不变。
     - 通路：代理是 harness 进程里的一个 HTTP 服务器，监听一个 Unix 套接字，每条命令一个，放在只有本用户能进的临时目录（0700）里。这个目录只读挂到沙箱的 `/tmp/.wanli-net`，harness 自己的 node 可执行文件只读挂到 `/tmp/.wanli-net/node`。沙箱里的第一个进程是转发器（这个 node 运行的一小段脚本）：在沙箱的 `127.0.0.1` 上监听一个端口，把每个连接原样转到套接字，设好 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`（及小写）、`NO_PROXY`、`NODE_USE_ENV_PROXY`，再启动命令，并以命令的退出码退出。没有额外的宿主机进程，也不依赖 socat。
     - 不理会代理变量的程序、非 HTTP 协议：命名空间里只有回环接口，没有路由，连接直接失败。任何情况下都不退回宿主机网络。
     - 判断顺序：目标必须是主机名（IP 地址一律拒绝，包括 `127.1` 这类写法）→ 端口只能是 80 或 443 → 主机名在名单里（精确匹配，或 `*.example.com` 匹配任意层级的子域名、不含 `example.com` 本身；不区分大小写）→ 代理在宿主机上解析，结果里只要有一个地址是回环、内网、链路本地、元数据（`169.254.169.254`、`100.100.100.200`、`fd00:ec2::254`）、CGNAT、组播、未指定、文档/保留段，或内嵌 IPv4 的 IPv6 形式（映射、NAT64、6to4、Teredo），就整体拒绝 → 代理连接的是检查过的那个地址，不再解析一次，所以 DNS 重绑定换不了目标。

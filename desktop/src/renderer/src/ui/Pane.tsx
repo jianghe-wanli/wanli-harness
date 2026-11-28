@@ -2,7 +2,13 @@ import { useMemo, useState } from 'react'
 import type { Live } from '../app/store.ts'
 import { highlight, languageOf, type Token } from '../markdown/highlight.ts'
 import type { DiffLine } from '../state/diff.ts'
-import { formatClock, formatCost, formatCount, formatDuration } from '../state/format.ts'
+import {
+  formatClock,
+  formatCost,
+  formatCount,
+  formatDuration,
+  networkText,
+} from '../state/format.ts'
 import type { FileChange } from '../state/view.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { Icon } from './icons.tsx'
@@ -362,7 +368,7 @@ function UsageSection(props: { live: Live }) {
         <span>沙箱</span>
         <b>
           {info.sandbox.active
-            ? `${info.sandbox.backend} · ${info.sandbox.network ? '联网' : '断网'}`
+            ? `${info.sandbox.backend} · ${networkText(info.sandbox).short}`
             : '未启用'}
         </b>
       </div>
