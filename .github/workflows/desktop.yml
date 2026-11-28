@@ -69,7 +69,8 @@ jobs:
           name: wanli-windows-installer
           path: desktop/release/Wanli-Setup-*.exe
           if-no-files-found: error
-          retention-days: 14
+          # The free private-repository quota is 500 MB; installer-runtime only needs it for this run.
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 3 || 1 }}
 
   # Unpacks the installer built on Windows and starts its bundled Linux runtime for real.
   installer-runtime:
@@ -111,8 +112,9 @@ jobs:
       - run: npm run runtime:verify -- release/linux-unpacked/resources/runtime --require-run
         working-directory: desktop
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: wanli-linux-appimage
           path: desktop/release/Wanli-*.AppImage
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
