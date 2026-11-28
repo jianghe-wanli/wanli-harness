@@ -81,6 +81,8 @@ export interface LLMProvider {
   readonly model: string
   /** Total context window in tokens. */
   readonly contextWindow: number
+  /** Output-token limit of a request that sets none of its own; absent when the provider does not say. */
+  readonly maxOutputTokens?: number
   /**
    * One model request. Streams text/reasoning through `onDelta` and resolves
    * with the complete message. Retries transient failures internally.
@@ -238,6 +240,7 @@ export interface SummaryRequestRecord {
   /**
    * Set when the request was sent twice: the first reply hit the output limit
    * without any text, and the same messages were sent again with this limit.
+   * On a usage event it is the limit of the request that event measures.
    */
   retryMaxOutputTokens?: number
 }
@@ -254,6 +257,11 @@ export type SessionEventBody =
        * without a source measure how full the context of this session is.
        */
       source?: 'compaction' | 'subagent'
+      /**
+       * Only with `source: 'compaction'`, on a summary request whose reply held
+       * no summary: no `compaction` or `compaction_part` event follows to record it.
+       */
+      request?: SummaryRequestRecord
     }
   | {
       type: 'permission'
