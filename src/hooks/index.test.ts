@@ -177,7 +177,7 @@ describe('PostToolUse', () => {
     expect(result.content).toBe('echo:hi')
     expect(result.hooks).toMatchObject([{ event: 'PostToolUse', exitCode: 0, outcome: 'ok' }])
     expect(result.hooks?.[0]?.feedback).toMatch(
-      /^PostToolUse hook `.*` says:\n2 lint errors in a.ts$/,
+      /^PostToolUse hook #1 says:\n2 lint errors in a.ts$/,
     )
     expect(JSON.parse(readFileSync(seen, 'utf8'))).toMatchObject({
       event: 'PostToolUse',
@@ -265,7 +265,7 @@ describe('UserPromptSubmit', () => {
 
     expect(verdict.denied).toBeUndefined()
     expect(verdict.runs).toMatchObject([{ event: 'UserPromptSubmit', outcome: 'ok' }])
-    expect(verdict.runs[0]?.feedback).toMatch(/adds:\nToday is Monday\.$/)
+    expect(verdict.runs[0]?.feedback).toMatch(/^UserPromptSubmit hook #1 adds:\nToday is Monday\.$/)
     expect(JSON.parse(readFileSync(seen, 'utf8'))).toMatchObject({ prompt: 'deploy it' })
   })
 
@@ -289,6 +289,22 @@ describe('UserPromptSubmit', () => {
 })
 
 describe('Stop', () => {
+  it('runs nothing once the turn was interrupted', async () => {
+    const marker = join(dir, 'stop-ran')
+    const controller = new AbortController()
+    controller.abort()
+    const runs = await hooks({ Stop: [hook(`touch ${marker}`)] }).stop({
+      sessionId: 's1',
+      cwd: dir,
+      reason: 'aborted',
+      text: '',
+      signal: controller.signal,
+    })
+
+    expect(runs).toEqual([])
+    expect(() => readFileSync(marker)).toThrow()
+  })
+
   it('tells every hook how the turn ended and ignores what they print', async () => {
     const seen = join(dir, 'seen.json')
     const runs = await hooks({
@@ -304,6 +320,20 @@ describe('Stop', () => {
       reason: 'done',
       text: 'All set.',
     })
+  })
+})
+
+describe('what the model is told', () => {
+  it('names a hook by its position, never by its command', async () => {
+    const tool = hooks({
+      PreToolUse: [hook('exit 0'), hook('TOKEN=hunter2 sh -c "exit 2"')],
+    }).wrapTool(echo())
+
+    const result = await tool.execute({ text: 'hi' }, context())
+
+    expect(result.hooks?.[1]?.feedback).toContain('PreToolUse hook #2')
+    expect(JSON.stringify(result.hooks?.map((run) => run.feedback))).not.toContain('hunter2')
+    expect(result.hooks?.[1]?.command).toContain('hunter2')
   })
 })
 

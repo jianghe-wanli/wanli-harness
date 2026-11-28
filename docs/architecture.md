@@ -276,8 +276,9 @@ src/testing/      测试用内存替身
 - 输出：退出码 0 且 stdout 为空或一个只含该事件允许的键的 JSON 对象才算有效（`PreToolUse`：`decision`、`reason`；`UserPromptSubmit`：`decision`、`reason`、`feedback`；`PostToolUse`：`feedback`；`Stop` 的输出被忽略）。`PreToolUse`/`UserPromptSubmit` 退出码 2 是拒绝，stderr 是理由。
 - `PreToolUse`：`wrapTool` 包住工具的 `execute`，所以钩子只在权限引擎和用户都放行之后运行——只能收紧，无法放行被 deny、硬性底线或用户拒绝的调用。拒绝、崩溃（非 0 非 2 退出、被信号杀死、无法启动）、超时、输出不合法都**不执行工具**，返回错误结果（失败即拒绝）；之后的钩子不再运行。
 - `PostToolUse`：工具执行后运行，收到 `result`。`feedback`，或失败时的 stdout+stderr（截到 8000 字符），经 `ToolResult.hooks` 交给循环。它不能撤销已经执行的调用。
-- `UserPromptSubmit`：`App.run` 在 `runTurn` 之前运行；拒绝或失败时抛 `HarnessError('hook_denied')`，回合不开始。`feedback` 追加在用户输入后面，成为 user 消息的一部分。
-- `Stop`：`runTurn` 返回后运行，收到结束原因和最后的文本；失败只产生警告。`runTurn` 抛错时不运行。
+- `UserPromptSubmit`：`App.run` 在 `runTurn` 之前运行；拒绝或失败时抛 `HarnessError('hook_denied')`，回合不开始。有这类钩子时先 `session.claim()`，拿不到写锁就不运行钩子。`feedback` 追加在用户输入后面，成为 user 消息的一部分。
+- `Stop`：`runTurn` 返回后运行，收到结束原因和最后的文本；失败只产生警告。`runTurn` 抛错或回合被中止时不运行。
+- 给模型的文字里用「事件 + 配置里的序号」（如 `PostToolUse hook #1`）指代钩子，不带命令本身：命令里可能有凭据，它只留在本地日志的 `run.command` 里。
 - 日志：每次运行都是一条 `hook` 事件（`HookRun`：事件、命令、工具、退出码、耗时、`outcome`、`reason`、给模型的 `feedback`）。工具事件的由循环追加，另外两个由 `App.run` 追加。子 agent 用的是同一批包装过的工具，它的钩子运行记在子会话的日志里。
 
 ### cli（第二轮）

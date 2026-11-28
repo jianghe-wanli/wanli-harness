@@ -223,6 +223,8 @@ export async function createApp(options: AppOptions): Promise<App> {
       },
       async run(session, input, runOptions) {
         const about = { sessionId: session.meta.id, cwd: session.meta.cwd }
+        // Hooks have effects, so the turn must be known to be recordable before the first one runs.
+        if (config.hooks.UserPromptSubmit.length > 0) await session.claim()
         const submitted = await hooks.userPromptSubmit({
           ...about,
           prompt: input,
@@ -249,7 +251,13 @@ export async function createApp(options: AppOptions): Promise<App> {
           runOptions,
         )
 
-        const stopped = await hooks.stop({ ...about, reason: result.reason, text: result.text })
+        // An interrupted turn runs no Stop hooks: the user asked for everything to stop.
+        const stopped = await hooks.stop({
+          ...about,
+          reason: result.reason,
+          text: result.text,
+          ...(runOptions?.signal !== undefined ? { signal: runOptions.signal } : {}),
+        })
         for (const run of stopped) {
           await session.append({ type: 'hook', run })
           if (run.outcome !== 'ok') {

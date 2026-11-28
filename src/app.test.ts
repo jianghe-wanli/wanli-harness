@@ -231,6 +231,22 @@ describe('hooks', () => {
     await app.close()
   })
 
+  it('runs no UserPromptSubmit hook when another writer holds the session', async () => {
+    const marker = join(root, 'hook-ran')
+    await userHooks({ UserPromptSubmit: [{ command: `touch ${marker}` }] })
+    const app = await createApp(options([{ text: 'one' }]))
+    const owner = await app.newSession()
+    await app.run(owner, 'first')
+    await rm(marker)
+    const intruder = await app.sessions.open(owner.meta.id)
+
+    await expect(app.run(intruder, 'second')).rejects.toMatchObject({ code: 'session_locked' })
+
+    expect(existsSync(marker)).toBe(false)
+    await owner.close()
+    await app.close()
+  })
+
   it('ignores hooks a project file defines', async () => {
     const marker = join(root, 'project-hook-ran')
     await mkdir(join(project, '.wanli'))

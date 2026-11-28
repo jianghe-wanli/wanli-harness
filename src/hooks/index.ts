@@ -35,12 +35,13 @@ export interface Hooks {
     prompt: string
     signal?: AbortSignal
   }): Promise<PromptVerdict>
-  /** Runs `Stop` hooks after a turn ended. They cannot change anything. */
+  /** Runs `Stop` hooks after a turn ended, until `signal` aborts. They cannot change anything. */
   stop(input: {
     sessionId: string
     cwd: string
     reason: TurnEndReason
     text: string
+    signal?: AbortSignal
   }): Promise<HookRun[]>
 }
 
@@ -69,11 +70,12 @@ export function createHooks(options: HooksOptions): Hooks {
     input: { sessionId: string; cwd: string; tool?: string; [key: string]: unknown },
     signal?: AbortSignal,
   ): Promise<HookRun> => {
+    const position = options.config[event].indexOf(hook) + 1
     let stdin: string
     try {
       stdin = JSON.stringify({ event, projectRoot: options.projectRoot, ...input })
     } catch (error) {
-      return finish(event, hook, input.tool, undefined, {
+      return finish(event, hook, position, input.tool, undefined, {
         outcome: 'failed',
         reason: `its input could not be written as JSON: ${errorMessage(error)}`,
       })
@@ -86,7 +88,7 @@ export function createHooks(options: HooksOptions): Hooks {
       timeoutMs: hook.timeoutMs,
       ...(signal !== undefined ? { signal } : {}),
     })
-    return finish(event, hook, input.tool, result, interpret(event, result))
+    return finish(event, hook, position, input.tool, result, interpret(event, result))
   }
 
   return {
@@ -151,7 +153,11 @@ export function createHooks(options: HooksOptions): Hooks {
 
     async stop(input) {
       const runs: HookRun[] = []
-      for (const hook of options.config.Stop) runs.push(await run('Stop', hook, input))
+      const { signal, ...rest } = input
+      for (const hook of options.config.Stop) {
+        if (signal?.aborted) break
+        runs.push(await run('Stop', hook, rest, signal))
+      }
       return runs
     },
   }
@@ -224,12 +230,13 @@ function interpret(event: HookEvent, result: HookProcessResult): Outcome {
 function finish(
   event: HookEvent,
   hook: HookConfig,
+  position: number,
   tool: string | undefined,
   result: HookProcessResult | undefined,
   outcome: Outcome,
 ): HookRun {
   const reason = outcome.reason !== undefined ? cut(outcome.reason, MAX_REASON_CHARS) : undefined
-  const feedback = modelText(event, hook, result, { ...outcome, reason })
+  const feedback = modelText(event, position, result, { ...outcome, reason })
   return {
     event,
     command: hook.command,
@@ -245,11 +252,12 @@ function finish(
 /** What the model is told because of a run; `undefined` when nothing. */
 function modelText(
   event: HookEvent,
-  hook: HookConfig,
+  position: number,
   result: HookProcessResult | undefined,
   outcome: Outcome,
 ): string | undefined {
-  const name = `\`${label(hook)}\``
+  // The command may hold a credential, so the model is told the hook's position in the config instead.
+  const name = `#${position}`
   const text = outcome.text !== undefined ? cut(outcome.text, MAX_FEEDBACK_CHARS) : undefined
   if (event === 'PreToolUse') {
     if (outcome.outcome === 'deny') {
