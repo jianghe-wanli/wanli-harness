@@ -313,6 +313,7 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
         store.state.settingsOpen ||
         store.state.searchOpen ||
         store.state.undoConfirm ||
+        store.state.rewindConfirm ||
         store.state.popover
       )
         return

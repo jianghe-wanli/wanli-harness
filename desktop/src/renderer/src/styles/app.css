@@ -1021,6 +1021,47 @@ html.mock .shade {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.dlg-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.dlg-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.dlg-choice:has(input:checked) {
+  border-color: var(--accent);
+}
+.dlg-choice.off {
+  cursor: default;
+}
+.dlg-choice.off b {
+  color: var(--text3);
+}
+.dlg-choice input {
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+.dlg-choice b {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.dlg-choice small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text3);
+}
 .dlg-note {
   font-size: 12px;
   line-height: 1.65;

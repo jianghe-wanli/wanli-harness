@@ -8,7 +8,7 @@ import { PROJECTS, scriptFor, seed } from '../preview/scenarios.ts'
 import { App } from './App.tsx'
 import { StoreContext } from './context.tsx'
 import { Conversation } from './Conversation.tsx'
-import { UndoConfirmDialog } from './Dialogs.tsx'
+import { RewindConfirmDialog, UndoConfirmDialog } from './Dialogs.tsx'
 import { Pane } from './Pane.tsx'
 
 const T0 = Date.parse('2026-11-23T04:51:00Z')
@@ -91,4 +91,39 @@ test('Pane, Conversation, UndoConfirmDialog and App render undo triggers and con
   store.cancelUndo()
   expect(render(store, createElement(App))).not.toContain('role="alertdialog"')
   expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(0)
+})
+
+test('Conversation offers going back from every logged turn, and the dialog explains both ways', async () => {
+  const { store, control } = await setupMultiTurnStore()
+  const live = store.current()!
+
+  const convHtml = render(store, createElement(Conversation, { live }))
+  expect(convHtml).toContain('aria-label="回到回合 1 之前"')
+  expect(convHtml).toContain('aria-label="回到回合 2 之前"')
+
+  store.askRewind(1)
+  const html = render(store, createElement(App))
+  expect(html).toContain('role="alertdialog"')
+  expect(html).toContain('回到回合 1 之前')
+  expect(html).toContain('不带上之后 2 个回合')
+  expect(html).toContain('回退：恢复文件并回到这里')
+  expect(html).toContain('先撤销之后 2 个回合的文件改动')
+  expect(html).toContain('分叉：只回到这里的对话')
+  expect(html).toContain('原会话的记录不会被截断或改写')
+  expect(html).toContain('确认回退')
+  store.cancelRewind()
+  expect(render(store, createElement(App))).not.toContain('role="alertdialog"')
+
+  // Without a checkpoint for every later turn the restore is not offered: fork only.
+  store.askRewind(2)
+  const forkOnly = render(
+    store,
+    createElement(RewindConfirmDialog, {
+      confirm: { ...store.state.rewindConfirm!, restorable: false },
+    }),
+  )
+  expect(forkOnly).toContain('文件无法完整恢复')
+  expect(forkOnly).toMatch(/<input[^>]*disabled=""[^>]*>/)
+  expect(forkOnly).toContain('确认分叉')
+  expect(control.calls.filter((c) => c.method === 'session/fork')).toHaveLength(0)
 })
