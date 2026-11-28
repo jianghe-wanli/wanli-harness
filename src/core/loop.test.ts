@@ -207,6 +207,59 @@ describe('runTurn', () => {
     expect(content.endsWith(`\n\n${note}`)).toBe(true)
   })
 
+  it('logs the hook runs a tool reports and shows the model exactly their feedback', async () => {
+    const feedback = `lint: ${'e'.repeat(300)}`
+    const hooked: Tool = {
+      ...echo,
+      execute: async () => ({
+        content: 'x'.repeat(500),
+        hooks: [
+          {
+            event: 'PreToolUse',
+            command: 'guard',
+            tool: 'echo',
+            exitCode: 0,
+            durationMs: 1,
+            outcome: 'ok',
+          },
+          {
+            event: 'PostToolUse',
+            command: 'lint',
+            tool: 'echo',
+            exitCode: 1,
+            durationMs: 2,
+            outcome: 'failed',
+            feedback,
+          },
+        ],
+      }),
+    }
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }],
+      {
+        tools: new ToolRegistry([hooked]),
+        limits: { ...DEFAULT_CONFIG.limits, maxToolResultChars: 100 },
+      },
+    )
+    await run('go')
+
+    const content = toolMessages(session.messages())[0]!.content
+    expect(content).toContain('characters truncated')
+    expect(content.endsWith(`\n\n${feedback}`)).toBe(true)
+    const events = session.events()
+    const logged = events.filter((event) => event.type === 'hook')
+    expect(
+      logged.map((event) => [event.run.command, event.toolCallId, event.run.feedback]),
+    ).toEqual([
+      ['guard', 'c1', undefined],
+      ['lint', 'c1', feedback],
+    ])
+    const result = events.findIndex(
+      (event) => event.type === 'message' && event.message.role === 'tool',
+    )
+    expect(events.findLastIndex((event) => event.type === 'hook')).toBeLessThan(result)
+  })
+
   it('does not run tool calls cut off by the output limit and lets the model retry', async () => {
     let executed = 0
     const counting: Tool = {

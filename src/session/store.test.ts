@@ -430,6 +430,11 @@ describe('logs of other versions', () => {
       { type: 'usage', usage: { inputTokens: 3, outputTokens: 1 }, model: 'm', source: 'subagent' },
       { type: 'compaction_part', summary: 'PART', throughSeq: 2 },
       { type: 'restore', checkpointSeq: 1, files: ['a.ts'], before: 'tree-2' },
+      {
+        type: 'hook',
+        run: { event: 'PostToolUse', command: 'lint', durationMs: 5, outcome: 'ok', feedback: 'F' },
+        toolCallId: 'c1',
+      },
     ])
     const store = createSessionStore({ sessionsDir })
 
@@ -441,9 +446,10 @@ describe('logs of other versions', () => {
       'usage',
       'compaction_part',
       'restore',
+      'hook',
     ])
     expect(session.messages()).toEqual([{ role: 'user', content: 'one' }])
-    expect((await session.append({ type: 'checkpoint', id: 'tree-3' })).seq).toBe(6)
+    expect((await session.append({ type: 'checkpoint', id: 'tree-3' })).seq).toBe(7)
     await session.close()
     expect((await store.open('round-two')).events()).toEqual(session.events())
   })
@@ -472,6 +478,9 @@ describe('logs of other versions', () => {
       { type: 'checkpoint' },
       { type: 'restore', checkpointSeq: 1, files: [1] },
       { type: 'restore', files: [] },
+      { type: 'hook' },
+      { type: 'hook', run: { event: 'Stop' } },
+      { type: 'hook', run: { event: 'Stop', command: 'x', feedback: 1 } },
     ]
     const store = createSessionStore({ sessionsDir })
     for (const [index, event] of bad.entries()) {
