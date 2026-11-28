@@ -70,8 +70,6 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
   const err = new Printer(runtime.stderr)
   const style = createStyle(colorEnabled(runtime.stderr, runtime.env))
 
-  const controller = new AbortController()
-  const unsubscribe = runtime.onInterrupt(() => controller.abort())
   let app: App | undefined
   let session: Session | undefined
   let before = 0
@@ -110,8 +108,9 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
     stdout.write(`${JSON.stringify(result)}\n`)
   }
 
+  // Read before interrupts are taken over, so Ctrl-C still ends a run waiting on stdin.
+  let prompt = options.prompt
   try {
-    let prompt = options.prompt
     if (prompt === undefined) {
       if (stdin.isTTY === true) {
         throw new UsageError('-p needs a prompt: pass it as an argument or pipe it on stdin')
@@ -119,7 +118,14 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
       prompt = await readAll(stdin)
     }
     if (prompt.trim() === '') throw new UsageError('the prompt is empty')
+  } catch (error) {
+    report('error', error instanceof UsageError ? EXIT_USAGE : EXIT_ERROR, error)
+    throw error
+  }
 
+  const controller = new AbortController()
+  const unsubscribe = runtime.onInterrupt(() => controller.abort())
+  try {
     app = await openApp(runtime, createHeadlessApprover())
     const status = await probeSandbox(app)
     printBanner(err, style, { app, cwd: runtime.cwd, version: runtime.version, status })
@@ -151,7 +157,8 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
       }
       const logged = summarizeUsage(usageEvents(current, before), pricing, model).cost ?? 0
       const spent = [...unlogged.values()].reduce((sum, cost) => sum + cost, logged)
-      if (spent < options.maxCost) return
+      // Sums of decimal prices fall a rounding error short of the amount they add up to.
+      if (spent < options.maxCost * (1 - 1e-9)) return
       overBudget = true
       err.line(
         style.yellow(

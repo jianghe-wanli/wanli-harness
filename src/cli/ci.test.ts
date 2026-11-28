@@ -193,6 +193,16 @@ describe('flags that restrict a run', () => {
     expect(t.err()).toContain('cost limit reached')
   })
 
+  it('stops at a cost that only rounding keeps below --max-cost', async () => {
+    const read = (id: string) => ({ toolCalls: [call(id, 'read', { path: 'a.txt' })] })
+    // Three requests at 0.7 each: floats sum them to just under 2.1.
+    const priced = 'pricing:\n  inputPerMillion: 70000\n  outputPerMillion: 0\n'
+    const t = real([read('c1'), read('c2'), read('c3'), read('c4'), { text: 'never' }], priced)
+    expect(0.7 + 0.7 + 0.7).toBeLessThan(2.1)
+    expect(await t.run(['-p', 'go', '--json', '--max-cost', '2.1'])).toBe(3)
+    expect(t.llm.requests).toHaveLength(3)
+  })
+
   it('a run that finishes on the request that reaches --max-cost has completed', async () => {
     const t = real([{ text: 'answer' }], PRICED)
     expect(await t.run(['-p', 'go', '--max-cost', '5'])).toBe(0)
