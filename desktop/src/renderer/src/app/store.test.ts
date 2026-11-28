@@ -549,3 +549,102 @@ test('approved command duration matches between a live server turn and reopening
   expect(rows(store)[0]?.durationMs).toBe(493)
   expect(view(store).commands[0]?.durationMs).toBe(493)
 })
+
+test('askRewind opens confirmation without sending session/fork; cancelling sends nothing', async () => {
+  const { store, control } = await openMultiTurn()
+  const first = view(store).turns[0]
+  expect(first).toMatchObject({ index: 1, restorable: true })
+  expect(first?.forkSeq).toBeTypeOf('number')
+
+  store.askRewind(1)
+  expect(store.state.rewindConfirm).toMatchObject({
+    sessionId: 's-format',
+    turn: 1,
+    forkSeq: first?.forkSeq,
+    user: first?.user,
+    restorable: true,
+    turns: 2,
+  })
+  store.cancelRewind()
+  expect(store.state.rewindConfirm).toBeUndefined()
+  await store.confirmRewind(true)
+  expect(control.calls.filter((c) => c.method === 'session/fork')).toHaveLength(0)
+})
+
+test('a confirmed rewind restores files, opens the fork and leaves the first session as it was', async () => {
+  const { store, control } = await openMultiTurn()
+  const second = view(store).turns[1]
+  const before = structuredClone(store.current()?.state.log)
+  store.askRewind(2)
+  await store.confirmRewind(true)
+
+  expect(control.calls.filter((c) => c.method === 'session/fork').map((c) => c.params)).toEqual([
+    { uptoSeq: second?.forkSeq, restoreFiles: true },
+  ])
+  const fork = store.current()
+  expect(fork?.summary.meta.id).not.toBe('s-format')
+  expect(fork?.summary.meta.parentId).toBe('s-format')
+  expect(fork?.state.view.turns.map((t) => t.index)).toEqual([1])
+  expect(store.state.drafts[fork?.summary.meta.id ?? '']).toBe(second?.user)
+  expect(store.state.toast).toContain('已回退到回合 2 之前')
+  expect(store.state.busy).toBeUndefined()
+  expect(store.state.sessions['p-cart']?.some((s) => s.meta.id === fork?.summary.meta.id)).toBe(
+    true,
+  )
+
+  // The first session is still there; its log only grew by the restore the rewind did.
+  await store.openSession('s-format')
+  const after = store.current()?.state.log ?? []
+  expect(after.slice(0, before?.length)).toEqual(before)
+  expect(after.slice(before?.length).map((e) => e.type)).toEqual(['restore', 'message'])
+  expect(view(store).turns).toHaveLength(2)
+})
+
+test('a confirmed fork keeps the conversation before the turn and touches no file', async () => {
+  const { store, control } = await openMultiTurn()
+  const before = structuredClone(store.current()?.state.log)
+  const cut = view(store).turns[1]?.forkSeq
+  store.askRewind(2)
+  await store.confirmRewind(false)
+
+  expect(control.calls.find((c) => c.method === 'session/fork')?.params).toEqual({ uptoSeq: cut })
+  expect(store.state.toast).toContain('文件保持现状')
+  expect(view(store).turns).toHaveLength(1)
+  await store.openSession('s-format')
+  expect(store.current()?.state.log).toEqual(before)
+})
+
+test('a turn after one without a checkpoint cannot restore files, only fork', async () => {
+  const { store, control } = await openMultiTurn()
+  const live = store.current()
+  if (!live) throw new Error('no session')
+  // A third turn the harness could take no checkpoint for.
+  store['dispatch']('s-format', {
+    type: 'appended',
+    events: [
+      {
+        seq: (live.state.log.at(-1)?.seq ?? 0) + 1,
+        ts: new Date(T0).toISOString(),
+        type: 'message',
+        message: { role: 'user', content: '再来一次' },
+      },
+    ],
+  })
+  expect(view(store).turns.map((t) => t.restorable)).toEqual([false, false, false])
+  store.askRewind(2)
+  expect(store.state.rewindConfirm).toMatchObject({ turn: 2, restorable: false })
+  await store.confirmRewind(true)
+  expect(control.calls.filter((c) => c.method === 'session/fork')).toHaveLength(0)
+})
+
+test('a refused rewind is reported in the session and nothing is opened', async () => {
+  const { store } = await openMultiTurn()
+  store['api'].request = (async () => {
+    throw new Error('The files cannot be put back: disk full.')
+  }) as (typeof store)['api']['request']
+  store.askRewind(1)
+  await store.confirmRewind(true)
+  expect(store.current()?.summary.meta.id).toBe('s-format')
+  expect(store.state.busy).toBeUndefined()
+  expect(store.current()?.state.error).toContain('回退失败：The files cannot be put back')
+})

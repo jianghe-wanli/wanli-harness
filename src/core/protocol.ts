@@ -125,6 +125,25 @@ export interface ClientMethods {
   'turn/abort': { params: Record<string, never>; result: Record<string, never> }
   /** `App.undo`. `files` is `null` when there is no checkpoint to go back to. */
   'session/undo': { params: Record<string, never>; result: { files: string[] | null } }
+  /**
+   * Copies the events of the open session with `seq <= uptoSeq` (all of them
+   * when omitted) into a new session whose `parentId` names this one; the cut
+   * moves back when it would separate a tool call from its results. This
+   * process keeps serving the open session, whose log is never cut or
+   * rewritten; the interface opens the new session in a process of its own.
+   *
+   * With `restoreFiles` (needs `uptoSeq`) the file changes of every turn that
+   * started after `uptoSeq` are undone first, newest turn first, each as
+   * `session/undo` does it and logged in the open session the same way.
+   * `files` then lists the paths put back; it is `null` when no restore was
+   * asked for. Fails with `rewind_unavailable`, before anything changes, when
+   * one of those turns has no checkpoint: the interface may ask again without
+   * `restoreFiles`. When a restore fails part-way, no session is created.
+   */
+  'session/fork': {
+    params: { uptoSeq?: number; restoreFiles?: boolean }
+    result: { session: SessionSummary; files: string[] | null }
+  }
   /** `App.compact`. */
   'session/compact': { params: Record<string, never>; result: { compacted: boolean } }
   /** Sandbox, MCP and warnings as they are now. */

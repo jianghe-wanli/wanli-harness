@@ -22,7 +22,9 @@ import type {
   SessionEvent,
   SessionMeta,
 } from '../core/types.ts'
+import { undoTarget } from '../core/undo.ts'
 import { LineSplitter, type InputLine } from './lines.ts'
+import { restoreProblem } from './rewind.ts'
 
 /** Longest input line accepted, in bytes; a turn's whole input travels in one line. */
 export const MAX_LINE_BYTES = 8 * 1024 * 1024
@@ -60,7 +62,7 @@ class ProtocolFailure extends HarnessError {
   }
 }
 
-type ActivityKind = 'turn' | 'session/open' | 'session/undo' | 'session/compact'
+type ActivityKind = 'turn' | 'session/open' | 'session/undo' | 'session/fork' | 'session/compact'
 
 interface Activity {
   kind: ActivityKind
@@ -212,6 +214,8 @@ export class ProtocolServer {
         return this.#abortTurn(params)
       case 'session/undo':
         return this.#undo(params)
+      case 'session/fork':
+        return this.#fork(params)
       case 'session/compact':
         return this.#compact(params)
       case 'status/get':
@@ -385,6 +389,67 @@ export class ProtocolServer {
       const result = await app.undo(session)
       return { files: result === undefined ? null : result.files }
     })
+  }
+
+  async #fork(params: unknown): Promise<Result<'session/fork'>> {
+    const app = this.#requireApp()
+    const { uptoSeq, restoreFiles } = objectParams(params)
+    if (uptoSeq !== undefined && (!Number.isSafeInteger(uptoSeq) || (uptoSeq as number) < 0)) {
+      throw new ProtocolFailure('invalid_params', '"uptoSeq" must be a non-negative integer.')
+    }
+    if (restoreFiles !== undefined && typeof restoreFiles !== 'boolean') {
+      throw new ProtocolFailure('invalid_params', '"restoreFiles" must be a boolean.')
+    }
+    if (restoreFiles === true && uptoSeq === undefined) {
+      throw new ProtocolFailure('invalid_params', '"restoreFiles" needs "uptoSeq".')
+    }
+    const session = this.#requireSession()
+    return this.#exclusive('session/fork', async () => {
+      const cut = uptoSeq as number | undefined
+      const files =
+        restoreFiles === true && cut !== undefined
+          ? await this.#restoreFiles(app, session, cut)
+          : null
+      const fork = await app.sessions.fork(session.meta.id, cut)
+      try {
+        return { session: summarize(fork.meta, fork.events()), files }
+      } finally {
+        // The interface opens the fork in a process of its own.
+        await fork.close()
+      }
+    })
+  }
+
+  /**
+   * Undoes every turn started after `uptoSeq`, newest first. Refuses before
+   * touching a file when one of them cannot be undone: a rewind that leaves
+   * part of the later changes in place would look like it worked.
+   */
+  async #restoreFiles(app: App, session: Session, uptoSeq: number): Promise<string[]> {
+    const problem = !app.config.checkpoints.enabled
+      ? 'checkpoints are turned off for this project'
+      : restoreProblem(session.events(), uptoSeq)
+    if (problem !== undefined) {
+      throw new HarnessError(
+        'rewind_unavailable',
+        `The files cannot be put back: ${problem}. Nothing was changed; the conversation alone can still be forked.`,
+      )
+    }
+    const files = new Set<string>()
+    for (;;) {
+      const target = undoTarget(session.events())
+      if (target === undefined || target.seq <= uptoSeq) break
+      const result = await app.undo(session)
+      const next = undoTarget(session.events())
+      if (result === undefined || (next !== undefined && next.seq >= target.seq)) {
+        throw new HarnessError(
+          'rewind_unavailable',
+          'The files could not be put back all the way; no session was created. What was restored so far is in the session log.',
+        )
+      }
+      for (const file of result.files) files.add(file)
+    }
+    return [...files].sort()
   }
 
   async #compact(params: unknown): Promise<Result<'session/compact'>> {

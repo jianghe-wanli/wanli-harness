@@ -1,0 +1,20 @@
+import { expect, test } from 'vitest'
+import { checkRequest } from './validate.ts'
+
+test('session/fork from the interface carries only a fork point and the restore flag', () => {
+  expect(checkRequest('session/fork', {})).toEqual({ method: 'session/fork', params: {} })
+  expect(checkRequest('session/fork', { uptoSeq: 4, restoreFiles: true })).toEqual({
+    method: 'session/fork',
+    params: { uptoSeq: 4, restoreFiles: true },
+  })
+  for (const params of [
+    { uptoSeq: -1 },
+    { uptoSeq: 1.5 },
+    { uptoSeq: '4' },
+    { restoreFiles: 1 },
+    { restoreFiles: true },
+    { uptoSeq: 4, id: 'other-session' },
+  ]) {
+    expect(() => checkRequest('session/fork', params)).toThrow()
+  }
+})

@@ -71,8 +71,8 @@ Options:
   -v, --version          Print the version.
   -h, --help             Print this help.
 
-Interactive commands: /help /new /resume [id] /compact /undo /plan [task] /go
-                      /status /mcp /exit
+Interactive commands: /help /new /resume [id] /compact /undo /rewind [n] /fork [n]
+                      /plan [task] /go /status /mcp /exit
 Ctrl-C interrupts the running turn; press it twice when idle to exit.
 
 Exit codes: 0 completed, 1 error, 2 usage error, 3 stopped at a limit (steps,

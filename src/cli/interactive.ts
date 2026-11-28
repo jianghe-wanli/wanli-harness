@@ -1,13 +1,22 @@
 import type { App } from '../app.ts'
 import type { PermissionMode } from '../core/config.ts'
+import { HarnessError } from '../core/errors.ts'
 import { undoTarget } from '../core/undo.ts'
 import type { Session } from '../core/types.ts'
 import { createInteractiveApprover } from './approval.ts'
 import { EXIT_INTERRUPTED, EXIT_OK } from './headless.ts'
 import { LineReader } from './lines.ts'
 import { mcpStatusLines } from './mcp.ts'
-import { modeAfterPlan, planLogged, planNote, planProposed, withPlanNote } from './plan.ts'
+import {
+  modeAfterPlan,
+  planLogged,
+  planNote,
+  planProposed,
+  splitPlanNote,
+  withPlanNote,
+} from './plan.ts'
 import { Printer } from './printer.ts'
+import { restoreProblem, turnPoints, type TurnPoint } from './rewind.ts'
 import { createRenderer, createSubagentTracker, taskLabel } from './render.ts'
 import { messageCount, openApp, sessionFromOptions, type Runtime } from './runtime.ts'
 import {
@@ -38,6 +47,8 @@ const COMMANDS_HELP = [
   '/undo          put the files back as they were before the last turn (repeat to go further back)',
   '/plan [task]   plan mode: read-only, the model investigates and proposes a plan (/plan off leaves it)',
   '/go [note]     approve the plan: back to the mode before /plan, and the model carries it out',
+  '/rewind [n]    list the turns, or go back to before turn n: files restored, conversation continued in a new session',
+  '/fork [n]      continue in a copy of this session, of all of it or of what came before turn n; files are not touched',
   '/status        model, directory, permission mode, sandbox, session, token use and cost',
   '/mcp           MCP servers: state, number of tools, why one failed',
   '/exit          quit (also Ctrl-D, or Ctrl-C twice when idle)',
@@ -46,7 +57,7 @@ const COMMANDS_HELP = [
 
 const RESUME_LIST_LIMIT = 10
 
-/** Restored files listed by `/undo` before the rest is only counted. */
+/** Restored files listed by `/undo` and `/rewind` before the rest is only counted. */
 const UNDO_LIST_LIMIT = 20
 
 export async function runInteractive(runtime: Runtime): Promise<number> {
@@ -330,6 +341,126 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     out.line(style.dim('Only files were restored; the conversation is unchanged.'))
   }
 
+  /** The session and turn a `/rewind` or `/fork` argument names; prints why and returns `undefined` when it names none. */
+  const turnOf = (
+    name: string,
+    arg: string,
+  ): { current: Session; turns: TurnPoint[]; turn?: TurnPoint } | undefined => {
+    if (controller !== undefined) {
+      out.line(`${name} is not available while a turn is running. Interrupt it with Ctrl-C first.`)
+      return undefined
+    }
+    if (session === undefined) {
+      out.line(`Nothing to ${name.slice(1)}: no session yet.`)
+      return undefined
+    }
+    const turns = turnPoints(session.events())
+    if (arg === '') return { current: session, turns }
+    const turn = /^\d{1,6}$/.test(arg) ? turns[Number(arg) - 1] : undefined
+    if (turn === undefined) {
+      out.line(
+        turns.length === 0
+          ? 'This session has no turn yet.'
+          : `No turn "${visible(oneLine(arg, 40))}": this session has turns 1 to ${turns.length}. /rewind lists them.`,
+      )
+      return undefined
+    }
+    return { current: session, turns, turn }
+  }
+
+  /** Continues in a copy of `source` cut at `turn`; the log of `source` is not touched. */
+  const switchToFork = async (source: Session, turn: TurnPoint | undefined): Promise<void> => {
+    await switchSession((next) => next.sessions.fork(source.meta.id, turn?.cut))
+    if (session === undefined) return
+    out.line(
+      style.dim(
+        `session ${session.meta.id} (${messageCount(session)} messages), forked from ${source.meta.id}`,
+      ),
+    )
+    out.line(
+      style.dim(`The earlier session is unchanged; /resume ${source.meta.id} returns to it.`),
+    )
+    if (turn !== undefined) {
+      out.line(style.dim(`Turn ${turn.index} began with: ${visible(oneLine(turn.input, 200))}`))
+    }
+  }
+
+  const fork = async (arg: string): Promise<void> => {
+    const picked = turnOf('/fork', arg)
+    if (picked === undefined) return
+    await switchToFork(picked.current, picked.turn)
+    out.line(style.dim('Only the conversation was forked; the files are as they were.'))
+  }
+
+  const rewind = async (arg: string, app: App): Promise<void> => {
+    const picked = turnOf('/rewind', arg)
+    if (picked === undefined) return
+    const { current, turns, turn } = picked
+    if (turn === undefined) {
+      if (turns.length === 0) {
+        out.line('Nothing to rewind: this session has no turn yet.')
+        return
+      }
+      for (const each of turns) {
+        out.line(`  ${each.index}. ${visible(oneLine(splitPlanNote(each.input).text, 100))}`)
+      }
+      out.line(
+        style.dim(
+          'Go back to before a turn with /rewind <number> (files and conversation) or /fork <number> (conversation only).',
+        ),
+      )
+      return
+    }
+    const problem = !app.config.checkpoints.enabled
+      ? 'checkpoints are turned off (checkpoints.enabled), so no file state was recorded'
+      : restoreProblem(current.events(), turn.cut)
+    if (problem !== undefined) {
+      out.line(`Not rewound: the files cannot be put back, because ${problem}.`)
+      out.line(
+        `Nothing was changed. /fork ${turn.index} goes back in the conversation only and leaves the files as they are.`,
+      )
+      return
+    }
+    const files = new Set<string>()
+    let undone = 0
+    try {
+      for (;;) {
+        const target = undoTarget(current.events())
+        if (target === undefined || target.seq <= turn.cut) break
+        const result = await app.undo(current)
+        const next = undoTarget(current.events())
+        if (result === undefined || (next !== undefined && next.seq >= target.seq)) {
+          throw new HarnessError(
+            'rewind_unavailable',
+            'the files of a turn could not be restored (no checkpoint store)',
+          )
+        }
+        for (const file of result.files) files.add(file)
+        undone += 1
+      }
+    } catch (error) {
+      out.line(
+        `Not rewound: the files could not be put back all the way (${undone} turn${undone === 1 ? '' : 's'} undone, as /undo does). The conversation is where it was.`,
+      )
+      throw error
+    }
+    await switchToFork(current, turn)
+    const sorted = [...files].sort()
+    out.line(
+      sorted.length === 0
+        ? `Rewound to before turn ${turn.index}: no file differed from how it was then.`
+        : `Rewound to before turn ${turn.index}: ${sorted.length} file${sorted.length === 1 ? '' : 's'} put back.`,
+    )
+    for (const file of sorted.slice(0, UNDO_LIST_LIMIT)) {
+      out.line(`  ${visible(oneLine(file, 200))}`)
+    }
+    if (sorted.length > UNDO_LIST_LIMIT) {
+      out.line(
+        style.dim(`  … and ${sorted.length - UNDO_LIST_LIMIT} more (${sorted.length} in total)`),
+      )
+    }
+  }
+
   const resume = async (arg: string, app: App): Promise<void> => {
     const recent = (await app.sessions.list(runtime.cwd))
       .filter((meta) => meta.kind !== 'subagent')
@@ -418,6 +549,12 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         return false
       case '/go':
         await go(arg)
+        return false
+      case '/rewind':
+        await rewind(arg, app)
+        return false
+      case '/fork':
+        await fork(arg)
         return false
       case '/mcp':
         for (const line of mcpStatusLines(app, style)) out.line(line)

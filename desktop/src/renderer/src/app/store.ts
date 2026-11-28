@@ -46,6 +46,21 @@ export interface UndoConfirm {
   label: string
 }
 
+/** The turn a rewind or fork goes back to, while the person is asked to confirm. */
+export interface RewindConfirm {
+  sessionId: string
+  turn: number
+  /** `uptoSeq` of the `session/fork` request. */
+  forkSeq: number
+  ts: string
+  /** What the person typed in that turn; offered again in the input of the new session. */
+  user: string
+  /** False when the files cannot be put back: only the conversation can be forked. */
+  restorable: boolean
+  /** Turns from this one on, whose file changes a rewind undoes. */
+  turns: number
+}
+
 export interface AppState {
   boot: 'loading' | 'ready' | 'failed'
   bootError?: string
@@ -69,7 +84,7 @@ export interface AppState {
   unread: Record<string, true>
   lastInfo: Record<string, ServerInfo>
   drafts: Record<string, string>
-  busy?: 'undo' | 'compact' | 'mode'
+  busy?: 'undo' | 'compact' | 'mode' | 'rewind'
   sidebar: boolean
   pane: boolean
   paneTab: PaneTab
@@ -79,6 +94,7 @@ export interface AppState {
   settingsOpen: boolean
   searchOpen: boolean
   undoConfirm?: UndoConfirm
+  rewindConfirm?: RewindConfirm
   toast?: string
   now: number
 }
@@ -275,6 +291,7 @@ export class Store {
       popover: undefined,
       searchOpen: false,
       undoConfirm: undefined,
+      rewindConfirm: undefined,
       openError: undefined,
     })
     const existing = this.state.live[sessionId]
@@ -319,6 +336,7 @@ export class Store {
       popover: undefined,
       searchOpen: false,
       undoConfirm: undefined,
+      rewindConfirm: undefined,
       openError: undefined,
     })
     this.sweep()
@@ -606,6 +624,70 @@ export class Store {
       })
     }
     this.set({ busy: undefined })
+  }
+
+  /** Opens confirmation before going back to before turn `index` in a fork of this session. */
+  askRewind(index: number): void {
+    this.set({ popover: undefined })
+    const live = this.current()
+    if (!live || live.state.running || live.state.closed || this.state.busy) return
+    const turns = live.state.view.turns
+    const turn = turns.find((t) => t.index === index)
+    if (!turn || turn.forkSeq === undefined) return
+    this.set({
+      undoConfirm: undefined,
+      rewindConfirm: {
+        sessionId: live.summary.meta.id,
+        turn: turn.index,
+        forkSeq: turn.forkSeq,
+        ts: turn.startedAt,
+        user: turn.user,
+        restorable: turn.restorable,
+        turns: turns.filter((t) => t.index >= turn.index && !t.undone).length,
+      },
+    })
+  }
+
+  cancelRewind(): void {
+    if (this.state.rewindConfirm) this.set({ rewindConfirm: undefined })
+  }
+
+  /**
+   * `session/fork`, then opens the new session. With `restoreFiles` the harness
+   * first undoes the later turns; it refuses, changing nothing, when it cannot.
+   * The session the fork was taken from stays as it is, in the sidebar.
+   */
+  async confirmRewind(restoreFiles: boolean): Promise<void> {
+    const target = this.state.rewindConfirm
+    if (!target) return
+    this.set({ rewindConfirm: undefined })
+    const live = this.current()
+    if (!live || live.summary.meta.id !== target.sessionId) return
+    if (live.state.running || live.state.closed || this.state.busy) return
+    if (restoreFiles && !target.restorable) return
+    this.set({ busy: 'rewind' })
+    try {
+      const result = await this.api.request(live.connectionId, 'session/fork', {
+        uptoSeq: target.forkSeq,
+        ...(restoreFiles ? { restoreFiles: true } : {}),
+      })
+      const id = result.session.meta.id
+      if (this.state.drafts[id] === undefined && target.user !== '') this.setDraft(id, target.user)
+      await this.refreshSessions(live.projectId)
+      this.set({ busy: undefined })
+      await this.openSession(id, live.state.info.permissionMode, live.projectId)
+      this.toast(
+        result.files === null
+          ? '已分叉到新会话，文件保持现状'
+          : `已回退到回合 ${target.turn} 之前，恢复了 ${result.files.length} 个文件`,
+      )
+    } catch (error) {
+      this.set({ busy: undefined })
+      this.dispatch(live.summary.meta.id, {
+        type: 'error',
+        message: `${restoreFiles ? '回退' : '分叉'}失败：${messageOf(error)}`,
+      })
+    }
   }
 
   async compact(): Promise<void> {

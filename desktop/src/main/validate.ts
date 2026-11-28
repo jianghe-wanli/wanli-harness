@@ -161,6 +161,24 @@ export function checkRequest(
         throw invalid('parameters')
       }
       return { method, params: { input: raw.input } }
+    case 'session/fork': {
+      onlyKeys(raw, ['uptoSeq', 'restoreFiles'], 'parameters')
+      const { uptoSeq, restoreFiles } = raw
+      if (uptoSeq !== undefined && (!Number.isSafeInteger(uptoSeq) || (uptoSeq as number) < 0)) {
+        throw invalid('parameters')
+      }
+      if (restoreFiles !== undefined && typeof restoreFiles !== 'boolean') {
+        throw invalid('parameters')
+      }
+      if (restoreFiles === true && uptoSeq === undefined) throw invalid('parameters')
+      return {
+        method,
+        params: {
+          ...(uptoSeq !== undefined ? { uptoSeq: uptoSeq as number } : {}),
+          ...(restoreFiles !== undefined ? { restoreFiles } : {}),
+        },
+      }
+    }
     case 'turn/abort':
     case 'session/undo':
     case 'session/compact':

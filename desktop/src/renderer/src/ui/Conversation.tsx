@@ -169,6 +169,7 @@ const Turn = memo(function Turn(props: {
   busy: boolean
   actions: MarkdownActions
   onUndo(): void
+  onRewind(index: number): void
 }) {
   const { turn } = props
   const meta: string[] = []
@@ -241,29 +242,47 @@ const Turn = memo(function Turn(props: {
           {END_TEXT[turn.end]}
         </div>
       )}
-      {!turn.running && (turn.items.length > 0 || turn.undoable || turn.undone) && (
-        <div className="tfoot">
-          {turn.answer !== '' && (
-            <button
-              type="button"
-              className="ib"
-              title="复制回答"
-              aria-label="复制回答"
-              onClick={() => props.actions.onCopy(turn.answer)}
-            >
-              <Icon name="copy" size="s" />
-            </button>
-          )}
-          {turn.undoable && (
-            <button type="button" className="btn sm g" disabled={props.busy} onClick={props.onUndo}>
-              <Icon name="undo" size="s" />
-              撤销这一回合的改动
-            </button>
-          )}
-          {turn.undone && <span style={{ paddingLeft: 6 }}>这一回合的文件改动已撤销</span>}
-          <span className="meta">{meta.join(' · ')}</span>
-        </div>
-      )}
+      {!turn.running &&
+        (turn.items.length > 0 || turn.undoable || turn.undone || turn.forkSeq !== undefined) && (
+          <div className="tfoot">
+            {turn.answer !== '' && (
+              <button
+                type="button"
+                className="ib"
+                title="复制回答"
+                aria-label="复制回答"
+                onClick={() => props.actions.onCopy(turn.answer)}
+              >
+                <Icon name="copy" size="s" />
+              </button>
+            )}
+            {turn.undoable && (
+              <button
+                type="button"
+                className="btn sm g"
+                disabled={props.busy}
+                onClick={props.onUndo}
+              >
+                <Icon name="undo" size="s" />
+                撤销这一回合的改动
+              </button>
+            )}
+            {turn.forkSeq !== undefined && (
+              <button
+                type="button"
+                className="ib"
+                title="回到这一回合之前（回退或分叉）"
+                aria-label={`回到回合 ${turn.index} 之前`}
+                disabled={props.busy}
+                onClick={() => props.onRewind(turn.index)}
+              >
+                <Icon name="branch" size="s" />
+              </button>
+            )}
+            {turn.undone && <span style={{ paddingLeft: 6 }}>这一回合的文件改动已撤销</span>}
+            <span className="meta">{meta.join(' · ')}</span>
+          </div>
+        )}
     </div>
   )
 })
@@ -285,6 +304,7 @@ export function Conversation(props: { live: Live }) {
     [store],
   )
   const onUndo = useMemo(() => () => store.askUndo(1), [store])
+  const onRewind = useMemo(() => (index: number) => store.askRewind(index), [store])
 
   useLayoutEffect(() => {
     stick.current = true
@@ -320,6 +340,7 @@ export function Conversation(props: { live: Live }) {
             busy={store.state.busy !== undefined}
             actions={actions}
             onUndo={onUndo}
+            onRewind={onRewind}
           />
         ))}
       </div>

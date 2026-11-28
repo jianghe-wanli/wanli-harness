@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Settings } from '../../../shared/api.ts'
-import { MODES, type UndoConfirm } from '../app/store.ts'
+import { MODES, type RewindConfirm, type UndoConfirm } from '../app/store.ts'
 import { formatAge, formatClock } from '../state/format.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { Icon } from './icons.tsx'
@@ -367,6 +367,122 @@ export function UndoConfirmDialog(props: { confirm: UndoConfirm }) {
             onClick={() => void store.confirmUndo()}
           >
             确认恢复
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Same pattern as `UndoConfirmDialog`: nothing is sent until the person confirms one of the two ways back. */
+export function RewindConfirmDialog(props: { confirm: RewindConfirm }) {
+  const store = useStore()
+  const app = useApp()
+  const { confirm } = props
+  const dlg = useRef<HTMLDivElement>(null)
+  const [files, setFiles] = useState(confirm.restorable)
+  const close = (): void => store.cancelRewind()
+  const live = store.current()
+  const unavailable =
+    !live ||
+    live.summary.meta.id !== confirm.sessionId ||
+    live.state.running ||
+    live.state.closed !== undefined ||
+    app.busy !== undefined
+  const snapshotsOff = live !== undefined && !live.state.info.checkpoints
+
+  useEffect(() => {
+    dlg.current?.focus({ preventScroll: true })
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.isComposing) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        store.cancelRewind()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [store])
+
+  return (
+    <div className="veil" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div
+        ref={dlg}
+        className="dlg confirm"
+        tabIndex={-1}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="rewind-confirm-title"
+      >
+        <div className="dlg-h">
+          <span id="rewind-confirm-title">回到回合 {confirm.turn} 之前</span>
+          <button type="button" className="ib" aria-label="关闭" onClick={close}>
+            <Icon name="x" />
+          </button>
+        </div>
+        <div className="dlg-b">
+          <p className="dlg-lead">
+            会新建一个会话，只带上回合 <b>{confirm.turn}</b> 之前的对话，并切换过去。
+          </p>
+          <div className="dlg-card">
+            <div className="dlg-card-t">
+              <Icon name="branch" size="s" />
+              <span>回合 {confirm.turn} 之前</span>
+              <span className="badge mute">不带上之后 {confirm.turns} 个回合</span>
+            </div>
+            <div className="dlg-card-m" title={confirm.user}>
+              {formatClock(confirm.ts)} · {confirm.user}
+            </div>
+          </div>
+          <div className="dlg-choices" role="radiogroup" aria-label="回到这里的方式">
+            <label className={confirm.restorable ? 'dlg-choice' : 'dlg-choice off'}>
+              <input
+                type="radio"
+                name="rewind-kind"
+                checked={files}
+                disabled={!confirm.restorable}
+                onChange={() => setFiles(true)}
+              />
+              <span>
+                <b>回退：恢复文件并回到这里</b>
+                <small>
+                  {confirm.restorable
+                    ? `先撤销之后 ${confirm.turns} 个回合的文件改动，再从这里继续。被改动过的文件会直接覆盖恢复。`
+                    : snapshotsOff
+                      ? '这个项目没有开启快照，文件无法恢复，只能分叉对话。'
+                      : '这之后有回合没有留下快照，文件无法完整恢复，所以不提供；只能分叉对话。'}
+                </small>
+              </span>
+            </label>
+            <label className="dlg-choice">
+              <input
+                type="radio"
+                name="rewind-kind"
+                checked={!files}
+                onChange={() => setFiles(false)}
+              />
+              <span>
+                <b>分叉：只回到这里的对话</b>
+                <small>工作区文件保持现在的样子，不做任何恢复。</small>
+              </span>
+            </label>
+          </div>
+          <p className="dlg-note">
+            原会话的记录不会被截断或改写，仍在侧栏里，可以随时回去。这一回合的输入会填回输入框，方便修改后重发。
+          </p>
+        </div>
+        <div className="dlg-f">
+          <button type="button" className="btn g" onClick={close}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn p"
+            disabled={unavailable}
+            onClick={() => void store.confirmRewind(files)}
+          >
+            {files ? '确认回退' : '确认分叉'}
           </button>
         </div>
       </div>

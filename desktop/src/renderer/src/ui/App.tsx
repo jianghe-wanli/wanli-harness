@@ -3,7 +3,13 @@ import type { Live } from '../app/store.ts'
 import { formatAge } from '../state/format.ts'
 import { Conversation } from './Conversation.tsx'
 import { useApp, useStore } from './context.tsx'
-import { Guide, SearchDialog, SettingsDialog, UndoConfirmDialog } from './Dialogs.tsx'
+import {
+  Guide,
+  RewindConfirmDialog,
+  SearchDialog,
+  SettingsDialog,
+  UndoConfirmDialog,
+} from './Dialogs.tsx'
 import { Dock, Home } from './Dock.tsx'
 import { Icon, Logo } from './icons.tsx'
 import { Pane } from './Pane.tsx'
@@ -428,7 +434,10 @@ export function App() {
       const key = e.key.toLowerCase()
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
       const modal = Boolean(
-        store.state.settingsOpen || store.state.searchOpen || store.state.undoConfirm,
+        store.state.settingsOpen ||
+        store.state.searchOpen ||
+        store.state.undoConfirm ||
+        store.state.rewindConfirm,
       )
       if (mod && key === 'n') {
         if (modal) return
@@ -480,6 +489,7 @@ export function App() {
       {app.settingsOpen && <SettingsDialog />}
       {app.searchOpen && <SearchDialog />}
       {app.undoConfirm && <UndoConfirmDialog confirm={app.undoConfirm} />}
+      {app.rewindConfirm && <RewindConfirmDialog confirm={app.rewindConfirm} />}
       {app.toast && (
         <div className="toast" role="status">
           {app.toast}
