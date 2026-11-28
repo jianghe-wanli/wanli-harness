@@ -1,5 +1,11 @@
 import { expect, test } from 'vitest'
-import type { ApprovalAnswer } from '../../../../../src/core/types.ts'
+import type { DesktopApi } from '../../../shared/api.ts'
+import type {
+  ApprovalAnswer,
+  SessionEvent,
+  SessionEventBody,
+  ToolCall,
+} from '../../../../../src/core/types.ts'
 import { createFake } from '../preview/fake.ts'
 import { PROJECTS, scriptFor, seed } from '../preview/scenarios.ts'
 import type { ToolRow } from '../state/view.ts'
@@ -93,11 +99,18 @@ test('what the live turn showed equals what the log shows after reopening', asyn
     state: r.state,
     summary: r.summary,
     approval: r.approval,
+    durationMs: r.durationMs,
   })
-  const live = { rows: rows(store).map(strip), usage: view(store).usage, files: view(store).files }
+  const live = {
+    rows: rows(store).map(strip),
+    commands: view(store).commands,
+    usage: view(store).usage,
+    files: view(store).files,
+  }
   await store.reconnect()
   expect({
     rows: rows(store).map(strip),
+    commands: view(store).commands,
     usage: view(store).usage,
     files: view(store).files,
   }).toEqual(live)
@@ -393,4 +406,146 @@ test('askUndo refuses non-undoable or running sessions and route navigation clea
   expect(store.state.undoConfirm).toBeUndefined()
   expect(store.state.toast).toBe('没有可以撤销的回合')
   expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(before)
+})
+
+test('approved command duration matches between a live server turn and reopening the session', async () => {
+  let t = T0
+  const now = (): number => t
+  const sessions = seed('approval', T0)
+  const fake = createFake({
+    now,
+    projects: PROJECTS,
+    sessions,
+    script: scriptFor,
+    pace: 0,
+    elapse: (ms) => (t += ms),
+  })
+  const listeners = new Set<Parameters<DesktopApi['onMessage']>[0]>()
+  fake.api.onMessage((m) => {
+    for (const listener of listeners) listener(m)
+  })
+  const stored: SessionEvent[] = []
+  let settleAsk: ((answer: ApprovalAnswer) => void) | undefined
+  const api: DesktopApi = {
+    ...fake.api,
+    onMessage: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    connect: async (input) => {
+      const conn = await fake.api.connect(input)
+      return { ...conn, events: structuredClone(stored) }
+    },
+    answer: async (_connectionId, _requestId, result) => {
+      settleAsk?.(result)
+      settleAsk = undefined
+    },
+    request: (async (connectionId: string, method: string) => {
+      if (method !== 'turn/run') throw new Error(`unexpected ${method}`)
+      const emit = (message: Parameters<Parameters<DesktopApi['onMessage']>[0]>[0]) => {
+        for (const listener of listeners) listener(message)
+      }
+      const append = (body: SessionEventBody) => {
+        const ev: SessionEvent = {
+          ...body,
+          seq: stored.length + 1,
+          ts: new Date(t).toISOString(),
+        }
+        stored.push(ev)
+        emit({
+          kind: 'notification',
+          connectionId,
+          method: 'session/appended',
+          params: { events: [ev] },
+        })
+      }
+      const bash: ToolCall = { id: 'b1', name: 'bash', arguments: '{"command":"npm test"}' }
+      const usage = { inputTokens: 100, outputTokens: 20 }
+      const assistant = { role: 'assistant' as const, content: '', toolCalls: [bash] }
+      const req = {
+        kind: 'exec' as const,
+        tool: 'bash',
+        command: 'npm test',
+        cwd: '/home/jianghe/code/cart',
+      }
+      const verdict = { decision: 'ask' as const, reason: 'asks' }
+
+      append({ type: 'checkpoint', id: 'ck0', turnStart: true })
+      append({ type: 'message', message: { role: 'user', content: 'run tests' } })
+      t += 200
+      append({ type: 'message', message: assistant })
+      append({ type: 'usage', usage, model: 'm' })
+      emit({
+        kind: 'notification',
+        connectionId,
+        method: 'turn/event',
+        params: { event: { type: 'assistant_message', message: assistant, usage } },
+      })
+      const startedAt = t
+      emit({
+        kind: 'notification',
+        connectionId,
+        method: 'turn/event',
+        params: { event: { type: 'tool_start', call: bash } },
+      })
+      const answer = await new Promise<ApprovalAnswer>((resolve) => {
+        settleAsk = resolve
+        emit({
+          kind: 'request',
+          connectionId,
+          requestId: 1,
+          method: 'approval/ask',
+          params: { request: req, verdict },
+        })
+      })
+      append({ type: 'permission', request: req, verdict, answer })
+      emit({
+        kind: 'notification',
+        connectionId,
+        method: 'turn/event',
+        params: { event: { type: 'permission', request: req, verdict, answer } },
+      })
+      t += 7
+      append({ type: 'checkpoint', id: 'ck1', beforeTools: true })
+      t += 493
+      const result = { content: 'ok\n[Exit code: 0]' }
+      append({
+        type: 'message',
+        message: { role: 'tool', toolCallId: 'b1', name: 'bash', ...result },
+      })
+      emit({
+        kind: 'notification',
+        connectionId,
+        method: 'turn/event',
+        params: {
+          event: { type: 'tool_end', call: bash, result, durationMs: t - startedAt },
+        },
+      })
+      append({ type: 'checkpoint', id: 'ck2', beforeTools: false })
+      emit({
+        kind: 'notification',
+        connectionId,
+        method: 'turn/event',
+        params: { event: { type: 'turn_end', reason: 'done' } },
+      })
+      return { reason: 'done', text: '', steps: 1, usage }
+    }) as DesktopApi['request'],
+  }
+
+  const store = new Store(api, now)
+  await store.init()
+  await store.openSession('s-discount')
+  const turn = store.send('run tests')
+  await until(() => view(store).approval !== undefined)
+  // User takes 12.5 s to approve; tool then executes in 493 ms.
+  t += 12_500
+  await answerNext(store, { decision: 'allow' })
+  await turn
+
+  expect(rows(store)[0]?.durationMs).toBe(493)
+  expect(view(store).commands[0]?.durationMs).toBe(493)
+
+  await store.reconnect()
+  expect(rows(store)[0]?.durationMs).toBe(493)
+  expect(view(store).commands[0]?.durationMs).toBe(493)
 })

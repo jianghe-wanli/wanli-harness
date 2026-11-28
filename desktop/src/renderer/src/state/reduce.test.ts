@@ -1,6 +1,13 @@
 import { expect, test } from 'vitest'
 import type { ServerInfo } from '../../../../../src/core/protocol.ts'
-import type { SessionEvent, SessionEventBody, ToolCall } from '../../../../../src/core/types.ts'
+import type {
+  AgentEvent,
+  PermissionRequest,
+  PermissionVerdict,
+  SessionEvent,
+  SessionEventBody,
+  ToolCall,
+} from '../../../../../src/core/types.ts'
 import { messageAction, openSession, reduce, type SessionState } from './reduce.ts'
 
 const INFO: ServerInfo = {
@@ -256,4 +263,285 @@ test('once closed, a connection takes no more messages', () => {
     at: AT,
   })
   expect(after).toBe(s)
+})
+
+const tsAt = (offsetMs: number): string => new Date(Date.parse(AT) + offsetMs).toISOString()
+
+const timed = (seq: number, offsetMs: number, body: SessionEventBody): SessionEvent => ({
+  ...body,
+  seq,
+  ts: tsAt(offsetMs),
+})
+
+const allRows = (s: SessionState) =>
+  s.view.turns.flatMap((t) => t.items.flatMap((i) => (i.kind === 'tools' ? i.rows : [])))
+
+test('approved command duration matches between live stream and log reconstruction in both delivery orders', () => {
+  const bash: ToolCall = { id: 'b1', name: 'bash', arguments: '{"command":"npm test"}' }
+  const assistant = { role: 'assistant' as const, content: '', toolCalls: [bash] }
+  const usage = { inputTokens: 20, outputTokens: 5 }
+  const request: PermissionRequest = { kind: 'exec', tool: 'bash', command: 'npm test', cwd: '/p' }
+  const verdict: PermissionVerdict = { decision: 'ask', reason: 'asks' }
+  const answer = { decision: 'allow' as const }
+  const result = { content: 'ok\n[Exit code: 0]', isError: false }
+  const events: SessionEvent[] = [
+    timed(1, 0, { type: 'checkpoint', id: 'ck0', turnStart: true }),
+    timed(2, 1, { type: 'message', message: { role: 'user', content: 'run tests' } }),
+    timed(3, 500, { type: 'message', message: assistant }),
+    timed(4, 501, { type: 'usage', usage, model: 'm' }),
+    // User takes 12.5 s to approve; checkpoint runs just before tool.execute() (493 ms).
+    timed(5, 13_000, { type: 'permission', request, verdict, answer }),
+    timed(6, 13_007, { type: 'checkpoint', id: 'ck1', beforeTools: true }),
+    timed(7, 13_500, {
+      type: 'message',
+      message: { role: 'tool', toolCallId: 'b1', name: 'bash', ...result },
+    }),
+    timed(8, 13_502, { type: 'checkpoint', id: 'ck2', beforeTools: false }),
+    timed(9, 14_000, { type: 'message', message: { role: 'assistant', content: 'all good' } }),
+    timed(10, 14_001, { type: 'usage', usage, model: 'm' }),
+  ]
+
+  // Order 1 (server.ts): session/appended arrives before turn/event(tool_end).
+  let s1 = reduce(start(), { type: 'turn_started', input: 'run tests', at: tsAt(0) })
+  s1 = reduce(s1, { type: 'appended', events: events.slice(0, 4) })
+  s1 = reduce(s1, {
+    type: 'turn_event',
+    event: { type: 'assistant_message', message: assistant, usage },
+    at: tsAt(501),
+  })
+  s1 = reduce(s1, { type: 'turn_event', event: { type: 'tool_start', call: bash }, at: tsAt(502) })
+  s1 = reduce(s1, {
+    type: 'approval_asked',
+    requestId: 1,
+    request,
+    verdict,
+  })
+  s1 = reduce(s1, { type: 'approval_answered', requestId: 1 })
+  s1 = reduce(s1, { type: 'appended', events: events.slice(4, 7) })
+  s1 = reduce(s1, {
+    type: 'turn_event',
+    event: { type: 'permission', request, verdict, answer },
+    at: tsAt(13_000),
+  })
+  // loop.ts measures tool_end.durationMs from before authorize(), so it reports ~13 s.
+  s1 = reduce(s1, {
+    type: 'turn_event',
+    event: { type: 'tool_end', call: bash, result, durationMs: 12_998 },
+    at: tsAt(13_500),
+  })
+  expect(allRows(s1)[0]?.durationMs).toBe(493)
+  expect(s1.view.commands[0]?.durationMs).toBe(493)
+
+  s1 = reduce(s1, { type: 'appended', events: events.slice(7) })
+  s1 = reduce(s1, {
+    type: 'turn_event',
+    event: {
+      type: 'assistant_message',
+      message: { role: 'assistant', content: 'all good' },
+      usage,
+    },
+    at: tsAt(14_001),
+  })
+  s1 = reduce(s1, {
+    type: 'turn_event',
+    event: { type: 'turn_end', reason: 'done' },
+    at: tsAt(14_001),
+  })
+  s1 = reduce(s1, { type: 'turn_finished', reason: 'done' })
+
+  const reopened = openSession({ info: INFO, events })
+  expect(allRows(s1)[0]?.durationMs).toBe(493)
+  expect(s1.view.commands[0]?.durationMs).toBe(493)
+  expect(allRows(s1)).toEqual(allRows(reopened))
+  expect(s1.view.commands).toEqual(reopened.view.commands)
+
+  // Order 2: turn/event(tool_end) arrives while tool is still provisional, then appended confirms it.
+  let s2 = reduce(start(), { type: 'turn_started', input: 'run tests', at: tsAt(0) })
+  s2 = reduce(s2, {
+    type: 'turn_event',
+    event: { type: 'assistant_message', message: assistant, usage },
+    at: tsAt(501),
+  })
+  s2 = reduce(s2, { type: 'turn_event', event: { type: 'tool_start', call: bash }, at: tsAt(502) })
+  s2 = reduce(s2, {
+    type: 'turn_event',
+    event: { type: 'permission', request, verdict, answer },
+    at: tsAt(13_000),
+  })
+  s2 = reduce(s2, {
+    type: 'turn_event',
+    event: { type: 'tool_end', call: bash, result, durationMs: 12_998 },
+    at: tsAt(13_500),
+  })
+  // Before appended arrives, both the tool row and command list fall back consistently.
+  expect(allRows(s2)[0]?.durationMs).toBe(12_998)
+  expect(s2.view.commands[0]?.durationMs).toBe(12_998)
+
+  s2 = reduce(s2, { type: 'appended', events })
+  s2 = reduce(s2, {
+    type: 'turn_event',
+    event: {
+      type: 'assistant_message',
+      message: { role: 'assistant', content: 'all good' },
+      usage,
+    },
+    at: tsAt(14_001),
+  })
+  s2 = reduce(s2, {
+    type: 'turn_event',
+    event: { type: 'turn_end', reason: 'done' },
+    at: tsAt(14_001),
+  })
+  s2 = reduce(s2, { type: 'turn_finished', reason: 'done' })
+  expect(allRows(s2)).toEqual(allRows(reopened))
+  expect(s2.view.commands).toEqual(reopened.view.commands)
+})
+
+test('live and reopened durations match without checkpoints, across multi-tool batches, subagents, and denials', () => {
+  const noCkInfo: ServerInfo = { ...INFO, checkpoints: false }
+  const readCall: ToolCall = { id: 'r1', name: 'read', arguments: '{"path":"/p/a.js"}' }
+  const taskCall: ToolCall = {
+    id: 't1',
+    name: 'task',
+    arguments: '{"description":"inspect","agent":"explore","prompt":"check"}',
+  }
+  const bashAllow: ToolCall = { id: 'b1', name: 'bash', arguments: '{"command":"npm test"}' }
+  const bashDeny: ToolCall = { id: 'b2', name: 'bash', arguments: '{"command":"rm -rf tmp"}' }
+  const assistant = {
+    role: 'assistant' as const,
+    content: '',
+    toolCalls: [readCall, taskCall, bashAllow, bashDeny],
+  }
+  const usage = { inputTokens: 50, outputTokens: 15 }
+  const subSpent = { inputTokens: 120, outputTokens: 30 }
+  const askAllow: PermissionRequest = { kind: 'exec', tool: 'bash', command: 'npm test', cwd: '/p' }
+  const askDeny: PermissionRequest = {
+    kind: 'exec',
+    tool: 'bash',
+    command: 'rm -rf tmp',
+    cwd: '/p',
+  }
+  const verdict: PermissionVerdict = { decision: 'ask', reason: 'asks' }
+
+  const events: SessionEvent[] = [
+    timed(1, 0, { type: 'message', message: { role: 'user', content: 'go' } }),
+    timed(2, 200, { type: 'message', message: assistant }),
+    timed(3, 201, { type: 'usage', usage, model: 'm' }),
+    // 1) auto-allowed read: 25 ms
+    timed(4, 226, {
+      type: 'message',
+      message: { role: 'tool', toolCallId: 'r1', name: 'read', content: '     1\tx' },
+    }),
+    // 2) auto-allowed task subagent: 1000 ms, followed by subagent usage at +10 ms
+    timed(5, 1226, {
+      type: 'message',
+      message: { role: 'tool', toolCallId: 't1', name: 'task', content: 'report' },
+    }),
+    timed(6, 1236, { type: 'usage', usage: subSpent, model: 'm', source: 'subagent' }),
+    // 3) approved bash (no checkpoints): 12.5 s wait, then 493 ms execution
+    timed(7, 13_736, {
+      type: 'permission',
+      request: askAllow,
+      verdict,
+      answer: { decision: 'allow' },
+    }),
+    timed(8, 14_229, {
+      type: 'message',
+      message: { role: 'tool', toolCallId: 'b1', name: 'bash', content: '[Exit code: 0]' },
+    }),
+    // 4) denied bash: 5 s wait before deny, 1 ms to record error result
+    timed(9, 19_229, {
+      type: 'permission',
+      request: askDeny,
+      verdict,
+      answer: { decision: 'deny', feedback: 'no' },
+    }),
+    timed(10, 19_230, {
+      type: 'message',
+      message: {
+        role: 'tool',
+        toolCallId: 'b2',
+        name: 'bash',
+        content: 'Permission denied by the user. User feedback: no',
+        isError: true,
+      },
+    }),
+  ]
+
+  let s = reduce(openSession({ info: noCkInfo, events: [] }), {
+    type: 'turn_started',
+    input: 'go',
+    at: tsAt(0),
+  })
+  s = reduce(s, { type: 'appended', events: events.slice(0, 3) })
+  s = reduce(s, {
+    type: 'turn_event',
+    event: { type: 'assistant_message', message: assistant, usage },
+    at: tsAt(201),
+  })
+  s = reduce(s, { type: 'appended', events: events.slice(3, 4) })
+  s = reduce(s, {
+    type: 'turn_event',
+    event: { type: 'tool_end', call: readCall, result: { content: '     1\tx' }, durationMs: 25 },
+    at: tsAt(226),
+  })
+  s = reduce(s, { type: 'appended', events: events.slice(4, 6) })
+  s = reduce(s, {
+    type: 'turn_event',
+    event: {
+      type: 'tool_end',
+      call: taskCall,
+      result: { content: 'report', spent: [{ usage: subSpent, model: 'm' }] },
+      durationMs: 1010,
+    },
+    at: tsAt(1236),
+  })
+  s = reduce(s, { type: 'appended', events: events.slice(6, 8) })
+  s = reduce(s, {
+    type: 'turn_event',
+    event: { type: 'permission', request: askAllow, verdict, answer: { decision: 'allow' } },
+    at: tsAt(13_736),
+  })
+  s = reduce(s, {
+    type: 'turn_event',
+    event: {
+      type: 'tool_end',
+      call: bashAllow,
+      result: { content: '[Exit code: 0]' },
+      durationMs: 12_993,
+    },
+    at: tsAt(14_229),
+  })
+  s = reduce(s, { type: 'appended', events: events.slice(8, 10) })
+  s = reduce(s, {
+    type: 'turn_event',
+    event: {
+      type: 'permission',
+      request: askDeny,
+      verdict,
+      answer: { decision: 'deny', feedback: 'no' },
+    },
+    at: tsAt(19_229),
+  })
+  s = reduce(s, {
+    type: 'turn_event',
+    event: {
+      type: 'tool_end',
+      call: bashDeny,
+      result: { content: 'Permission denied by the user. User feedback: no', isError: true },
+      durationMs: 5001,
+    },
+    at: tsAt(19_230),
+  })
+  s = reduce(s, {
+    type: 'turn_event',
+    event: { type: 'turn_end', reason: 'done' },
+    at: tsAt(19_230),
+  })
+  s = reduce(s, { type: 'turn_finished', reason: 'done' })
+
+  const reopened = openSession({ info: noCkInfo, events })
+  expect(allRows(s).map((r) => r.durationMs)).toEqual([25, 1000, 493, 1])
+  expect(allRows(s)).toEqual(allRows(reopened))
+  expect(s.view.commands).toEqual(reopened.view.commands)
 })

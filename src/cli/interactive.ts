@@ -143,6 +143,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         })
         steps = result.steps
       } catch (error) {
+        render.flush()
         if (usageEvents(current, before).length > 0) out.line(style.dim(used()))
         throw error
       } finally {

@@ -52,8 +52,14 @@ warns about it because it is unsigned. Building it on Linux needs Wine, so it
 is built by the `desktop` GitHub Actions workflow on `windows-latest` and
 uploaded as the `wanli-windows-installer` artifact of the run. The same
 workflow unpacks that installer on Linux and starts the runtime inside it,
-builds the AppImage (`wanli-linux-appimage`), and runs `npm run check` and
-`npm run check:packaging` (type check and tests of `scripts/`).
+builds the AppImage, and runs `npm run check` and `npm run check:packaging`
+(type check and tests of `scripts/`).
+
+To download installers, run the `desktop` workflow by hand (Actions → desktop →
+Run workflow). Those runs keep `wanli-windows-installer` and
+`wanli-linux-appimage` for 3 days. Push and pull request runs keep the Windows
+installer for 1 day and do not upload the AppImage, so the repository stays
+within the 500 MB artifact storage of a free private repository.
 
 ### What the installer contains
 
