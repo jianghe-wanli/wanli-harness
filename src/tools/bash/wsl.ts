@@ -142,21 +142,25 @@ export function detectWsl(sources: WslSources = {}): WslHost | undefined {
     kernel.some((text) => /microsoft/i.test(text)) ||
     isDir(interopDir)
   if (!isWsl) return undefined
-  const mountsFile = sources.mountsFile ?? '/proc/mounts'
-  let drives: string[] = []
-  let drivesUnknown: string | undefined
-  try {
-    drives = windowsMounts(readFileSync(mountsFile, 'utf8'))
-  } catch (error) {
-    drivesUnknown = `${mountsFile}: ${error instanceof Error ? error.message : String(error)}`
-  }
-  const { found, uninspected } = findWindowsExecutables(drives)
+  const mounted = readDrives(sources.mountsFile)
+  const { found, uninspected } = findWindowsExecutables(mounted.drives ?? [])
   return {
     interopDir,
     windowsExecutables: found,
     ...(uninspected.length > 0 ? { uninspected } : {}),
-    ...(drives.length > 0 ? { drives } : {}),
-    ...(drivesUnknown !== undefined ? { drivesUnknown } : {}),
+    ...mounted,
+  }
+}
+
+/** The Windows drives mounted right now, or why they could not be listed. */
+export function readDrives(mountsFile = '/proc/mounts'): Pick<WslHost, 'drives' | 'drivesUnknown'> {
+  try {
+    const drives = windowsMounts(readFileSync(mountsFile, 'utf8'))
+    return drives.length > 0 ? { drives } : {}
+  } catch (error) {
+    return {
+      drivesUnknown: `${mountsFile}: ${error instanceof Error ? error.message : String(error)}`,
+    }
   }
 }
 
