@@ -134,7 +134,7 @@ export interface EgressHooks {
   /** Resolves a host name on the host. Defaults to the system resolver. */
   lookup?: (host: string) => Promise<ResolvedAddress[]>
   /** Opens the connection to an address that passed every check. Defaults to a TCP connection. */
-  dial?: (address: ResolvedAddress, port: number) => Promise<Socket>
+  dial?: (address: ResolvedAddress, port: number, signal: AbortSignal) => Promise<Socket>
   /** The directory the socket directory is created in. Defaults to a private one under the temp dir. */
   parentDir?: string
 }
@@ -170,26 +170,42 @@ function sessionDir(parent: string | undefined): string {
 }
 
 function defaultLookup(host: string): Promise<ResolvedAddress[]> {
-  return dnsLookup(host, { all: true })
+  // The trailing dot makes the name absolute: without it the resolver may append a search
+  // domain from resolv.conf and answer for a name that is not the one on the list.
+  return dnsLookup(`${host}.`, { all: true })
 }
 
-function defaultDial(address: ResolvedAddress, port: number): Promise<Socket> {
+function defaultDial(address: ResolvedAddress, port: number, signal: AbortSignal): Promise<Socket> {
   return new Promise((done, fail) => {
     const socket = connect({ host: address.address, port, allowHalfOpen: true })
+    // A proxy that closes while this is still connecting takes the attempt with it.
+    const abort = (): void => void socket.destroy(new Error('the proxy closed'))
     const timer = setTimeout(
       () => socket.destroy(new Error('connection timed out')),
       CONNECT_TIMEOUT_MS,
     )
-    socket.once('connect', () => {
+    const settle = (): void => {
       clearTimeout(timer)
+      signal.removeEventListener('abort', abort)
+    }
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort)
+    socket.once('connect', () => {
+      settle()
       socket.removeAllListeners('error')
       done(socket)
     })
     socket.once('error', (error) => {
-      clearTimeout(timer)
+      settle()
       fail(error)
     })
   })
+}
+
+/** The path and query of an absolute `http://` request target, byte for byte. */
+function rawTarget(target: string): string {
+  const rest = target.replace(/^http:\/\/[^/?#]*/i, '').replace(/#.*$/, '')
+  return rest.startsWith('/') ? rest : `/${rest}`
 }
 
 type Verdict =
@@ -239,6 +255,7 @@ export async function openEgressSession(
   const seen = new Map<string, NetworkActivity>()
   const sockets = new Set<Duplex>()
   let closed = false
+  const closing = new AbortController()
 
   const track = <S extends Duplex>(socket: S): S => {
     sockets.add(socket)
@@ -303,8 +320,9 @@ export async function openEgressSession(
     const target = `${verdict.host}:${verdict.port}`
     let failure = 'connection failed'
     for (const address of verdict.addresses) {
+      if (closed) return undefined
       try {
-        const socket = await dial(address, verdict.port)
+        const socket = await dial(address, verdict.port, closing.signal)
         if (closed) {
           socket.destroy()
           return undefined
@@ -312,6 +330,7 @@ export async function openEgressSession(
         record('allowed', target)
         return track(socket)
       } catch (error) {
+        if (closed) return undefined
         failure = `connection failed (${errorMessage(error)})`
       }
     }
@@ -384,7 +403,9 @@ export async function openEgressSession(
     const upstream = httpRequest({
       createConnection: () => socket,
       method: request.method ?? 'GET',
-      path: `${url.pathname}${url.search}`,
+      // As the command wrote it: URL would rewrite the path (`%2e%2e`, `/./`), and the server
+      // must see the request the command made.
+      path: rawTarget(request.url ?? ''),
       headers,
       setHost: false,
     })
@@ -448,6 +469,7 @@ export async function openEgressSession(
       new Promise((done) => {
         if (closed) return done()
         closed = true
+        closing.abort()
         server.close(() => {
           remove()
           done()

@@ -190,6 +190,39 @@ describe('the allowlist proxy', () => {
     expect(web.requests).toEqual(['GET / host=ok.example'])
   })
 
+  it('passes the path on as the command wrote it', async () => {
+    const web = await origin()
+    const session = await open(allow('ok.example'), toLocal(web.port))
+    await exchange(session, get('http://ok.example/a/%2e%2e/b/./c?x=%2F#frag', 'ok.example'))
+    await exchange(session, get('http://ok.example?q=1', 'ok.example'))
+    expect(web.requests).toEqual([
+      'GET /a/%2e%2e/b/./c?x=%2F host=ok.example',
+      'GET /?q=1 host=ok.example',
+    ])
+  })
+
+  it('gives up a connection attempt that is still pending when it closes', async () => {
+    let aborted = false
+    const session = await openEgressSession(allow('ok.example'), {
+      lookup: () => Promise.resolve([{ address: PUBLIC, family: 4 }]),
+      dial: (_address, _port, signal) =>
+        new Promise((_done, fail) => {
+          signal.addEventListener('abort', () => {
+            aborted = true
+            fail(new Error('aborted'))
+          })
+        }),
+    })
+    const pending = exchange(session, tunnel('ok.example:443'))
+    await new Promise((done) => setTimeout(done, 50))
+
+    await session.close()
+
+    expect(await pending).toBe('')
+    expect(aborted).toBe(true)
+    expect(session.activity()).toEqual([])
+  })
+
   it('tunnels CONNECT to an allowed host without touching the bytes', async () => {
     const web = await origin()
     const session = await open(allow('*.example'), toLocal(web.port))
@@ -278,9 +311,9 @@ describe('the allowlist proxy', () => {
         Promise.resolve(
           addresses.map((address) => ({ address, family: address.includes(':') ? 6 : 4 })),
         ),
-      dial: (address, port) => {
+      dial: (address, port, signal) => {
         dials += 1
-        return toLocal(web.port).dial!(address, port)
+        return toLocal(web.port).dial!(address, port, signal)
       },
     })
 
