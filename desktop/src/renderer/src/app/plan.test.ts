@@ -125,6 +125,18 @@ test('leaving plan mode without approval restores the mode, and the next message
   expect(users(live(store).state.log).at(-1)).toBe(`算了\n\n${planOffNote('yolo', false)}`)
 })
 
+test('leaving plan mode entered from read-only stays read-only', async () => {
+  const { store } = await boot()
+  await store.openSession('s-format', 'read-only')
+  await store.setMode('plan')
+  await store.send('修一下折扣')
+  // Approving would go to default, since nothing can be carried out read-only; leaving must not.
+  expect(store.planBack()).toBe('default')
+  await store.leavePlan()
+  expect(store.dockMode()).toBe('read-only')
+  expect(live(store).state.info.permissionMode).toBe('read-only')
+})
+
 test('a session whose log says plan mode opens read-only with the plan ready to approve', async () => {
   const { store, control } = await boot('plan')
   await store.openSession('s-plan')

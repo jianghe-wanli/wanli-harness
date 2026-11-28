@@ -407,7 +407,7 @@ function PlanBar(props: { back: PermissionMode; ready: boolean; disabled: boolea
         type="button"
         className="btn sm g"
         disabled={props.disabled}
-        onClick={() => void store.setMode(props.back)}
+        onClick={() => void store.leavePlan()}
       >
         退出计划模式
       </button>

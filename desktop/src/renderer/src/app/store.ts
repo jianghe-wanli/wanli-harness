@@ -354,6 +354,13 @@ export class Store {
     return back === undefined ? undefined : modeAfterPlan(back)
   }
 
+  /** Leaves plan mode without approving: back to the very mode it was entered from, read-only included. */
+  async leavePlan(): Promise<void> {
+    const live = this.current()
+    const back = live ? this.state.plans[live.summary.meta.id] : undefined
+    if (back !== undefined) await this.setMode(back)
+  }
+
   /** True when the open session is in plan mode and the model has answered: there is a plan to approve. */
   planReady(): boolean {
     const live = this.current()
