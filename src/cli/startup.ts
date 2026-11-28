@@ -29,10 +29,19 @@ export async function probeSandbox(app: App): Promise<SandboxReport> {
   }
 }
 
+function networkSummary(app: App, status: SandboxReport): string {
+  const { network, allowedDomains } = app.config.sandbox
+  if (network) return 'network on'
+  if (!status.active || allowedDomains.length === 0) return 'network off'
+  if (status.networkUnavailable !== undefined) return 'network off (allowlist unavailable)'
+  const count = allowedDomains.length
+  return `network: allowlist (${count} ${count === 1 ? 'domain' : 'domains'})`
+}
+
 export function sandboxSummary(app: App, status: SandboxReport): string {
-  const { mode, network } = app.config.sandbox
+  const { mode } = app.config.sandbox
   if (mode === 'off') return 'off'
-  const detail = `${mode}, network ${network ? 'on' : 'off'}`
+  const detail = `${mode}, ${networkSummary(app, status)}`
   return status.active ? `${detail} (${status.backend})` : `${detail} — NOT ACTIVE`
 }
 
@@ -46,6 +55,12 @@ export function startupWarnings(app: App, status: SandboxReport): string[] {
     const reason = oneLine(status.reason ?? 'no reason given', 300)
     warnings.push(
       `SANDBOX NOT ACTIVE (${reason}). bash commands will be refused until this is fixed; --sandbox off runs them unconfined.`,
+    )
+  }
+  if (mode !== 'off' && status.active && status.networkUnavailable !== undefined) {
+    const reason = oneLine(status.networkUnavailable, 300)
+    warnings.push(
+      `NETWORK ALLOWLIST NOT ACTIVE (${reason}). Commands have no network until this is fixed.`,
     )
   }
   if (app.config.permissions.mode === 'yolo') {

@@ -1,5 +1,6 @@
 // Browser preview: the renderer on a fake `window.wanli`, with the states of the design mockups.
 //   ?scenario=approval|new|finished|live|env|plan  &theme=dark|light|system  &frame=mock
+//   &network=allowlist|unavailable|full
 import { start } from '../boot.tsx'
 import type { Store } from '../app/store.ts'
 import { createFake, type FakeControl } from './fake.ts'
@@ -16,6 +17,15 @@ const query = new URLSearchParams(location.search)
 const NAMES: ScenarioName[] = ['approval', 'new', 'finished', 'live', 'env', 'plan']
 const scenario = NAMES.find((n) => n === query.get('scenario')) ?? 'live'
 const theme = (['dark', 'light', 'system'] as const).find((t) => t === query.get('theme')) ?? 'dark'
+const NETWORKS = {
+  allowlist: { allowedDomains: 2 },
+  unavailable: {
+    networkUnavailable:
+      'sandbox.allowedDomains entry "https://bad/x" is not a host name or a "*.example.com" pattern (no scheme, port, path or IP address)',
+  },
+  full: { network: true },
+}
+const network = Object.entries(NETWORKS).find(([name]) => name === query.get('network'))?.[1]
 const still = scenario !== 'live' && scenario !== 'env'
 
 if (query.get('frame') === 'mock') {
@@ -41,6 +51,7 @@ const { api, control } = createFake({
   settings: { theme },
   pace: still ? 0 : 18,
   elapse: (ms) => (offset += ms),
+  ...(network !== undefined ? { sandbox: network } : {}),
   ...(scenario === 'env'
     ? {
         environment: {

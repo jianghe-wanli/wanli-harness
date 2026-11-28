@@ -3,7 +3,7 @@ import type { PermissionMode } from '../../../../../src/core/config.ts'
 import type { ServerInfo } from '../../../../../src/core/protocol.ts'
 import type { PermissionRequest } from '../../../../../src/core/types.ts'
 import { DOCK_MODES, type Live } from '../app/store.ts'
-import { relativePath } from '../state/format.ts'
+import { networkText, relativePath } from '../state/format.ts'
 import type { Approval } from '../state/view.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { Icon } from './icons.tsx'
@@ -86,15 +86,17 @@ function Chips(props: {
       </button>
       {sandbox && (
         <span
-          className={sandbox.active ? 'chip' : 'chip warn'}
+          className={
+            sandbox.active && sandbox.networkUnavailable === undefined ? 'chip' : 'chip warn'
+          }
           title={
             sandbox.active
-              ? `${sandbox.backend} · ${sandbox.mode === 'read-only' ? '项目只读' : '只能写项目目录'} · ${sandbox.network ? '可以联网' : '不能联网'}`
+              ? `${sandbox.backend} · ${sandbox.mode === 'read-only' ? '项目只读' : '只能写项目目录'} · ${networkText(sandbox).long}`
               : (sandbox.reason ?? '命令不受限制地运行')
           }
         >
           <Icon name="box" />
-          {sandbox.active ? `沙箱 · ${sandbox.network ? '联网' : '断网'}` : '无沙箱'}
+          {sandbox.active ? `沙箱 · ${networkText(sandbox).short}` : '无沙箱'}
         </span>
       )}
       <span style={{ flex: 1 }} />

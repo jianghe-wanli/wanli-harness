@@ -713,7 +713,7 @@ function firstLine(text: string): string {
 
 /** The sandbox as it is now; a probe that fails is reported as inactive, never as fine. */
 async function sandboxInfo(app: App): Promise<SandboxInfo> {
-  const { mode, network } = app.config.sandbox
+  const { mode, network, allowedDomains } = app.config.sandbox
   let status: Awaited<ReturnType<App['sandboxStatus']>>
   try {
     status = await app.sandboxStatus()
@@ -730,6 +730,13 @@ async function sandboxInfo(app: App): Promise<SandboxInfo> {
     ...(status.reason !== undefined ? { reason: status.reason } : {}),
     mode,
     network,
+    ...(status.active === true && mode !== 'off' && !network
+      ? status.networkUnavailable !== undefined
+        ? { networkUnavailable: status.networkUnavailable }
+        : allowedDomains.length > 0
+          ? { allowedDomains: allowedDomains.length }
+          : {}
+      : {}),
   }
 }
 
