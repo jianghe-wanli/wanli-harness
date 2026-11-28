@@ -59,6 +59,8 @@ export interface FakeOptions {
   elapse?(ms: number): void
   /** Milliseconds between streamed chunks; 0 plays a turn without waiting. */
   pace?: number
+  /** The sandbox's network state, on top of the default (no network). */
+  sandbox?: Partial<ServerInfo['sandbox']>
 }
 
 export interface FakeControl {
@@ -140,7 +142,13 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       projectRoot: root,
       provider: { id: 'openai', model: settings.provider.model, contextWindow: 128_000 },
       permissionMode: conn.mode,
-      sandbox: { active: true, backend: 'bubblewrap', mode: 'workspace-write', network: false },
+      sandbox: {
+        active: true,
+        backend: 'bubblewrap',
+        mode: 'workspace-write',
+        network: false,
+        ...options.sandbox,
+      },
       mcp: [
         { name: 'everything', state: 'connected', tools: MCP_TOOLS },
         {

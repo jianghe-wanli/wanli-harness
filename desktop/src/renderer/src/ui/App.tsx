@@ -349,6 +349,15 @@ function Banners() {
           </span>
         </div>
       )}
+      {state && !state.closed && state.info.sandbox.networkUnavailable !== undefined && (
+        <div className="ban warn">
+          <Icon name="alert" />
+          <span>
+            域名白名单没有生效，命令不能联网。
+            {state.info.sandbox.networkUnavailable}
+          </span>
+        </div>
+      )}
       {state?.info.warnings.map((warning) => (
         <div className="ban warn" key={warning}>
           <Icon name="info" />

@@ -631,6 +631,10 @@ input.ask-in:focus {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Gives way before the other shrinking chips, so the project name stays readable. */
+.chip.shrink.first {
+  flex-shrink: 1000;
+}
 .chip.warn {
   color: var(--amber);
 }

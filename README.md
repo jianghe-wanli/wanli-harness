@@ -109,7 +109,12 @@ sandbox:
   allowedDomains:
     - registry.npmjs.org # 精确匹配这个主机名
     - '*.githubusercontent.com' # 任意层级的子域名，不含 githubusercontent.com 本身
+    - github.com # 要同时访问 github.com 和它的子域名，两条都要写
+    - '*.github.com'
 ```
+
+- `*.github.com` 匹配 `api.github.com`、`a.b.github.com`，**不匹配** `github.com` 本身。两者都要用时，把 `github.com` 和 `*.github.com` 都列上。
+- 名单生效时，CLI 启动信息的 sandbox 一行和桌面端的沙箱状态显示 `network: allowlist (N domains)`（桌面端为“白名单（N 个域名）”）；名单没能生效而退回断网时，显示原因。
 
 - 命令仍然在独立的网络命名空间里，只有回环接口。harness 在宿主机上开一个只转发名单内主机的 HTTP 代理，经由一个 Unix 套接字接进沙箱，并设好 `HTTP_PROXY`/`HTTPS_PROXY`。不理会这些变量的程序、SSH 等其他协议没有网络，不会退回宿主机网络。
 - 只放行 80 和 443 端口。HTTPS 走 `CONNECT` 隧道，只按主机名判断，不解密、不看路径。不接受 IP 地址。

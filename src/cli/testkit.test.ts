@@ -123,7 +123,8 @@ export interface FakeAppSpec {
   steps?: ScriptedStep[]
   /** Policy per request; defaults to allow. */
   decide?: (request: PermissionRequest) => Decision
-  sandbox?: { active: boolean; backend: string; reason?: string } | Error
+  sandbox?:
+    { active: boolean; backend: string; reason?: string; networkUnavailable?: string } | Error
   warnings?: string[]
   /** What `/compact` reports. */
   compacts?: boolean

@@ -73,6 +73,10 @@ export interface SandboxInfo {
   reason?: string
   mode: 'off' | 'read-only' | 'workspace-write'
   network: boolean
+  /** Set while commands reach the network only through the allowlist proxy: the number of `sandbox.allowedDomains` entries. */
+  allowedDomains?: number
+  /** Why commands have no network although `sandbox.allowedDomains` asks for the allowlist proxy. */
+  networkUnavailable?: string
 }
 
 export interface ServerInfo {

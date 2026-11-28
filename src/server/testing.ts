@@ -99,7 +99,8 @@ export interface FakeAppSpec {
   steps?: ScriptedStep[]
   /** Policy per request; defaults to ask for writes, allow otherwise. */
   decide?: (request: PermissionRequest) => Decision
-  sandbox?: { active: boolean; backend: string; reason?: string } | Error
+  sandbox?:
+    { active: boolean; backend: string; reason?: string; networkUnavailable?: string } | Error
   warnings?: string[]
   mcp?: McpServerStatus[]
   /** Makes `createApp` fail this many times before it works. */

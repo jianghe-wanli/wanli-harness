@@ -54,6 +54,7 @@ export interface SandboxConfig {
   /**
    * Hosts commands may reach through the filtering proxy while `network` is false: exact names
    * and `*.example.com`. Ignored while `network` is true. A project file can only narrow it.
+   * `*.example.com` covers subdomains only, not `example.com` itself: list both to allow both.
    */
   allowedDomains: string[]
 }

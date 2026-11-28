@@ -233,6 +233,45 @@ describe('startup banner', () => {
     expect(t.err()).not.toContain('!')
   })
 
+  it('shows the allowlist and its size when commands only reach listed domains', async () => {
+    const t = cli({
+      steps: [{ text: 'ok' }],
+      config: (config) => {
+        config.sandbox.allowedDomains = ['registry.npmjs.org', '*.github.com']
+      },
+    })
+    await t.run(['-p', 'hi'])
+    expect(t.err()).toMatch(
+      /sandbox\s+workspace-write, network: allowlist \(2 domains\) \(bubblewrap\)/,
+    )
+    expect(t.err()).not.toContain('!')
+  })
+
+  it('says why there is no network when the allowlist could not be set up', async () => {
+    const t = cli({
+      steps: [{ text: 'ok' }],
+      sandbox: { active: true, backend: 'bubblewrap', networkUnavailable: 'the probe failed' },
+      config: (config) => {
+        config.sandbox.allowedDomains = ['registry.npmjs.org']
+      },
+    })
+    await t.run(['-p', 'hi'])
+    expect(t.err()).toMatch(/sandbox\s+workspace-write, network off \(allowlist unavailable\)/)
+    expect(t.err()).toContain('! NETWORK ALLOWLIST NOT ACTIVE (the probe failed)')
+  })
+
+  it('keeps the full-network line when the list is ignored', async () => {
+    const t = cli({
+      steps: [{ text: 'ok' }],
+      config: (config) => {
+        config.sandbox.network = true
+        config.sandbox.allowedDomains = ['registry.npmjs.org']
+      },
+    })
+    await t.run(['-p', 'hi'])
+    expect(t.err()).toMatch(/sandbox\s+workspace-write, network on \(bubblewrap\)/)
+  })
+
   it('warns loudly when the configured sandbox is not active', async () => {
     const t = cli({
       steps: [{ text: 'ok' }],
