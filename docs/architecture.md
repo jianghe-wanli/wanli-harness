@@ -133,7 +133,7 @@ src/testing/      测试用内存替身
 - `permissions()` 返回一条 `{ kind: 'exec', command, cwd }`。
 - 沙箱（Linux，bubblewrap）：
   - `workspace-write`：文件系统只读挂载，只有 `projectRoot`、`sandbox.writableRoots` 和私有 `/tmp` 可写；`<projectRoot>/.wanli` 保持只读；harness 的 `home` 目录不可写；`<projectRoot>/.git/hooks` 和 `<projectRoot>/.git/config` 只读（它们会让 git 之后在沙箱外执行命令，且不出现在 diff 里），提交、分支、暂存区仍可写。
-  - git 的限制：`git add`、`git commit`、`git branch`、`git checkout` 正常；要改写 `.git/config` 的命令失败（`git config …`、`git remote add …`、`git push -u …`、`git branch --set-upstream-to …`、在已有仓库里再次 `git init`），git 报 `error: could not write config file .git/config: Device or resource busy`（或 `could not lock config file`）。这是有意的保护，没有开关。工具描述里写明了这一点；结果里出现这类报错时追加一行说明，告诉模型这是沙箱保护、不要重试或绕过、请用户自己在沙箱外执行。
+  - git 的限制（在真实 bubblewrap 里实测，git 2.56）：`git add`、`git commit`、`git branch`、`git checkout`、`git tag`、`git merge`、`git rebase`、`git reset`、`git worktree add`、`git gc`、不带 `-u` 的 `git push`、在项目里 `git clone` 出新仓库都正常。要改写 `.git/config` 的命令分两种：`git config <键> <值>`、`git config --unset`、`git remote add`、在已有仓库里再次 `git init`、`git lfs install --local` 直接失败，报 `error: could not write config file .git/config: Device or resource busy`（git 把锁文件改名覆盖只读挂载的 `config` 时被拒）；`git branch --set-upstream-to`（`-u`）、`git checkout --track`、`git push -u` 打印同一条报错后继续并以 0 退出（推送本身成功，甚至照常打印 `branch … set up to track …`），但上游分支没有记下来。这是有意的保护，没有开关。工具描述里写明了这一点；输出里出现这条报错时（无论退出码）追加一行说明，告诉模型这是沙箱保护、不要重试或绕过、请用户自己在沙箱外执行。
   - 读范围：除下面几项外，主机文件系统只读可见。
     - harness 的 `home`（`~/.wanli`：配置、会话记录、已记住的授权）被空目录盖住，只有其中的 `skills/` 仍只读可见（技能本来就给模型看，可能附带要它执行的脚本）。
     - 用户目录整体可读（工具链、`~/.gitconfig` 都在里面），其中存放密钥的位置被遮住：`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、`~/.docker`、`~/.config/gh`、`~/.netrc`、`~/.npmrc`（目录换成空的只读目录，文件换成打不开的空文件）。用户目录取 `$HOME`。

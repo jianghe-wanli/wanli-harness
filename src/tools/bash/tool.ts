@@ -65,6 +65,8 @@ const SANDBOX_DENIAL =
 // git replaces its config by renaming a lock file over it, which a read-only mount refuses.
 const GIT_CONFIG_DENIAL =
   /could not (?:write|lock) config file|\.git\/config[^\n]*(?:Device or resource busy|Read-only file system)/
+// Setting up a tracking branch only reports the same error and exits 0.
+const GIT_CONFIG_ERROR_LINE = /^error: could not (?:write|lock) config file /m
 
 const SSH_DENIAL = /Permission denied \(publickey|Host key verification failed/
 
@@ -111,7 +113,7 @@ function describe(options: BashToolOptions): string {
   if (sandbox.mode === 'workspace-write') {
     lines.push(
       `Sandboxed: only the project directory and /tmp are writable (/tmp is private and discarded after each call; \`.wanli\` is read-only)${sandbox.network ? '' : ', and there is no network access'}.`,
-      'Git commits, branches and checkouts work, but `.git/config` and `.git/hooks` are read-only: ask the user to run commands that change them (`git config`, `git remote add`, `git push -u`, `git init` in an existing repository).',
+      'Git commits, branches and checkouts work, but `.git/config` and `.git/hooks` are read-only: ask the user to run commands that change them (`git config`, `git remote add`, setting an upstream with `git push -u` or `git branch -u`, `git init` in an existing repository).',
       HIDDEN_NOTE,
     )
   } else if (sandbox.mode === 'read-only') {
@@ -304,7 +306,8 @@ function report(
   } else if (outcome.exitCode !== null) {
     ok = outcome.exitCode === 0
     notes.push(`Exit code: ${outcome.exitCode}`)
-    if (!ok && info.sandboxed && GIT_CONFIG_DENIAL.test(output.text)) {
+    const gitConfig = ok ? GIT_CONFIG_ERROR_LINE : GIT_CONFIG_DENIAL
+    if (info.sandboxed && gitConfig.test(output.text)) {
       notes.push(
         'The sandbox keeps `.git/config` and `.git/hooks` read-only, so git cannot change the repository configuration here. Do not retry or work around it; ask the user to run this git command themselves.',
       )
