@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import type { SessionEvent } from '../../../../../src/core/types.ts'
 import { createFake } from '../preview/fake.ts'
 import { PROJECTS, scriptFor, seed, type ScenarioName } from '../preview/scenarios.ts'
-import { PLAN_ON_NOTE, planOffNote } from '../state/plan.ts'
+import { PLAN_ON_NOTE, planLogged, planOffNote } from '../state/plan.ts'
 import { Store } from './store.ts'
 
 const T0 = Date.parse('2026-11-23T04:51:00Z')
@@ -211,4 +211,25 @@ test('a fork that is still planning is approved into the mode its source came fr
   expect(store.dockMode()).toBe('plan')
   expect(live(store).state.info.permissionMode).toBe('read-only')
   expect(store.planBack()).toBe('accept-edits')
+})
+
+test('a fork cut before the first planning turn is still planning', async () => {
+  const { store, control } = await boot()
+  await store.openSession('s-format', 'accept-edits')
+  await store.setMode('plan')
+  await store.send('修一下折扣')
+  const source = live(store).summary.meta.id
+  const first = live(store).state.view.turns.find((turn) => turn.plan === 'on')
+  store.askRewind(first?.index ?? 0)
+  await store.confirmRewind(false)
+
+  expect(live(store).summary.meta.id).not.toBe(source)
+  expect(planLogged(live(store).state.log)).toBe(false)
+  expect(store.dockMode()).toBe('plan')
+  expect(live(store).state.info.permissionMode).toBe('read-only')
+  expect(store.planBack()).toBe('accept-edits')
+  await store.send('修一下折扣')
+  expect(control.calls.findLast((c) => c.method === 'turn/run')?.params).toEqual({
+    input: `修一下折扣\n\n${PLAN_ON_NOTE}`,
+  })
 })

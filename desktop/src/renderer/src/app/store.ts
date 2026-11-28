@@ -675,9 +675,10 @@ export class Store {
       if (this.state.drafts[id] === undefined && target.user !== '') this.setDraft(id, target.user)
       await this.refreshSessions(live.projectId)
       this.set({ busy: undefined })
-      // A fork that is still planning goes back, on approval, to the mode its source would have.
-      const mode = this.state.plans[live.summary.meta.id] ?? live.state.info.permissionMode
-      await this.openSession(id, mode, live.projectId)
+      // The fork of a planning session keeps planning, wherever it was cut, with the same mode to go back to.
+      const back = this.state.plans[live.summary.meta.id]
+      if (back !== undefined) this.setPlan(id, back)
+      await this.openSession(id, live.state.info.permissionMode, live.projectId)
       this.toast(
         result.files === null
           ? '已分叉到新会话，文件保持现状'
