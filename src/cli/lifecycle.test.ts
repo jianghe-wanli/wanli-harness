@@ -34,7 +34,7 @@ describe('closing the session and the app: headless', () => {
       },
       steps: [{ toolCalls: [call('c1', 'bash', { command: 'ls' })] }],
     })
-    expect(await t.run(['-p', 'go'])).toBe(1)
+    expect(await t.run(['-p', 'go'])).toBe(3)
     expect(closedSessions(t)).toEqual([true])
     expect(closedApps(t)).toEqual([1])
   })

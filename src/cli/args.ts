@@ -21,6 +21,14 @@ export interface CliOptions {
   mode?: PermissionMode
   sandbox?: SandboxConfig['mode']
   cwd?: string
+  /** Model requests per turn; only ever lowers the configured limit. */
+  maxSteps?: number
+  /** Input + output tokens per turn; only ever lowers the configured budget. */
+  maxTurnTokens?: number
+  /** Spend, in the currency of the configured prices, at which a headless run is stopped. */
+  maxCost?: number
+  /** Tools every call of which is denied for this run. */
+  denyTools: string[]
 }
 
 export type ParsedArgs =
@@ -40,20 +48,34 @@ Options:
                          (or with "-") the prompt is read from stdin. The final
                          answer goes to stdout, progress to stderr. Requests
                          that would need approval are denied.
-      --json             With -p: write one AgentEvent as JSON per stdout line.
+      --json             With -p: write one AgentEvent as JSON per stdout line,
+                         then one final line {"type":"result",...} with the end
+                         reason, exit code, final text, usage, cost, session id.
   -c, --continue         Continue the most recent session of this directory.
       --resume <id>      Resume a session by id.
       --model <name>     Model to use.
       --mode <mode>      Permission mode: ${MODES.join(', ')}.
       --sandbox <mode>   Sandbox mode: ${SANDBOX_MODES.join(', ')}.
       --cwd <dir>        Working directory (default: current directory).
+      --max-steps <n>    Model requests per turn. Can lower the configured
+                         limits.maxSteps, never raise it.
+      --max-turn-tokens <n>
+                         Input + output tokens per turn, checked between steps.
+                         Can lower the configured limits.maxTurnTokens, never
+                         raise it.
+      --max-cost <amount>
+                         With -p: stop the run once it has cost this much, in
+                         the currency of the configured pricing (required).
+      --deny-tool <name> Deny every call of this tool (repeatable), also for
+                         subagents. No rule, mode or approval lifts it.
   -v, --version          Print the version.
   -h, --help             Print this help.
 
 Interactive commands: /help /new /resume [id] /compact /undo /status /mcp /exit
 Ctrl-C interrupts the running turn; press it twice when idle to exit.
 
-Exit codes: 0 completed, 1 error, 2 usage error, 130 interrupted.
+Exit codes: 0 completed, 1 error, 2 usage error, 3 stopped at a limit (steps,
+turn tokens or cost), 130 interrupted.
 `
 
 function oneOf<T extends string>(flag: string, value: string, allowed: readonly T[]): T {
@@ -63,8 +85,18 @@ function oneOf<T extends string>(flag: string, value: string, allowed: readonly 
   return value as T
 }
 
+function positive(flag: string, value: string, integer: boolean): number {
+  const number = /^\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : Number.NaN
+  if (!Number.isFinite(number) || number <= 0 || (integer && !Number.isSafeInteger(number))) {
+    throw new UsageError(
+      `${flag} must be a positive ${integer ? 'whole number' : 'number'} (got "${value}")`,
+    )
+  }
+  return number
+}
+
 export function parseArgs(argv: readonly string[]): ParsedArgs {
-  const options: CliOptions = { print: false, json: false, continue: false }
+  const options: CliOptions = { print: false, json: false, continue: false, denyTools: [] }
   let help = false
   let version = false
 
@@ -141,6 +173,21 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       case '--cwd':
         options.cwd = value()
         break
+      case '--max-steps':
+        options.maxSteps = positive(flag, value(), true)
+        break
+      case '--max-turn-tokens':
+        options.maxTurnTokens = positive(flag, value(), true)
+        break
+      case '--max-cost':
+        options.maxCost = positive(flag, value(), false)
+        break
+      case '--deny-tool': {
+        const name = value().trim()
+        if (name === '') throw new UsageError(`${flag} must not be empty`)
+        if (!options.denyTools.includes(name)) options.denyTools.push(name)
+        break
+      }
       default:
         if (arg.startsWith('-')) throw new UsageError(`unknown option ${flag}`)
         throw new UsageError(
@@ -153,6 +200,9 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   if (version) return { kind: 'version' }
 
   if (options.json && !options.print) throw new UsageError('--json requires -p')
+  if (options.maxCost !== undefined && !options.print) {
+    throw new UsageError('--max-cost requires -p')
+  }
   if (options.continue && options.resume !== undefined) {
     throw new UsageError('--continue and --resume cannot be combined')
   }
