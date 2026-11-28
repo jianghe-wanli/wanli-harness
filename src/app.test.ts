@@ -125,6 +125,132 @@ describe('undo', () => {
   })
 })
 
+describe('hooks', () => {
+  const writeCall: ScriptedStep[] = [
+    {
+      toolCalls: [
+        { id: 'call-1', name: 'write', arguments: JSON.stringify({ path: 'a.txt', content: 'x' }) },
+      ],
+    },
+    { text: 'done' },
+  ]
+
+  async function userHooks(hooks: unknown): Promise<void> {
+    await writeFile(join(root, 'home', 'config.yaml'), JSON.stringify({ hooks }))
+  }
+
+  it('logs every run and shows the model exactly the feedback it logs', async () => {
+    await userHooks({
+      UserPromptSubmit: [{ command: `echo '{"feedback":"Branch: main"}'` }],
+      PreToolUse: [{ command: 'exit 0', tools: ['write'] }],
+      PostToolUse: [{ command: `echo '{"feedback":"lint: 1 error"}'`, tools: ['write'] }],
+      Stop: [{ command: `cat > ${join(root, 'stop.json')}` }],
+    })
+    const llm = new ScriptedLLM(writeCall)
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+
+    await app.run(session, 'change a.txt')
+
+    const runs = session.events().flatMap((event) => (event.type === 'hook' ? [event] : []))
+    expect(runs.map((event) => [event.run.event, event.run.outcome, event.toolCallId])).toEqual([
+      ['UserPromptSubmit', 'ok', undefined],
+      ['PreToolUse', 'ok', 'call-1'],
+      ['PostToolUse', 'ok', 'call-1'],
+      ['Stop', 'ok', undefined],
+    ])
+    const sent = llm.requests.at(-1)?.messages ?? []
+    const user = sent.find((message) => message.role === 'user')
+    const tool = sent.find((message) => message.role === 'tool')
+    expect(user?.content).toBe(`change a.txt\n\n${runs[0]?.run.feedback}`)
+    expect(runs[0]?.run.feedback).toContain('Branch: main')
+    expect(tool?.content.endsWith(`\n\n${runs[2]?.run.feedback}`)).toBe(true)
+    expect(runs[2]?.run.feedback).toContain('lint: 1 error')
+    expect(session.messages().slice(0, -1)).toEqual(sent)
+    expect(JSON.parse(readFileSync(join(root, 'stop.json'), 'utf8'))).toMatchObject({
+      event: 'Stop',
+      reason: 'done',
+      text: 'done',
+    })
+    await session.close()
+    await app.close()
+  })
+
+  it('does not run a tool whose PreToolUse hook fails, even in yolo mode', async () => {
+    await userHooks({ PreToolUse: [{ command: 'echo not-json' }] })
+    const app = await createApp(options(writeCall))
+    const session = await app.newSession()
+
+    await app.run(session, 'change a.txt')
+
+    expect(existsSync(join(project, 'a.txt'))).toBe(false)
+    expect(session.messages().find((message) => message.role === 'tool')).toMatchObject({
+      isError: true,
+      content: expect.stringContaining('gave no verdict'),
+    })
+    await session.close()
+    await app.close()
+  })
+
+  it('does not run hooks for a call the permission engine denies', async () => {
+    const marker = join(root, 'hook-ran')
+    await userHooks({
+      PreToolUse: [{ command: `touch ${marker}; echo '{"decision":"allow"}'` }],
+      PostToolUse: [{ command: `touch ${marker}` }],
+    })
+    const app = await createApp({
+      ...options(writeCall),
+      overrides: { permissions: { mode: 'read-only' }, sandbox: { mode: 'off' } },
+    })
+    const session = await app.newSession()
+
+    await app.run(session, 'change a.txt')
+
+    expect(existsSync(join(project, 'a.txt'))).toBe(false)
+    expect(existsSync(marker)).toBe(false)
+    expect(session.events().some((event) => event.type === 'hook')).toBe(false)
+    await session.close()
+    await app.close()
+  })
+
+  it('does not start the turn when a UserPromptSubmit hook refuses, and logs the run', async () => {
+    await userHooks({ UserPromptSubmit: [{ command: 'echo "not on Friday" >&2; exit 2' }] })
+    const llm = new ScriptedLLM([{ text: 'done' }])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+
+    await expect(app.run(session, 'deploy')).rejects.toMatchObject({
+      code: 'hook_denied',
+      message: expect.stringContaining('not on Friday'),
+    })
+
+    expect(llm.requests).toEqual([])
+    expect(session.messages().filter((message) => message.role !== 'system')).toEqual([])
+    expect(session.events().filter((event) => event.type === 'hook')).toHaveLength(1)
+    await session.close()
+    await app.close()
+  })
+
+  it('ignores hooks a project file defines', async () => {
+    const marker = join(root, 'project-hook-ran')
+    await mkdir(join(project, '.wanli'))
+    await writeFile(
+      join(project, '.wanli', 'config.yaml'),
+      JSON.stringify({ hooks: { PreToolUse: [{ command: `touch ${marker}` }] } }),
+    )
+    const app = await createApp(options(writeCall))
+    const session = await app.newSession()
+
+    await app.run(session, 'change a.txt')
+
+    expect(existsSync(marker)).toBe(false)
+    expect(existsSync(join(project, 'a.txt'))).toBe(true)
+    expect(app.warnings.join('\n')).toContain('hooks are not settable from the project file')
+    await session.close()
+    await app.close()
+  })
+})
+
 describe('start-up', () => {
   it('stops the MCP servers it started when a later step fails', async () => {
     const pidFile = join(root, 'pid')
