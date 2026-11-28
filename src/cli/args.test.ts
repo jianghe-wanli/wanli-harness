@@ -9,7 +9,7 @@ function run(...argv: string[]) {
 
 describe('parseArgs', () => {
   it('defaults to an interactive run', () => {
-    expect(run()).toEqual({ print: false, json: false, continue: false })
+    expect(run()).toEqual({ print: false, json: false, continue: false, denyTools: [] })
   })
 
   it('reads every option, in both "--flag value" and "--flag=value" form', () => {

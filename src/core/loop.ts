@@ -192,7 +192,12 @@ export async function runTurn(
         ? failure(INTERRUPTED)
         : cutOff
           ? failure(CUT_OFF)
-          : await runToolCall(call).catch((error) => capResult(toolCrash(call)(error), maxChars))
+          : withHookFeedback(
+              await runToolCall(call).catch((error) => capResult(toolCrash(call)(error), maxChars)),
+            )
+      for (const run of result.hooks ?? []) {
+        await session.append({ type: 'hook', run, toolCallId: call.id })
+      }
       await session.append({
         type: 'message',
         message: {
@@ -362,6 +367,18 @@ function toolCrash(call: ToolCall): (error: unknown) => ToolResult {
 
 function failure(content: string): ToolResult {
   return { content, isError: true }
+}
+
+/**
+ * What hooks say goes after the cap, so it is never cut and the model sees
+ * exactly the `feedback` the log records for each run.
+ */
+function withHookFeedback(result: ToolResult): ToolResult {
+  const feedback = (result.hooks ?? []).flatMap((run) =>
+    run.feedback !== undefined && run.feedback !== '' ? [run.feedback] : [],
+  )
+  if (feedback.length === 0) return result
+  return { ...result, content: [result.content, ...feedback].join('\n\n') }
 }
 
 function capResult(result: ToolResult, maxChars: number): ToolResult {

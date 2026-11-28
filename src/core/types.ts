@@ -193,6 +193,37 @@ export interface ToolResult {
    * each as a `usage` event and counts it toward the turn's token budget.
    */
   spent?: ModelSpend[]
+  /**
+   * User hooks run around the call. The loop logs each as a `hook` event and
+   * appends its `feedback` to the content, after the size cap.
+   */
+  hooks?: HookRun[]
+}
+
+// ───────────────────────── Hooks ─────────────────────────
+
+export type HookEvent = 'PreToolUse' | 'PostToolUse' | 'UserPromptSubmit' | 'Stop'
+
+/** One run of a user hook, as recorded in the session log. */
+export interface HookRun {
+  event: HookEvent
+  /** The configured command line. */
+  command: string
+  /** The tool the call was for, on tool events. */
+  tool?: string
+  /** Absent when the process did not exit by itself: not started, timed out, killed. */
+  exitCode?: number
+  durationMs: number
+  /**
+   * `ok`: ran and did not object. `deny`: refused the call or prompt.
+   * `failed`: crashed, timed out or printed invalid output, which refuses
+   * where the event can refuse.
+   */
+  outcome: 'ok' | 'deny' | 'failed'
+  /** Why, for `deny` and `failed`. */
+  reason?: string
+  /** Text given to the model because of this run, exactly as given. */
+  feedback?: string
 }
 
 /** Type-erased tool held by the registry. Build one with `defineTool`. */
@@ -312,6 +343,13 @@ export type SessionEventBody =
       files: string[]
       /** Checkpoint of the files as they were just before restoring, when one could be taken. */
       before?: string
+    }
+  | {
+      /** A user hook ran. `run.feedback` is part of the tool result or user message that follows. */
+      type: 'hook'
+      run: HookRun
+      /** The tool call the hook ran for, on tool events. */
+      toolCallId?: string
     }
 
 export type SessionEvent = SessionEventBody & {

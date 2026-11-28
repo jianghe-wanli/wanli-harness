@@ -247,7 +247,7 @@ function SnapshotsTab(props: { live: Live }) {
                   className="btn sm"
                   disabled={!idle}
                   title={point.steps > 1 ? `会依次撤销 ${point.steps} 个回合的文件改动` : undefined}
-                  onClick={() => void store.undo(point.steps)}
+                  onClick={() => store.askUndo(point.steps, point)}
                 >
                   <Icon name="undo" size="s" />
                   恢复到这里

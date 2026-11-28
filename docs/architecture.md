@@ -23,6 +23,7 @@ src/context/      AGENTS.md、skills、系统提示
 src/checkpoint/   工作区快照与恢复
 src/subagent/     task 工具（子 agent）
 src/mcp/          MCP 客户端与工具
+src/hooks/        用户级生命周期钩子
 src/cli/          命令行界面
 src/server/       `wanli serve`：给界面进程用的协议服务
 src/testing/      测试用内存替身
@@ -66,6 +67,8 @@ src/testing/      测试用内存替身
 
 不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）；`onPathAccess` 返回的文本在截断之后追加，不会被截掉。压缩或请求期间被中止，回合以 `aborted` 结束。非 allow 的权限判定会写入日志。
 
+钩子反馈：`ToolResult.hooks`（`HookRun[]`）是工具执行期间运行过的钩子。循环在追加 tool 消息之前为每一项追加一条 `hook` 事件（带 `toolCallId`），并把各项的 `feedback` 按顺序追加到工具结果后面（在截断之后，不会被截掉）。所以模型在工具结果里看到的钩子文字，逐字等于日志里对应 `hook` 事件的 `run.feedback`。循环本身不运行钩子，也不知道钩子的配置。
+
 ### 投影（`src/core/projection.ts`）
 
 `projectMessages(events)` 是「模型看到什么」的唯一定义：无压缩时是全部 message 事件；有压缩时是保留区之前的 system 消息 + 最新摘要（作为一条 user 消息）+ `seq >= firstKeptSeq` 的 message 事件。
@@ -78,7 +81,7 @@ src/testing/      测试用内存替身
 
 项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`，以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
 
-其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用）、`checkpoints.enabled`、`subagents`、`mcp.servers`（MCP 服务器是 harness 在沙箱外启动的程序，只有用户级文件能配置；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`）。
+其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用）、`checkpoints.enabled`、`subagents`、`mcp.servers`（MCP 服务器是 harness 在沙箱外启动的程序，只有用户级文件能配置；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
 
 路径（`Paths`）：`home` = `$WANLI_HOME` 或 `~/.wanli`；`projectRoot` = 最近的含 `.git` 的祖先目录，否则 cwd；`projectStateDir` = `<home>/projects/<哈希>`；`sessionsDir` = `<home>/sessions`。
 
@@ -216,7 +219,7 @@ src/testing/      测试用内存替身
 - 交互模式（默认）：readline；流式显示模型输出；工具调用显示为一行（名称、关键参数、耗时、是否出错）；审批提示支持「本次允许 / 本会话总是允许 / 本项目总是允许 / 拒绝 / 拒绝并附说明」，写入类请求显示 `preview`。
 - Ctrl-C：回合进行中则中止该回合；空闲时连按两次退出。
 - 斜杠命令：`/help` `/new` `/resume [id]` `/compact` `/status` `/exit`。
-- 无界面模式：`-p <prompt>`（或从 stdin 读取）；最终文本写 stdout，过程写 stderr；`--json` 时 stdout 每行一个 `AgentEvent`。此模式下 `ask` 一律拒绝并说明原因。
+- 无界面模式：`-p <prompt>`（或从 stdin 读取）；最终文本写 stdout，过程写 stderr；`--json` 时 stdout 每行一个 `AgentEvent`。此模式下 `ask` 一律拒绝并说明原因。`--json` 的最后一行是结果行 `{type: 'result', reason, exitCode, text, sessionId, steps, usage, cost, currency, permissionDenials, error?}`，它不是 `AgentEvent`。`--max-steps`、`--max-turn-tokens`、`--deny-tool` 通过 `ConfigOverrides` 生效，只取比已加载配置更严的值；`--deny-tool` 追加为最后的 deny 规则（`task` 没有权限请求，改为关闭子 agent）；`--max-cost` 由 CLI 按 `usage` 事件和 `costOf` 计费，超出时中止回合。被限额停止时退出码为 3。
 - 选项：`--continue`（当前目录最近的会话）、`--resume <id>`、`--model`、`--mode`、`--sandbox`、`--cwd`、`--version`、`--help`。
 - 启动时显示模型、目录、权限模式、沙箱状态（未生效时醒目警告）和配置警告。
 - 退出码：0 完成，1 出错，2 用法错误，130 被中止。
@@ -266,6 +269,19 @@ src/testing/      测试用内存替身
 - 密钥：错误信息和日志里不得出现 `headers`、`env` 的值。
 - **权限引擎里的 `mcp` 类型（同一个子代理负责，改 `src/permissions/`）**：模式默认值 `default`/`accept-edits` 为 `ask`，`read-only` 为 `deny`，`yolo` 为 `allow`；配置规则 `kind: mcp` 的 `match` 是对 `<server>/<工具名>` 的 glob，`tool` 过滤条件匹配 `mcp__<server>__<tool>`；项目级文件里的 allow 规则照旧被忽略。`remember` 按服务器 + 工具名精确记住（不含参数），session 和 project 两种范围都支持，持久化格式向后兼容。`evaluate` 给出的 `reason` 要说明是哪个服务器的哪个工具。
 - 测试：用一个仓库内的假 MCP 服务器脚本（stdio）和注入的 `fetch`（HTTP）覆盖握手、分页、调用、超时、中止、服务器崩溃、恶意工具名/描述、密钥不泄漏；权限部分沿用表驱动测试。
+
+### hooks
+
+用户级生命周期钩子（`src/hooks/`）。`createHooks({ config, env, hiddenEnv, projectRoot })` 返回 `wrapTool`、`userPromptSubmit`、`stop`；`config` 必须来自用户级配置文件（`loadConfig` 保证 `config.hooks` 不含项目文件的内容）。
+
+- 运行方式：`/bin/sh -c <command>`，**不进沙箱**，以用户身份运行，等同于用户自己敲这条命令；环境是 harness 的环境去掉模型 key，加上 `WANLI_HOOK_EVENT`、`WANLI_PROJECT_ROOT`；cwd 是会话的 cwd；独立进程组，超时（`timeoutMs`，默认 30 秒，上限 10 分钟）或回合被中止时整组杀掉。stdin 是一个 JSON 对象（`event`、`projectRoot`、`sessionId`、`cwd`，以及事件各自的字段）。
+- 输出：退出码 0 且 stdout 为空或一个只含该事件允许的键的 JSON 对象才算有效（`PreToolUse`：`decision`、`reason`；`UserPromptSubmit`：`decision`、`reason`、`feedback`；`PostToolUse`：`feedback`；`Stop` 的输出被忽略）。`PreToolUse`/`UserPromptSubmit` 退出码 2 是拒绝，stderr 是理由。
+- `PreToolUse`：`wrapTool` 包住工具的 `execute`，所以钩子只在权限引擎和用户都放行之后运行——只能收紧，无法放行被 deny、硬性底线或用户拒绝的调用。拒绝、崩溃（非 0 非 2 退出、被信号杀死、无法启动）、超时、输出不合法都**不执行工具**，返回错误结果（失败即拒绝）；之后的钩子不再运行。
+- `PostToolUse`：工具执行后运行，收到 `result`。`feedback`，或失败时的 stdout+stderr（截到 8000 字符），经 `ToolResult.hooks` 交给循环。它不能撤销已经执行的调用。
+- `UserPromptSubmit`：`App.run` 在 `runTurn` 之前运行；拒绝或失败时抛 `HarnessError('hook_denied')`，回合不开始。有这类钩子时先 `session.claim()`，拿不到写锁就不运行钩子。`feedback` 追加在用户输入后面，成为 user 消息的一部分。
+- `Stop`：`runTurn` 返回后运行，收到结束原因和最后的文本；失败只产生警告。`runTurn` 抛错或回合被中止时不运行。
+- 给模型的文字里用「事件 + 配置里的序号」（如 `PostToolUse hook #1`）指代钩子，不带命令本身：命令里可能有凭据，它只留在本地日志的 `run.command` 里。
+- 日志：每次运行都是一条 `hook` 事件（`HookRun`：事件、命令、工具、退出码、耗时、`outcome`、`reason`、给模型的 `feedback`）。工具事件的由循环追加，另外两个由 `App.run` 追加。子 agent 用的是同一批包装过的工具，它的钩子运行记在子会话的日志里。
 
 ### cli（第二轮）
 
