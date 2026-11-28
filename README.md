@@ -56,6 +56,36 @@ mcp:
       url: https://example.com/mcp
 ```
 
+### 钩子（hooks）
+
+钩子是你在 `~/.wanli/config.yaml` 里写的命令，harness 在固定时刻运行它：拦住某类工具调用、改完文件后跑 lint、回合结束时记一笔审计。**钩子不在沙箱里运行**：它以你的身份、带着你的环境变量（模型密钥除外）用 `/bin/sh -c` 执行，和你自己在终端里敲这条命令一样，所以只写你信得过的命令。项目里的 `.wanli/config.yaml` 不能定义钩子（写了会被忽略并给出警告）。
+
+```yaml
+hooks:
+  PreToolUse: # 工具调用执行之前；可以拦下
+    - command: ~/bin/no-force-push.sh
+      tools: [bash] # 可选，按工具名匹配（支持 glob，如 mcp__*）；不写则对所有工具生效
+      timeoutMs: 5000 # 可选，默认 30000，最大 600000
+  PostToolUse: # 工具调用执行之后；输出会反馈给模型
+    - command: npx eslint --quiet .
+      tools: [write, edit]
+  UserPromptSubmit: # 你的输入发给模型之前；可以拦下，也可以补充上下文
+    - command: ~/bin/add-branch-info.sh
+  Stop: # 回合结束之后；只做记录，不能改变结果
+    - command: ~/bin/audit.sh
+```
+
+每个钩子从 stdin 收到一个 JSON 对象：`event`、`sessionId`、`cwd`、`projectRoot`，外加 `tool`/`arguments`（工具事件）、`result: {content, isError}`（`PostToolUse`）、`prompt`（`UserPromptSubmit`）、`reason`/`text`（`Stop`）。环境变量里另有 `WANLI_HOOK_EVENT` 和 `WANLI_PROJECT_ROOT`。同一事件的钩子按书写顺序依次运行。
+
+| 事件               | 退出码 0                                                                            | 退出码 2                    | 其他退出码、超时、输出不合法                            |
+| ------------------ | ----------------------------------------------------------------------------------- | --------------------------- | ------------------------------------------------------- |
+| `PreToolUse`       | 放行；stdout 为空或 `{"decision":"allow"}`；`{"decision":"deny","reason":"…"}` 拦下 | 拦下，stderr 是给模型的理由 | **拦下**（钩子坏了就不执行）                            |
+| `UserPromptSubmit` | 同上，另可用 `{"feedback":"…"}` 在你的输入后面补充文字                              | 拦下，stderr 显示给你       | **拦下**，这一回合不开始                                |
+| `PostToolUse`      | stdout 为空，或 `{"feedback":"…"}` 把文字附在工具结果后面给模型                     | 同其他退出码                | stdout 和 stderr 附在工具结果后面给模型（如 lint 报错） |
+| `Stop`             | 输出被忽略                                                                          | 同其他退出码                | 给出一条警告                                            |
+
+stdout 只能为空或一个 JSON 对象，出现上表以外的键算输出不合法。钩子只能收紧：它在权限规则和你的审批都放行之后才运行，能拦下一次调用，但不能放行被规则、硬性底线或你拒绝的调用，`{"decision":"allow"}` 只表示“我不反对”。每次钩子运行（命令、退出码、耗时、结果、给模型的文字）都记在会话日志里。
+
 MCP 工具每次调用默认要你批准，可以按“服务器 + 工具”记住；只读模式下拒绝。模型可以用 `task` 工具把一个子任务交给子 agent，在独立的会话里完成后只把结论交回来，权限和沙箱与主对话相同。
 
 ## 开发
