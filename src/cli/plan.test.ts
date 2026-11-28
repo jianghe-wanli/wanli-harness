@@ -117,6 +117,8 @@ describe('/plan', () => {
 
     expect(t.out()).toContain('this session is in plan mode (read-only)')
     expect(t.world.apps.at(-2)?.config.permissions.mode).toBe('read-only')
+    // Every App the mode changes replaced was closed, so no MCP server is left running.
+    expect(t.world.apps.map((app) => app.closed)).toEqual(t.world.apps.map(() => 1))
     expect(t.world.apps.at(-1)?.config.permissions.mode).toBe('default')
     expect(userMessages(t)).toEqual([`add a flag\n\n${PLAN_ON_NOTE}`, planOffNote('default', true)])
   })
@@ -151,6 +153,18 @@ describe('plan notes', () => {
     expect(planLogged([on])).toBe(true)
     expect(planProposed([on])).toBe(false)
     expect(planProposed([on, assistant('the plan')])).toBe(true)
+    // A turn stopped while the model was still investigating left no plan the user was shown.
+    const working: SessionEvent = {
+      type: 'message',
+      message: {
+        role: 'assistant',
+        content: 'Let me look.',
+        toolCalls: [call('c1', 'read', { path: 'a.ts' })],
+      },
+      seq: ++seq,
+      ts: '2026-01-01T00:00:00.000Z',
+    }
+    expect(planProposed([on, working])).toBe(false)
     expect(planLogged([on, user(planOffNote('default', true))])).toBe(false)
     expect(planLogged([on, user(withPlanNote('x', planOffNote('yolo', false)))])).toBe(false)
   })

@@ -59,16 +59,18 @@ export function planLogged(events: readonly SessionEvent[]): boolean {
   return lastMark(events)?.mark === 'on'
 }
 
-/** True when the model answered since plan mode was last turned on: there is a plan to approve. */
+/** True when the last turn since plan mode was turned on ended with an answer: there is a plan to approve. */
 export function planProposed(events: readonly SessionEvent[]): boolean {
   const last = lastMark(events)
   if (last?.mark !== 'on') return false
-  return events.some(
-    (event) =>
-      event.seq > last.seq &&
-      event.type === 'message' &&
-      event.message.role === 'assistant' &&
-      event.message.content.trim() !== '',
+  // The turn must have ended with an answer: text next to a tool call is not a plan the user was shown.
+  const final = events.findLast((event) => event.type === 'message')
+  return (
+    final !== undefined &&
+    final.seq > last.seq &&
+    final.message.role === 'assistant' &&
+    final.message.content.trim() !== '' &&
+    !final.message.toolCalls?.length
   )
 }
 
