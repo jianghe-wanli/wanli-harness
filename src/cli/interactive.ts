@@ -202,7 +202,10 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
   }
 
   /** Replaces the App by one in `mode`; the session stays open. "This session" approvals are forgotten. */
-  const setMode = async (mode: PermissionMode, current: App): Promise<App> => {
+  const setMode = async (mode: PermissionMode): Promise<App> => {
+    // Always the App in use now: a command may hold one that a session switch already replaced.
+    const current = app
+    if (current === undefined) throw new Error('no app is open')
     if (current.config.permissions.mode === mode) return current
     const before = modeOverride
     modeOverride = mode
@@ -219,17 +222,17 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     return next
   }
 
-  const enterPlan = async (current: App): Promise<App> => {
-    const back = current.config.permissions.mode
-    const next = await setMode('read-only', current)
+  const enterPlan = async (): Promise<App> => {
+    const back = app?.config.permissions.mode ?? 'default'
+    const next = await setMode('read-only')
     plan = { back }
     return next
   }
 
   /** A resumed session that was left in plan mode stays read-only until its plan is approved. */
-  const restorePlan = async (current: App): Promise<void> => {
+  const restorePlan = async (): Promise<void> => {
     if (session === undefined || plan !== undefined || !planLogged(session.events())) return
-    await enterPlan(current)
+    await enterPlan()
     out.line(
       style.yellow(
         'this session is in plan mode (read-only): /go approves the plan, /plan off leaves plan mode',
@@ -237,30 +240,30 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     )
   }
 
-  const planCommand = async (arg: string, current: App): Promise<void> => {
+  const planCommand = async (arg: string): Promise<void> => {
     if (arg === 'off') {
       if (plan === undefined) {
         out.line('Not in plan mode.')
         return
       }
       const { back } = plan
-      const next = await setMode(back, current)
+      const next = await setMode(back)
       plan = undefined
       out.line(
         style.dim(`plan mode off: permission mode is "${next.config.permissions.mode}" again`),
       )
       return
     }
-    let next = current
+    let next = app
     if (plan === undefined) {
-      next = await enterPlan(current)
+      next = await enterPlan()
       out.line(
         style.dim(
           'plan mode on: read-only. Writes, MCP calls and commands that are not read-only are denied.',
         ),
       )
     }
-    if (arg !== '') {
+    if (arg !== '' && next !== undefined) {
       await turn(arg, next)
       return
     }
@@ -271,7 +274,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     )
   }
 
-  const go = async (arg: string, current: App): Promise<void> => {
+  const go = async (arg: string): Promise<void> => {
     if (plan === undefined) {
       out.line('Not in plan mode. /plan turns it on.')
       return
@@ -281,7 +284,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
       return
     }
     const mode = modeAfterPlan(plan.back)
-    const next = await setMode(mode, current)
+    const next = await setMode(mode)
     plan = undefined
     out.line(style.dim(`plan approved: permission mode is "${mode}"`))
     await turn(arg, next, true)
@@ -347,7 +350,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     const id = byNumber?.id ?? arg
     await switchSession((next) => next.sessions.open(id))
     if (session !== undefined) announceSession(session)
-    if (app !== undefined) await restorePlan(app)
+    await restorePlan()
   }
 
   const showStatus = (app: App): void => {
@@ -411,10 +414,10 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         await undo(app)
         return false
       case '/plan':
-        await planCommand(arg, app)
+        await planCommand(arg)
         return false
       case '/go':
-        await go(arg, app)
+        await go(arg)
         return false
       case '/mcp':
         for (const line of mcpStatusLines(app, style)) out.line(line)
@@ -443,7 +446,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     printBanner(out, style, { app, cwd: runtime.cwd, version: runtime.version, status })
     session = await sessionFromOptions(app, runtime)
     if (session !== undefined) announceSession(session)
-    await restorePlan(app)
+    await restorePlan()
     out.line(style.dim('Type a message, or /help for commands.'))
 
     for (;;) {
