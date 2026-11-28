@@ -87,7 +87,9 @@ function Chips(props: {
       {sandbox && (
         <span
           className={
-            sandbox.active && sandbox.networkUnavailable === undefined ? 'chip' : 'chip warn'
+            sandbox.active && sandbox.networkUnavailable === undefined
+              ? 'chip shrink first'
+              : 'chip shrink first warn'
           }
           title={
             sandbox.active
@@ -96,7 +98,7 @@ function Chips(props: {
           }
         >
           <Icon name="box" />
-          {sandbox.active ? `沙箱 · ${networkText(sandbox).short}` : '无沙箱'}
+          <span>{sandbox.active ? `沙箱 · ${networkText(sandbox).chip}` : '无沙箱'}</span>
         </span>
       )}
       <span style={{ flex: 1 }} />

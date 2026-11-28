@@ -69,17 +69,22 @@ export function relativePath(path: string, root: string): string {
   return p
 }
 
-/** The sandbox's network state in a few words, and in a sentence. */
-export function networkText(sandbox: SandboxInfo): { short: string; long: string } {
-  if (sandbox.network) return { short: '联网', long: '可以联网' }
+/** The sandbox's network state: for the dock chip, in a few words, and in a sentence. */
+export function networkText(sandbox: SandboxInfo): { chip: string; short: string; long: string } {
+  if (sandbox.network) return { chip: '联网', short: '联网', long: '可以联网' }
   if (sandbox.networkUnavailable !== undefined) {
-    return { short: '断网', long: `不能联网（域名白名单没有生效：${sandbox.networkUnavailable}）` }
+    return {
+      chip: '断网',
+      short: '断网',
+      long: `不能联网（域名白名单没有生效：${sandbox.networkUnavailable}）`,
+    }
   }
   if (sandbox.allowedDomains !== undefined) {
     return {
+      chip: `白名单 · ${sandbox.allowedDomains}`,
       short: `白名单（${sandbox.allowedDomains} 个域名）`,
       long: `只能访问白名单里的 ${sandbox.allowedDomains} 个域名`,
     }
   }
-  return { short: '断网', long: '不能联网' }
+  return { chip: '断网', short: '断网', long: '不能联网' }
 }

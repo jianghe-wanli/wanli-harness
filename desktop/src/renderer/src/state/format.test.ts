@@ -6,6 +6,7 @@ const base = { active: true, backend: 'bubblewrap', mode: 'workspace-write' as c
 describe('networkText', () => {
   it('names the allowlist and its size', () => {
     const text = networkText({ ...base, network: false, allowedDomains: 2 })
+    expect(text.chip).toBe('白名单 · 2')
     expect(text.short).toBe('白名单（2 个域名）')
     expect(text.long).toContain('2 个域名')
   })
@@ -17,7 +18,13 @@ describe('networkText', () => {
   })
 
   it('keeps full network and no network as they were', () => {
-    expect(networkText({ ...base, network: true })).toEqual({ short: '联网', long: '可以联网' })
-    expect(networkText({ ...base, network: false })).toEqual({ short: '断网', long: '不能联网' })
+    expect(networkText({ ...base, network: true })).toMatchObject({
+      chip: '联网',
+      long: '可以联网',
+    })
+    expect(networkText({ ...base, network: false })).toMatchObject({
+      chip: '断网',
+      long: '不能联网',
+    })
   })
 })
