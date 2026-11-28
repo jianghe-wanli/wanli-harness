@@ -23,6 +23,7 @@ src/context/      AGENTS.md、skills、系统提示
 src/checkpoint/   工作区快照与恢复
 src/subagent/     task 工具（子 agent）
 src/mcp/          MCP 客户端与工具
+src/hooks/        用户级生命周期钩子
 src/cli/          命令行界面
 src/server/       `wanli serve`：给界面进程用的协议服务
 src/testing/      测试用内存替身
@@ -53,7 +54,7 @@ src/testing/      测试用内存替身
 `runTurn(deps, session, input, options)`：
 
 1. 上一回合若因进程中断留下没有结果的工具调用，先为它们补上错误结果；然后追加 user 消息。
-2. 每一步：检查中止 → `shouldCompact` 为真则压缩 → 用 `session.messages()` 请求模型；遇到 `ContextOverflowError` 压缩一次后重试。
+2. 每一步：检查中止 → `shouldCompact` 为真则压缩 → 用 `session.messages()` 请求模型；遇到 `ContextOverflowError` 压缩一次后重试。传给 `shouldCompact` 的 `lastUsage` 是本回合上一次响应的用量；回合的第一步还没有响应，就取日志里最后一条不带 `source` 的 `usage` 事件，把它之后追加的消息按 `estimateTokens` 估算加到输入里。那条事件之后有过压缩，或者它来自另一个模型，就不用它（`lastUsage` 为空）。
 3. 追加 assistant 消息和 usage 事件。没有工具调用则结束（`done` 或 `length`）；既没有文本也没有工具调用时，追加一条 user 提醒消息后再请求一次（每回合一次），仍为空则以 `empty` 结束。响应因输出上限被截断（`length`）而带有工具调用时，这些调用不执行，各返回一条错误结果，让模型缩短后重试。
 4. 逐个执行工具调用（顺序执行）：解码 JSON → `tool.parse` → `tool.permissions` → 对每个请求 `evaluate`（`ask` 时问 `Approver`，带 `remember` 则调用 `permissions.remember`）→ `tool.execute` → 对 read/write 请求的路径调用 `context.onPathAccess`，把返回的文本追加到工具结果后面。
 5. 触达 `maxSteps`、`maxTurnTokens` 或被中止时结束。
@@ -65,6 +66,8 @@ src/testing/      测试用内存替身
 撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。撤销只还原这个回合改过的文件（`undoSpans`）：从一个 `beforeTools: true` 的快照到日志里的下一个快照是一段，段内有差异的文件恢复成该段开始时的样子，其余文件不动，所以别的会话或用户在模型作答时、等审批时、回合之后做的改动不受影响。后面没有快照的一段（进程在工具执行中被杀，结果还没来得及记）算到当前工作区为止；进程在等审批时被杀则没有段，因为什么都没执行。旧版本写的日志里快照不带 `beforeTools`（回合开始那条没有这个字段即按旧规则处理）：每批调用从它的结果之前最后一个快照算到下一个快照，会把两批之间别人的改动也算进来。`App.undo` 调 `checkpointer.revert`、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被恢复了。只恢复文件，不回退对话。
 
 不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）；`onPathAccess` 返回的文本在截断之后追加，不会被截掉。压缩或请求期间被中止，回合以 `aborted` 结束。非 allow 的权限判定会写入日志。
+
+钩子反馈：`ToolResult.hooks`（`HookRun[]`）是工具执行期间运行过的钩子。循环在追加 tool 消息之前为每一项追加一条 `hook` 事件（带 `toolCallId`），并把各项的 `feedback` 按顺序追加到工具结果后面（在截断之后，不会被截掉）。所以模型在工具结果里看到的钩子文字，逐字等于日志里对应 `hook` 事件的 `run.feedback`。循环本身不运行钩子，也不知道钩子的配置。
 
 ### 投影（`src/core/projection.ts`）
 
@@ -78,7 +81,7 @@ src/testing/      测试用内存替身
 
 项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`，以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
 
-其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用）、`checkpoints.enabled`、`subagents`、`mcp.servers`（MCP 服务器是 harness 在沙箱外启动的程序，只有用户级文件能配置；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`）。
+其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用）、`checkpoints.enabled`、`subagents`、`mcp.servers`（MCP 服务器是 harness 在沙箱外启动的程序，只有用户级文件能配置；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
 
 路径（`Paths`）：`home` = `$WANLI_HOME` 或 `~/.wanli`；`projectRoot` = 最近的含 `.git` 的祖先目录，否则 cwd；`projectStateDir` = `<home>/projects/<哈希>`；`sessionsDir` = `<home>/sessions`。
 
@@ -90,7 +93,7 @@ src/testing/      测试用内存替身
 
 `createProvider(options): LLMProvider` —— OpenAI 兼容的 `/chat/completions`。
 
-- 始终流式请求（`stream: true`，并请求 usage）；按 `index` 组装工具调用增量；缺失的工具调用 id 自行生成。
+- 始终流式请求（`stream: true`，并请求 usage）；`max_tokens` 取请求的 `maxOutputTokens`，没有给就用 `provider.maxOutputTokens`（provider 把它作为 `maxOutputTokens` 暴露给调用方）；按 `index` 组装工具调用增量；缺失的工具调用 id 自行生成。
 - 消息映射：`toolCalls` ↔ `tool_calls`，`toolCallId` ↔ `tool_call_id`。`reasoning`（如 DeepSeek 的 `reasoning_content`）要采集并经 `onDelta` 发出；是否回传给模型按目标接口的现行文档决定，不改内核类型。带工具调用或带文本的 assistant 消息回传 `reasoning_content`；既无文本也无工具调用的 assistant 消息不回传（有的网关对这种消息返回 HTTP 400）。
 - 用量：`inputTokens` 为含缓存的提示 token 总数；`cachedInputTokens` 兼容 OpenAI（`prompt_tokens_details.cached_tokens`）和 DeepSeek（`prompt_cache_hit_tokens`）两种字段。流里没有 usage 时用 `estimateTokens` 估算。
 - 重试：网络错误、408、429、5xx，指数退避加抖动，遵守 `Retry-After`，最多 `maxRetries` 次。只在尚未发出任何增量时重试；已发出增量后中断则抛 `ProviderError`（`retryable: true`）。
@@ -205,6 +208,8 @@ src/testing/      测试用内存替身
 
 - `shouldCompact`：有 `lastUsage` 时用真实 token 数，否则用 `estimateTokens`；超过 `thresholdRatio × contextWindow` 为真。
 - `compact`：选出 `firstKeptSeq`，使保留的尾部约 `keepRecentTokens`，并满足投影一节的切分约束；可压缩内容太少时返回 `undefined`。
+- 摘要正文为空时抛 `compaction_failed`，会话保持未压缩，这次请求的用量照常记入日志。空正文是因为触到输出上限（`finishReason` 为 `length`，推理模型把额度全用在思考上）时，先用同样的消息重发一次，并把这次请求的 `maxOutputTokens` 定为 `min(32768, 上下文窗口 − 这次的输入 token, max(2 × 第一次请求的上限, 2 × 已用输出 token))`；第一次请求的上限取 `llm.maxOutputTokens`（provider 没有给出时用已用输出 token 代替）。算出的值不比第一次的上限大时不重发。两次请求各记一条 usage，重发用的上限记在摘要事件的 `request.retryMaxOutputTokens` 里（见下一条）。重发仍然没有正文时才报错：写明用掉的输出 token 数和重发用的上限，并让用户调大 `provider.maxOutputTokens`；已经落盘的 `compaction_part` 留着，下一次压缩从它接着做。有正文的摘要不受影响。
+- 没有产出摘要的摘要请求（正文为空）没有摘要事件可挂，它的 `SummaryRequestRecord` 记在该请求的 usage 事件（`source: 'compaction'`）的 `request` 上；触到输出上限的第一次请求在重发之前就连同记录写入日志（进程在重发途中退出也不丢它的用量）；带 `retryMaxOutputTokens` 的记录只代表重发的那一次：重发也为空时记在第二条 usage 上，重发成功时记在摘要事件上。`rebuildSummaryRequests` 同样从这些记录重建请求，所以失败的请求和之后成功的压缩都能只凭日志还原。抛错而没有响应的请求（网络错误等）没有 usage，不留记录。
 - 摘要是增量的：把上一次摘要和其后新增的消息交给模型合并，不重读已摘要过的历史。摘要提示要求结构化输出（目标、约束、进展、关键决定、涉及文件、下一步）。
 - 送去摘要的工具结果要截断；摘要请求本身溢出时要能降级（分段或进一步截断）。
 - 摘要请求不带工具；其用量也记入日志。
@@ -226,7 +231,7 @@ src/testing/      测试用内存替身
 - 交互模式（默认）：readline；流式显示模型输出；工具调用显示为一行（名称、关键参数、耗时、是否出错）；审批提示支持「本次允许 / 本会话总是允许 / 本项目总是允许 / 拒绝 / 拒绝并附说明」，写入类请求显示 `preview`。
 - Ctrl-C：回合进行中则中止该回合；空闲时连按两次退出。
 - 斜杠命令：`/help` `/new` `/resume [id]` `/compact` `/status` `/exit`。
-- 无界面模式：`-p <prompt>`（或从 stdin 读取）；最终文本写 stdout，过程写 stderr；`--json` 时 stdout 每行一个 `AgentEvent`。此模式下 `ask` 一律拒绝并说明原因。
+- 无界面模式：`-p <prompt>`（或从 stdin 读取）；最终文本写 stdout，过程写 stderr；`--json` 时 stdout 每行一个 `AgentEvent`。此模式下 `ask` 一律拒绝并说明原因。`--json` 的最后一行是结果行 `{type: 'result', reason, exitCode, text, sessionId, steps, usage, cost, currency, permissionDenials, error?}`，它不是 `AgentEvent`。`--max-steps`、`--max-turn-tokens`、`--deny-tool` 通过 `ConfigOverrides` 生效，只取比已加载配置更严的值；`--deny-tool` 追加为最后的 deny 规则（`task` 没有权限请求，改为关闭子 agent）；`--max-cost` 由 CLI 按 `usage` 事件和 `costOf` 计费，超出时中止回合。被限额停止时退出码为 3。
 - 选项：`--continue`（当前目录最近的会话）、`--resume <id>`、`--model`、`--mode`、`--sandbox`、`--cwd`、`--version`、`--help`。
 - 启动时显示模型、目录、权限模式、沙箱状态（未生效时醒目警告）和配置警告。
 - 退出码：0 完成，1 出错，2 用法错误，130 被中止。
@@ -277,10 +282,24 @@ src/testing/      测试用内存替身
 - **权限引擎里的 `mcp` 类型（同一个子代理负责，改 `src/permissions/`）**：模式默认值 `default`/`accept-edits` 为 `ask`，`read-only` 为 `deny`，`yolo` 为 `allow`；配置规则 `kind: mcp` 的 `match` 是对 `<server>/<工具名>` 的 glob，`tool` 过滤条件匹配 `mcp__<server>__<tool>`；项目级文件里的 allow 规则照旧被忽略。`remember` 按服务器 + 工具名精确记住（不含参数），session 和 project 两种范围都支持，持久化格式向后兼容。`evaluate` 给出的 `reason` 要说明是哪个服务器的哪个工具。
 - 测试：用一个仓库内的假 MCP 服务器脚本（stdio）和注入的 `fetch`（HTTP）覆盖握手、分页、调用、超时、中止、服务器崩溃、恶意工具名/描述、密钥不泄漏；权限部分沿用表驱动测试。
 
+### hooks
+
+用户级生命周期钩子（`src/hooks/`）。`createHooks({ config, env, hiddenEnv, projectRoot })` 返回 `wrapTool`、`userPromptSubmit`、`stop`；`config` 必须来自用户级配置文件（`loadConfig` 保证 `config.hooks` 不含项目文件的内容）。
+
+- 运行方式：`/bin/sh -c <command>`，**不进沙箱**，以用户身份运行，等同于用户自己敲这条命令；环境是 harness 的环境去掉模型 key，加上 `WANLI_HOOK_EVENT`、`WANLI_PROJECT_ROOT`；cwd 是会话的 cwd；独立进程组，超时（`timeoutMs`，默认 30 秒，上限 10 分钟）或回合被中止时整组杀掉。stdin 是一个 JSON 对象（`event`、`projectRoot`、`sessionId`、`cwd`，以及事件各自的字段）。
+- 输出：退出码 0 且 stdout 为空或一个只含该事件允许的键的 JSON 对象才算有效（`PreToolUse`：`decision`、`reason`；`UserPromptSubmit`：`decision`、`reason`、`feedback`；`PostToolUse`：`feedback`；`Stop` 的输出被忽略）。`PreToolUse`/`UserPromptSubmit` 退出码 2 是拒绝，stderr 是理由。
+- `PreToolUse`：`wrapTool` 包住工具的 `execute`，所以钩子只在权限引擎和用户都放行之后运行——只能收紧，无法放行被 deny、硬性底线或用户拒绝的调用。拒绝、崩溃（非 0 非 2 退出、被信号杀死、无法启动）、超时、输出不合法都**不执行工具**，返回错误结果（失败即拒绝）；之后的钩子不再运行。
+- `PostToolUse`：工具执行后运行，收到 `result`。`feedback`，或失败时的 stdout+stderr（截到 8000 字符），经 `ToolResult.hooks` 交给循环。它不能撤销已经执行的调用。
+- `UserPromptSubmit`：`App.run` 在 `runTurn` 之前运行；拒绝或失败时抛 `HarnessError('hook_denied')`，回合不开始。有这类钩子时先 `session.claim()`，拿不到写锁就不运行钩子。`feedback` 追加在用户输入后面，成为 user 消息的一部分。
+- `Stop`：`runTurn` 返回后运行，收到结束原因和最后的文本；失败只产生警告。`runTurn` 抛错或回合被中止时不运行。
+- 给模型的文字里用「事件 + 配置里的序号」（如 `PostToolUse hook #1`）指代钩子，不带命令本身：命令里可能有凭据，它只留在本地日志的 `run.command` 里。
+- 日志：每次运行都是一条 `hook` 事件（`HookRun`：事件、命令、工具、退出码、耗时、`outcome`、`reason`、给模型的 `feedback`）。工具事件的由循环追加，另外两个由 `App.run` 追加。子 agent 用的是同一批包装过的工具，它的钩子运行记在子会话的日志里。
+
 ### cli（第二轮）
 
 - **用量和费用**：每个回合结束后显示一行本回合的 token 用量（含子 agent 和压缩），配置了 `pricing` 时同时显示费用（`costOf`）；`/status` 显示会话累计用量和费用，上下文占用只按不带 `source` 的 `usage` 事件算。无界面模式的最终摘要写 stderr；`--json` 不改变既有事件格式。
 - **`/undo`**：调用 `app.undo(session)`，显示恢复了哪些文件（过多时截断并给出总数）；没有可撤销的回合时说明原因。回合进行中不可用。写进 `/help`。
+- **`/rewind [n]` 和 `/fork [n]`**：回合按日志里人输入的 user 消息编号（撤销后的告知消息和空回复提醒不算）。`/fork` 调 `sessions.fork` 把当前会话整个复制成新会话并切过去，`/fork n` 只带上第 n 回合之前的事件；不动文件。`/rewind` 不带参数列出回合；`/rewind n` 先对当前会话连续调 `app.undo` 把第 n 回合及其后的回合的文件改动撤销，再像 `/fork n` 一样切到新会话。第 n 回合及其后只要有一个回合没有回合开始的快照，或者快照没有开启，`/rewind n` 就什么都不做并说明原因，提示改用 `/fork n`（只回退对话）。两个命令都不截断也不改写原会话的日志：原会话只会多出撤销追加的 `restore` 事件和告知消息，`/resume` 可以回去。回合进行中不可用。写进 `/help`。
 - **子 agent 显示**：`subagent` 事件缩进显示在所属的 `task` 调用下面：子 agent 的工具调用各一行，文本增量不逐字显示，结束时显示步数。审批提示出现在子 agent 运行期间时，标明请求来自子 agent。`--json` 原样输出 `subagent` 事件。
 - **MCP**：`mcp` 类型的审批提示显示服务器名、工具名和参数（JSON，多行，过长截断并说明），选项与其他类型相同；`/mcp` 列出每个服务器的状态、工具数和失败原因；启动横幅显示已连接的服务器数。
 - **生命周期**：退出前（正常退出、出错、Ctrl-C）调用 `session.close()` 和 `app.close()`；`/new`、`/resume` 换会话时关闭旧会话。`createApp` 传入 `version`。`session_locked` 错误显示成一句清楚的话（哪个进程占着这个会话）。
@@ -299,6 +318,7 @@ src/testing/      测试用内存替身
 - `Approver` 把 `ask` 变成 `approval/ask` 请求并等回应；回合中止时发 `approval/cancelled`，界面断开（stdin 结束）时按拒绝处理、中止回合、关闭会话和 MCP 后退出。
 - `session/appended`：每次循环事件之后以及每个请求回应之前，把会话里新追加的事件发出去，顺序和 `seq` 一致，不重不漏。
 - `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
+- `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
 - stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
 - 测试用 `src/testing` 的替身和内存流，覆盖每个方法、审批往返、中止、断开、坏输入。
 
@@ -322,7 +342,7 @@ src/testing/      测试用内存替身
 
 - 按 `desktop/design/` 的四张设计稿实现界面（深色和浅色），只通过 `window.wanli` 与外界通信。设计稿里的间距、字号、颜色以 `style.css` 为准。
 - 状态：一个纯函数的 reducer 把 `Connection.events`、`session/appended`、`turn/event`、审批请求折叠成视图状态（消息流、工具行、子 agent 卡片、待批准项、本回合改动、快照时间线、用量和费用、上下文占用），有单元测试；组件只读视图状态。
-- 必须有的界面：按项目分组的会话侧栏和状态标记；新会话页；对话流（Markdown 渲染、流式输出、思考内容折叠、工具调用折叠成一行摘要可展开、子 agent 卡片）；输入区和它下面一行（项目、权限模式、沙箱状态、上下文占用、模型）；停靠在输入区位置的批准提示（拒绝并附反馈、允许一次、本会话始终允许、本项目始终允许，含键盘操作）；右侧审阅面板的改动（diff）、快照（恢复即 `session/undo`）、用量三个页签和 MCP 状态；设置（接口地址、模型、密钥、主题、权限模式）；环境不满足时的引导页；出错和连接断开的提示。
+- 必须有的界面：按项目分组的会话侧栏和状态标记；新会话页；对话流（Markdown 渲染、流式输出、思考内容折叠、工具调用折叠成一行摘要可展开、子 agent 卡片）；输入区和它下面一行（项目、权限模式、沙箱状态、上下文占用、模型）；停靠在输入区位置的批准提示（拒绝并附反馈、允许一次、本会话始终允许、本项目始终允许，含键盘操作）；右侧审阅面板的改动（diff）、快照（恢复即 `session/undo`）；对话流里每个回合的「回到这一回合之前」（`session/fork`：确认框里选回退即恢复文件并分叉，或只分叉对话；文件无法恢复时只提供分叉并说明原因；确认后打开新会话，原会话留在侧栏）、用量三个页签和 MCP 状态；设置（接口地址、模型、密钥、主题、权限模式）；环境不满足时的引导页；出错和连接断开的提示。
 - 权限模式切换：没有回合在跑时，断开并以新模式重新连接同一会话。
 - 模型输出和工具输出是不可信内容：Markdown 渲染不得执行脚本或加载远程资源，链接不在应用内打开。
 - 浏览器预览：`npm run dev:web` 之类的方式用一个假的 `window.wanli`（内置与设计稿相同的场景数据）在普通浏览器里跑起整个界面，供开发和截图比对。
@@ -341,6 +361,7 @@ src/testing/      测试用内存替身
 - **MCP 服务器不在沙箱里。** stdio 服务器是以你的身份在宿主机上启动的进程（环境里不带模型密钥），HTTP 服务器由 harness 进程直接访问；约束它们的只有 `mcp` 权限审批。服务器只能在用户级配置里添加。连接断开后不自动重连，工具列表在启动时固定。配置里直接写的 `env`、`headers` 值短于 8 个字符时不做脱敏（否则 `1`、`info` 这类值会把输出改得面目全非）；密钥请用 `${环境变量}` 引用，引用的值 3 个字符起就脱敏。
 - **快照不含被忽略的文件。** `.gitignore` 忽略的文件、`.git/`、`.wanli/`、超过 10 MB 或读不了的文件不记录也不恢复；空目录记录不了；权限位只保留可执行位。恢复会覆盖未记录内容时拒绝执行，不会强行覆盖。
 - **`/undo` 按文件还原，不做合并。** 被撤销的回合改过的文件会整个恢复成回合改它之前的样子，之后别人对同一个文件的修改也会被盖掉（撤销前的状态记在 `restore` 事件的 `before` 快照里）；别的会话在这个回合的工具调用运行期间改的文件也会算进来。
+- **回退（`/rewind`、`session/fork` 带 `restoreFiles`）是「撤销若干回合 + 分叉」，不是原子操作。** 撤销到一半失败时不会建新会话，已经撤销的回合和 `/undo` 做的一样记在原会话里。文件的恢复范围和限制同 `/undo`；新会话的对话里没有被回退的回合，原会话则被告知文件已恢复。
 - **`/undo` 不回退对话，也管不到工作区之外。** bash 命令在项目外造成的改动、MCP 工具造成的外部影响都不会被撤销。
 - **子 agent 一次一个。** 一步里的多个 `task` 调用顺序执行；子 agent 用的是同一份价格表，模型不同时费用标为近似值。
 - **文件工具的路径检查和打开文件之间仍有极短的空档。** 执行时会重新解析路径，和循环授权的请求（`ctx.granted`）比对，不一致且权限引擎不直接放行就拒绝；但比对之后、打开文件之前再把路径换成符号链接仍会被跟过去。只有能同时在项目里跑命令的一方才能利用，而 bash 默认在沙箱里。

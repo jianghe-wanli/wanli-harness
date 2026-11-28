@@ -1,6 +1,6 @@
 import type { LimitsConfig } from './config.ts'
 import { ContextOverflowError, errorMessage } from './errors.ts'
-import { addUsage, emptyUsage } from './tokens.ts'
+import { addUsage, emptyUsage, estimateTokens } from './tokens.ts'
 import type { ToolRegistry } from './tool.ts'
 import type {
   AgentEvent,
@@ -137,6 +137,7 @@ export async function runTurn(
   await answerUnansweredCalls(session)
   await checkpoint('turnStart')
   await session.append({ type: 'message', message: { role: 'user', content: input } })
+  lastUsage = usageFromLog(session, deps.llm.model)
 
   while (steps < deps.limits.maxSteps) {
     if (signal.aborted) return finish('aborted')
@@ -191,7 +192,12 @@ export async function runTurn(
         ? failure(INTERRUPTED)
         : cutOff
           ? failure(CUT_OFF)
-          : await runToolCall(call).catch((error) => capResult(toolCrash(call)(error), maxChars))
+          : withHookFeedback(
+              await runToolCall(call).catch((error) => capResult(toolCrash(call)(error), maxChars)),
+            )
+      for (const run of result.hooks ?? []) {
+        await session.append({ type: 'hook', run, toolCallId: call.id })
+      }
       await session.append({
         type: 'message',
         message: {
@@ -329,6 +335,31 @@ export async function answerUnansweredCalls(session: Session): Promise<void> {
   }
 }
 
+/**
+ * What the provider last measured for this conversation, plus an estimate of
+ * the messages logged since. A turn starts without a response of its own, and
+ * the character estimate alone runs far below the real count for CJK text.
+ * `undefined` when the measurement no longer describes the context: a
+ * compaction followed it, or another model made it.
+ */
+function usageFromLog(session: Session, model: string): Usage | undefined {
+  const events = session.events()
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event === undefined || event.type === 'compaction') return undefined
+    if (event.type !== 'usage' || event.source !== undefined) continue
+    if (event.model !== model) return undefined
+    const later = events
+      .slice(index + 1)
+      .flatMap((each) => (each.type === 'message' ? [each.message] : []))
+    return {
+      inputTokens: event.usage.inputTokens + estimateTokens(later),
+      outputTokens: event.usage.outputTokens,
+    }
+  }
+  return undefined
+}
+
 /** Keeps the log well-formed when anything around a tool call throws. */
 function toolCrash(call: ToolCall): (error: unknown) => ToolResult {
   return (error) => failure(`Tool "${call.name}" failed: ${errorMessage(error)}`)
@@ -336,6 +367,18 @@ function toolCrash(call: ToolCall): (error: unknown) => ToolResult {
 
 function failure(content: string): ToolResult {
   return { content, isError: true }
+}
+
+/**
+ * What hooks say goes after the cap, so it is never cut and the model sees
+ * exactly the `feedback` the log records for each run.
+ */
+function withHookFeedback(result: ToolResult): ToolResult {
+  const feedback = (result.hooks ?? []).flatMap((run) =>
+    run.feedback !== undefined && run.feedback !== '' ? [run.feedback] : [],
+  )
+  if (feedback.length === 0) return result
+  return { ...result, content: [result.content, ...feedback].join('\n\n') }
 }
 
 function capResult(result: ToolResult, maxChars: number): ToolResult {

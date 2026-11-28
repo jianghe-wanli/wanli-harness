@@ -3,7 +3,13 @@ import type { Live } from '../app/store.ts'
 import { formatAge } from '../state/format.ts'
 import { Conversation } from './Conversation.tsx'
 import { useApp, useStore } from './context.tsx'
-import { Guide, SearchDialog, SettingsDialog } from './Dialogs.tsx'
+import {
+  Guide,
+  RewindConfirmDialog,
+  SearchDialog,
+  SettingsDialog,
+  UndoConfirmDialog,
+} from './Dialogs.tsx'
 import { Dock, Home } from './Dock.tsx'
 import { Icon, Logo } from './icons.tsx'
 import { Pane } from './Pane.tsx'
@@ -214,7 +220,7 @@ function TitleBar() {
                   <Icon name="history" />
                   压缩较早的对话
                 </button>
-                <button type="button" className="opt" onClick={() => void store.undo(1)}>
+                <button type="button" className="opt" onClick={() => store.askUndo(1)}>
                   <Icon name="undo" />
                   撤销上一回合的改动
                 </button>
@@ -427,30 +433,35 @@ export function App() {
       const mod = e.ctrlKey || e.metaKey
       const key = e.key.toLowerCase()
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
+      const modal = Boolean(
+        store.state.settingsOpen ||
+        store.state.searchOpen ||
+        store.state.undoConfirm ||
+        store.state.rewindConfirm,
+      )
       if (mod && key === 'n') {
+        if (modal) return
         e.preventDefault()
         store.goHome()
       } else if (mod && key === 'k') {
+        if (modal) return
         e.preventDefault()
         store.set({ searchOpen: true })
       } else if (mod && key === 'b') {
+        if (modal) return
         e.preventDefault()
         store.set({ sidebar: !store.state.sidebar })
       } else if (mod && key === ',') {
+        if (modal) return
         e.preventDefault()
         store.set({ settingsOpen: true })
       } else if (mod && key === 'z' && !e.shiftKey) {
         // In a text field Ctrl Z is the field's own undo, never the workspace's.
-        if (typing || store.state.settingsOpen || store.state.searchOpen) return
+        if (typing || modal) return
         if (store.state.route.kind !== 'session') return
         e.preventDefault()
-        void store.undo(1)
-      } else if (
-        e.key === 'Tab' &&
-        e.shiftKey &&
-        !store.state.settingsOpen &&
-        !store.state.searchOpen
-      ) {
+        store.askUndo(1)
+      } else if (e.key === 'Tab' && e.shiftKey && !modal) {
         e.preventDefault()
         store.cycleMode()
       } else if (e.key === 'Escape' && store.state.popover) {
@@ -477,6 +488,8 @@ export function App() {
       </div>
       {app.settingsOpen && <SettingsDialog />}
       {app.searchOpen && <SearchDialog />}
+      {app.undoConfirm && <UndoConfirmDialog confirm={app.undoConfirm} />}
+      {app.rewindConfirm && <RewindConfirmDialog confirm={app.rewindConfirm} />}
       {app.toast && (
         <div className="toast" role="status">
           {app.toast}

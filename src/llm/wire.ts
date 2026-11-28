@@ -65,7 +65,7 @@ export function buildRequestBody(config: ProviderConfig, request: ChatRequest): 
     messages: request.messages.map(toWireMessage),
     stream: true,
     stream_options: { include_usage: true },
-    max_tokens: config.maxOutputTokens,
+    max_tokens: request.maxOutputTokens ?? config.maxOutputTokens,
   }
   if (config.temperature !== undefined) body.temperature = config.temperature
   if (request.tools && request.tools.length > 0) {

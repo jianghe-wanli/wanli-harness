@@ -37,7 +37,50 @@ wanli -c             # 接着这个目录最近的会话继续
 
 默认模式下写文件和执行命令需要你批准（`-p` 下无人可问，这类请求会被拒绝，用 `--mode` 调整），bash 在沙箱里运行且不能联网；`wanli --help` 列出权限模式和其他选项。
 
-交互模式里 `/undo` 把文件恢复到上一回合之前（只恢复文件，对话不变；被 `.gitignore` 忽略的文件不在其内），`/status` 显示本会话的 token 用量，`/mcp` 显示 MCP 服务器状态。
+### 在 CI 里运行
+
+`wanli -p` 不需要终端。下面的选项只会收紧配置，不会放宽：
+
+| 选项                    | 作用                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------ |
+| `--json`                | stdout 每行一个事件，最后一行是结果行（见下）                                        |
+| `--max-steps <n>`       | 每回合的模型请求数上限；配置里的 `limits.maxSteps` 更低时以配置为准                  |
+| `--max-turn-tokens <n>` | 每回合输入加输出 token 的上限；配置里的 `limits.maxTurnTokens` 更低时以配置为准      |
+| `--max-cost <金额>`     | 本次运行的费用（含子 agent 和压缩）达到这个数就停止；只用于 `-p`，需要配置 `pricing` |
+| `--deny-tool <名字>`    | 拒绝这个工具的所有调用，可重复；任何模式、允许规则都不能放行。名字不存在时拒绝运行   |
+
+限额在一次模型请求结束后检查，所以实际用量可能比限额多出最后一次请求（压缩和子 agent 内部的压缩在完成后才计入）。子 agent 有自己的回合 token 限额，`--max-turn-tokens` 同样收紧它，但它的用量在 `task` 返回后才计入主回合。`ask` 在 `-p` 下无人可答，一律拒绝。
+
+`--json` 的最后一行：
+
+```json
+{
+  "type": "result",
+  "reason": "done",
+  "exitCode": 0,
+  "text": "……",
+  "sessionId": "……",
+  "steps": 2,
+  "usage": { "inputTokens": 20, "outputTokens": 10, "cachedInputTokens": 0 },
+  "cost": 0.01,
+  "currency": "USD",
+  "permissionDenials": 0
+}
+```
+
+`reason` 是 `done`、`length`、`empty`、`max_steps`、`token_budget`、`cost_budget`、`aborted` 或 `error`（此时带 `error: {code, message}`）；没有配置价格时 `cost` 和 `currency` 是 `null`；`permissionDenials` 是本次运行被拒绝的权限请求数。命令行参数本身有错时（解析失败）不输出结果行，只有退出码 2。
+
+退出码：
+
+| 退出码 | 含义                                                                            |
+| ------ | ------------------------------------------------------------------------------- |
+| 0      | 模型自己完成了回合                                                              |
+| 1      | 出错，或回合没有正常完成（`length`、`empty`）                                   |
+| 2      | 用法错误（参数、空提示词、无法应用的限制）                                      |
+| 3      | 被限额停止：`--max-steps`、`--max-turn-tokens`、`--max-cost` 或配置里的对应限额 |
+| 130    | 被中断                                                                          |
+
+交互模式里 `/undo` 把文件恢复到上一回合之前（只恢复文件，对话不变；被 `.gitignore` 忽略的文件不在其内），`/rewind n` 回到第 n 回合之前（恢复文件，并在一个新会话里从那里继续对话；原会话的记录不变，`/resume` 可以回去），`/fork [n]` 只分叉对话、不动文件，`/status` 显示本会话的 token 用量，`/mcp` 显示 MCP 服务器状态。
 
 可选配置，同样写在 `~/.wanli/config.yaml`（项目里的 `.wanli/config.yaml` 不能添加 MCP 服务器）：
 
@@ -55,6 +98,36 @@ mcp:
     remote: # HTTP 服务器
       url: https://example.com/mcp
 ```
+
+### 钩子（hooks）
+
+钩子是你在 `~/.wanli/config.yaml` 里写的命令，harness 在固定时刻运行它：拦住某类工具调用、改完文件后跑 lint、回合结束时记一笔审计。**钩子不在沙箱里运行**：它以你的身份、带着你的环境变量（模型密钥除外）用 `/bin/sh -c` 执行，和你自己在终端里敲这条命令一样，所以只写你信得过的命令。钩子若调用会读取项目内配置或脚本的程序（`npx eslint`、`npm test`、`make` 等），就等于在沙箱外执行仓库里的代码——只在你信任这个仓库时才这样做。项目里的 `.wanli/config.yaml` 不能定义钩子（写了会被忽略并给出警告）。
+
+```yaml
+hooks:
+  PreToolUse: # 工具调用执行之前；可以拦下
+    - command: ~/bin/no-force-push.sh
+      tools: [bash] # 可选，按工具名匹配（支持 glob，如 mcp__*）；不写则对所有工具生效
+      timeoutMs: 5000 # 可选，默认 30000，最大 600000
+  PostToolUse: # 工具调用执行之后；输出会反馈给模型
+    - command: ~/bin/lint-changed.sh
+      tools: [write, edit]
+  UserPromptSubmit: # 你的输入发给模型之前；可以拦下，也可以补充上下文
+    - command: ~/bin/add-branch-info.sh
+  Stop: # 回合结束之后；只做记录，不能改变结果
+    - command: ~/bin/audit.sh
+```
+
+每个钩子从 stdin 收到一个 JSON 对象：`event`、`sessionId`、`cwd`、`projectRoot`，外加 `tool`/`arguments`（工具事件）、`result: {content, isError}`（`PostToolUse`）、`prompt`（`UserPromptSubmit`）、`reason`/`text`（`Stop`）。环境变量里另有 `WANLI_HOOK_EVENT` 和 `WANLI_PROJECT_ROOT`。同一事件的钩子按书写顺序依次运行。
+
+| 事件                           | 退出码 0                                                                            | 退出码 2                    | 其他退出码、超时、输出不合法                            |
+| ------------------------------ | ----------------------------------------------------------------------------------- | --------------------------- | ------------------------------------------------------- |
+| `PreToolUse`                   | 放行；stdout 为空或 `{"decision":"allow"}`；`{"decision":"deny","reason":"…"}` 拦下 | 拦下，stderr 是给模型的理由 | **拦下**（钩子坏了就不执行）                            |
+| `UserPromptSubmit`             | 同上，另可用 `{"feedback":"…"}` 在你的输入后面补充文字                              | 拦下，stderr 显示给你       | **拦下**，这一回合不开始                                |
+| `PostToolUse`                  | stdout 为空，或 `{"feedback":"…"}` 把文字附在工具结果后面给模型                     | 同其他退出码                | stdout 和 stderr 附在工具结果后面给模型（如 lint 报错） |
+| `Stop`（回合被你中断时不运行） | 输出被忽略                                                                          | 同其他退出码                | 给出一条警告                                            |
+
+stdout 只能为空或一个 JSON 对象，出现上表以外的键算输出不合法。钩子只能收紧：它在权限规则和你的审批都放行之后才运行，能拦下一次调用，但不能放行被规则、硬性底线或你拒绝的调用，`{"decision":"allow"}` 只表示“我不反对”。每次钩子运行（命令、退出码、耗时、结果、给模型的文字）都记在会话日志里。
 
 MCP 工具每次调用默认要你批准，可以按“服务器 + 工具”记住；只读模式下拒绝。模型可以用 `task` 工具把一个子任务交给子 agent，在独立的会话里完成后只把结论交回来，权限和沙箱与主对话相同。
 

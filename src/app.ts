@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { createCheckpointer } from './checkpoint/index.ts'
 import { createContextLoader } from './context/index.ts'
+import { HarnessError } from './core/errors.ts'
 import { loadConfig, type Config, type ConfigOverrides, type Paths } from './core/config.ts'
 import { answerUnansweredCalls, runTurn, type RunOptions } from './core/loop.ts'
 import { ToolRegistry } from './core/tool.ts'
@@ -16,6 +17,7 @@ import type {
   SessionStore,
   TurnResult,
 } from './core/types.ts'
+import { createHooks } from './hooks/index.ts'
 import { createProvider } from './llm/index.ts'
 import { connectMcp } from './mcp/index.ts'
 import { createPermissionEngine } from './permissions/index.ts'
@@ -108,11 +110,18 @@ export async function createApp(options: AppOptions): Promise<App> {
       }
     }
     warnings.push(...mcp.notes())
+    // `config.hooks` only ever holds what the user-level file says: `loadConfig` drops the section of a project file.
+    const hooks = createHooks({
+      config: config.hooks,
+      env,
+      hiddenEnv: [config.provider.apiKeyEnv],
+      projectRoot: paths.projectRoot,
+    })
     const baseTools = [
       ...createFsTools({ projectRoot: paths.projectRoot }),
       createBashTool(bashOptions),
       ...mcp.tools,
-    ]
+    ].map((tool) => hooks.wrapTool(tool))
     const tools = new ToolRegistry(baseTools)
     const permissions: PermissionEngine = await createPermissionEngine({
       config: config.permissions,
@@ -137,20 +146,22 @@ export async function createApp(options: AppOptions): Promise<App> {
       : undefined
     if (config.subagents.enabled) {
       tools.register(
-        createTaskTool({
-          config: config.subagents,
-          // Subagents get the tools registered so far, which leaves out the task tool itself.
-          deps: {
-            llm,
-            tools: new ToolRegistry(baseTools),
-            permissions,
-            approver: options.approver,
-            compactor,
-          },
-          maxToolResultChars: config.limits.maxToolResultChars,
-          sessions,
-          createContext: newContext,
-        }),
+        hooks.wrapTool(
+          createTaskTool({
+            config: config.subagents,
+            // Subagents get the tools registered so far, which leaves out the task tool itself.
+            deps: {
+              llm,
+              tools: new ToolRegistry(baseTools),
+              permissions,
+              approver: options.approver,
+              compactor,
+            },
+            maxToolResultChars: config.limits.maxToolResultChars,
+            sessions,
+            createContext: newContext,
+          }),
+        ),
       )
     }
 
@@ -210,8 +221,21 @@ export async function createApp(options: AppOptions): Promise<App> {
         }
         return { files }
       },
-      run(session, input, runOptions) {
-        return runTurn(
+      async run(session, input, runOptions) {
+        const about = { sessionId: session.meta.id, cwd: session.meta.cwd }
+        // Hooks have effects, so the turn must be known to be recordable before the first one runs.
+        if (config.hooks.UserPromptSubmit.length > 0) await session.claim()
+        const submitted = await hooks.userPromptSubmit({
+          ...about,
+          prompt: input,
+          ...(runOptions?.signal !== undefined ? { signal: runOptions.signal } : {}),
+        })
+        // Logged before the user message their feedback becomes part of, and also when the prompt is refused.
+        for (const run of submitted.runs) await session.append({ type: 'hook', run })
+        if (submitted.denied !== undefined) throw new HarnessError('hook_denied', submitted.denied)
+        const added = submitted.runs.flatMap((run) => run.feedback ?? [])
+
+        const result = await runTurn(
           {
             llm,
             tools,
@@ -223,9 +247,24 @@ export async function createApp(options: AppOptions): Promise<App> {
             ...(checkpointer !== undefined ? { checkpointer } : {}),
           },
           session,
-          input,
+          [input, ...added].join('\n\n'),
           runOptions,
         )
+
+        // An interrupted turn runs no Stop hooks: the user asked for everything to stop.
+        const stopped = await hooks.stop({
+          ...about,
+          reason: result.reason,
+          text: result.text,
+          ...(runOptions?.signal !== undefined ? { signal: runOptions.signal } : {}),
+        })
+        for (const run of stopped) {
+          await session.append({ type: 'hook', run })
+          if (run.outcome !== 'ok') {
+            pushOnce(warnings, `Stop hook "${run.command}" failed: ${run.reason ?? 'unknown'}`)
+          }
+        }
+        return result
       },
     }
   } catch (error) {

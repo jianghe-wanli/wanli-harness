@@ -291,6 +291,123 @@ test('a save that fails changes neither the key nor the settings', async () => {
   expect(await api.getSettings()).toEqual(before)
 })
 
+async function openMultiTurn() {
+  let t = T0
+  const now = (): number => t
+  const fake = createFake({
+    now,
+    projects: PROJECTS,
+    sessions: seed('finished', T0),
+    script: scriptFor,
+    pace: 0,
+    elapse: (ms) => (t += ms),
+  })
+  const store = new Store(fake.api, now)
+  await store.init()
+  await store.openSession('s-format')
+  const turn = store.send(
+    '给 format.js 加一个 percent()。先让子 agent 查一下 money() 在哪些地方被调用。',
+  )
+  await answerNext(store, { decision: 'allow' })
+  await answerNext(store, { decision: 'allow' })
+  await turn
+  return { store, ...fake }
+}
+
+test('askUndo opens confirmation without sending session/undo; cancelling sends zero requests', async () => {
+  const { store, control } = await openMultiTurn()
+  const snaps = view(store).snapshots
+  expect(snaps).toHaveLength(2)
+  const oldest = snaps[1]
+  expect(oldest).toMatchObject({ turn: 1, steps: 2, undone: false })
+
+  store.set({ popover: 'session' })
+  store.askUndo(oldest!.steps, oldest)
+  expect(store.state.popover).toBeUndefined()
+  expect(store.state.undoConfirm).toEqual({
+    sessionId: 's-format',
+    steps: 2,
+    turn: 1,
+    ts: oldest!.ts,
+    label: oldest!.label,
+  })
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(0)
+
+  store.cancelUndo()
+  expect(store.state.undoConfirm).toBeUndefined()
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(0)
+  expect(view(store).turns.every((t) => !t.undone)).toBe(true)
+})
+
+test('confirmUndo closes dialog at once and sends session/undo point.steps times', async () => {
+  const { store, control } = await openMultiTurn()
+  const oldest = view(store).snapshots[1]!
+  store.askUndo(oldest.steps, oldest)
+  expect(store.state.undoConfirm?.steps).toBe(2)
+
+  let openDuringRequest: unknown = 'unset'
+  const origRequest = store['api'].request.bind(store['api'])
+  store['api'].request = (async (connId, method, params) => {
+    if (method === 'session/undo' && openDuringRequest === 'unset') {
+      openDuringRequest = store.state.undoConfirm
+    }
+    return origRequest(connId, method, params)
+  }) as (typeof store)['api']['request']
+
+  await store.confirmUndo()
+  expect(openDuringRequest).toBeUndefined()
+  expect(store.state.undoConfirm).toBeUndefined()
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(2)
+  expect(view(store).turns.every((t) => t.undone)).toBe(true)
+  expect(view(store).snapshots.every((s) => s.undone)).toBe(true)
+  expect(view(store).canUndo).toBe(false)
+})
+
+test('single-step undo triggers (turn-end / menu / Ctrl+Z / /undo) confirm before sending session/undo', async () => {
+  const { store, control } = await openMultiTurn()
+
+  await store.send('/undo')
+  expect(store.state.undoConfirm).toMatchObject({ sessionId: 's-format', steps: 1, turn: 2 })
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(0)
+
+  store.cancelUndo()
+  expect(store.state.undoConfirm).toBeUndefined()
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(0)
+
+  store.askUndo(1)
+  expect(store.state.undoConfirm).toMatchObject({ sessionId: 's-format', steps: 1, turn: 2 })
+  await store.confirmUndo()
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(1)
+  expect(view(store).turns[0]?.undone).toBe(false)
+  expect(view(store).turns[1]?.undone).toBe(true)
+  expect(view(store).canUndo).toBe(true)
+})
+
+test('askUndo refuses non-undoable or running sessions and route navigation clears undoConfirm', async () => {
+  const { store, control } = await openMultiTurn()
+  store.askUndo(1)
+  expect(store.state.undoConfirm).toBeDefined()
+  store.goHome()
+  expect(store.state.undoConfirm).toBeUndefined()
+
+  await store.openSession('s-format')
+  const turn = store.send(BUG)
+  await until(() => view(store).approval !== undefined)
+  store.askUndo(1)
+  expect(store.state.undoConfirm).toBeUndefined()
+  await store.abort()
+  await turn
+
+  // Undo all remaining turns and verify askUndo shows a toast without opening the dialog.
+  await store.undo(3)
+  expect(view(store).canUndo).toBe(false)
+  const before = control.calls.filter((c) => c.method === 'session/undo').length
+  store.askUndo(1)
+  expect(store.state.undoConfirm).toBeUndefined()
+  expect(store.state.toast).toBe('没有可以撤销的回合')
+  expect(control.calls.filter((c) => c.method === 'session/undo')).toHaveLength(before)
+})
+
 test('approved command duration matches between a live server turn and reopening the session', async () => {
   let t = T0
   const now = (): number => t
@@ -431,4 +548,103 @@ test('approved command duration matches between a live server turn and reopening
   await store.reconnect()
   expect(rows(store)[0]?.durationMs).toBe(493)
   expect(view(store).commands[0]?.durationMs).toBe(493)
+})
+
+test('askRewind opens confirmation without sending session/fork; cancelling sends nothing', async () => {
+  const { store, control } = await openMultiTurn()
+  const first = view(store).turns[0]
+  expect(first).toMatchObject({ index: 1, restorable: true })
+  expect(first?.forkSeq).toBeTypeOf('number')
+
+  store.askRewind(1)
+  expect(store.state.rewindConfirm).toMatchObject({
+    sessionId: 's-format',
+    turn: 1,
+    forkSeq: first?.forkSeq,
+    user: first?.user,
+    restorable: true,
+    turns: 2,
+  })
+  store.cancelRewind()
+  expect(store.state.rewindConfirm).toBeUndefined()
+  await store.confirmRewind(true)
+  expect(control.calls.filter((c) => c.method === 'session/fork')).toHaveLength(0)
+})
+
+test('a confirmed rewind restores files, opens the fork and leaves the first session as it was', async () => {
+  const { store, control } = await openMultiTurn()
+  const second = view(store).turns[1]
+  const before = structuredClone(store.current()?.state.log)
+  store.askRewind(2)
+  await store.confirmRewind(true)
+
+  expect(control.calls.filter((c) => c.method === 'session/fork').map((c) => c.params)).toEqual([
+    { uptoSeq: second?.forkSeq, restoreFiles: true },
+  ])
+  const fork = store.current()
+  expect(fork?.summary.meta.id).not.toBe('s-format')
+  expect(fork?.summary.meta.parentId).toBe('s-format')
+  expect(fork?.state.view.turns.map((t) => t.index)).toEqual([1])
+  expect(store.state.drafts[fork?.summary.meta.id ?? '']).toBe(second?.user)
+  expect(store.state.toast).toContain('已回退到回合 2 之前')
+  expect(store.state.busy).toBeUndefined()
+  expect(store.state.sessions['p-cart']?.some((s) => s.meta.id === fork?.summary.meta.id)).toBe(
+    true,
+  )
+
+  // The first session is still there; its log only grew by the restore the rewind did.
+  await store.openSession('s-format')
+  const after = store.current()?.state.log ?? []
+  expect(after.slice(0, before?.length)).toEqual(before)
+  expect(after.slice(before?.length).map((e) => e.type)).toEqual(['restore', 'message'])
+  expect(view(store).turns).toHaveLength(2)
+})
+
+test('a confirmed fork keeps the conversation before the turn and touches no file', async () => {
+  const { store, control } = await openMultiTurn()
+  const before = structuredClone(store.current()?.state.log)
+  const cut = view(store).turns[1]?.forkSeq
+  store.askRewind(2)
+  await store.confirmRewind(false)
+
+  expect(control.calls.find((c) => c.method === 'session/fork')?.params).toEqual({ uptoSeq: cut })
+  expect(store.state.toast).toContain('文件保持现状')
+  expect(view(store).turns).toHaveLength(1)
+  await store.openSession('s-format')
+  expect(store.current()?.state.log).toEqual(before)
+})
+
+test('a turn after one without a checkpoint cannot restore files, only fork', async () => {
+  const { store, control } = await openMultiTurn()
+  const live = store.current()
+  if (!live) throw new Error('no session')
+  // A third turn the harness could take no checkpoint for.
+  store['dispatch']('s-format', {
+    type: 'appended',
+    events: [
+      {
+        seq: (live.state.log.at(-1)?.seq ?? 0) + 1,
+        ts: new Date(T0).toISOString(),
+        type: 'message',
+        message: { role: 'user', content: '再来一次' },
+      },
+    ],
+  })
+  expect(view(store).turns.map((t) => t.restorable)).toEqual([false, false, false])
+  store.askRewind(2)
+  expect(store.state.rewindConfirm).toMatchObject({ turn: 2, restorable: false })
+  await store.confirmRewind(true)
+  expect(control.calls.filter((c) => c.method === 'session/fork')).toHaveLength(0)
+})
+
+test('a refused rewind is reported in the session and nothing is opened', async () => {
+  const { store } = await openMultiTurn()
+  store['api'].request = (async () => {
+    throw new Error('The files cannot be put back: disk full.')
+  }) as (typeof store)['api']['request']
+  store.askRewind(1)
+  await store.confirmRewind(true)
+  expect(store.current()?.summary.meta.id).toBe('s-format')
+  expect(store.state.busy).toBeUndefined()
+  expect(store.current()?.state.error).toContain('回退失败：The files cannot be put back')
 })

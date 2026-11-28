@@ -12,6 +12,7 @@ import {
 import { DEFAULT_CONFIG } from './config.ts'
 import { ContextOverflowError } from './errors.ts'
 import { EMPTY_REPLY_REMINDER, runTurn, type LoopDeps } from './loop.ts'
+import { estimateTokens } from './tokens.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from './tool.ts'
 import type { AgentEvent, Compactor, Message, PermissionVerdict, Tool, ToolCall } from './types.ts'
 
@@ -205,6 +206,59 @@ describe('runTurn', () => {
     const content = toolMessages(session.messages())[0]!.content
     expect(content).toContain('characters truncated')
     expect(content.endsWith(`\n\n${note}`)).toBe(true)
+  })
+
+  it('logs the hook runs a tool reports and shows the model exactly their feedback', async () => {
+    const feedback = `lint: ${'e'.repeat(300)}`
+    const hooked: Tool = {
+      ...echo,
+      execute: async () => ({
+        content: 'x'.repeat(500),
+        hooks: [
+          {
+            event: 'PreToolUse',
+            command: 'guard',
+            tool: 'echo',
+            exitCode: 0,
+            durationMs: 1,
+            outcome: 'ok',
+          },
+          {
+            event: 'PostToolUse',
+            command: 'lint',
+            tool: 'echo',
+            exitCode: 1,
+            durationMs: 2,
+            outcome: 'failed',
+            feedback,
+          },
+        ],
+      }),
+    }
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }],
+      {
+        tools: new ToolRegistry([hooked]),
+        limits: { ...DEFAULT_CONFIG.limits, maxToolResultChars: 100 },
+      },
+    )
+    await run('go')
+
+    const content = toolMessages(session.messages())[0]!.content
+    expect(content).toContain('characters truncated')
+    expect(content.endsWith(`\n\n${feedback}`)).toBe(true)
+    const events = session.events()
+    const logged = events.filter((event) => event.type === 'hook')
+    expect(
+      logged.map((event) => [event.run.command, event.toolCallId, event.run.feedback]),
+    ).toEqual([
+      ['guard', 'c1', undefined],
+      ['lint', 'c1', feedback],
+    ])
+    const result = events.findIndex(
+      (event) => event.type === 'message' && event.message.role === 'tool',
+    )
+    expect(events.findLastIndex((event) => event.type === 'hook')).toBeLessThan(result)
   })
 
   it('does not run tool calls cut off by the output limit and lets the model retry', async () => {
@@ -491,6 +545,155 @@ describe('runTurn', () => {
   it('rethrows context overflow when nothing can be compacted', async () => {
     const { run } = setup([{ error: new ContextOverflowError() }])
     await expect(run('go')).rejects.toBeInstanceOf(ContextOverflowError)
+  })
+})
+
+describe('runTurn after a restart', () => {
+  type Seen = Parameters<Compactor['shouldCompact']>[0]
+
+  /** Decides like the session compactor: measured tokens when given, else the character estimate. */
+  function watching(threshold: number) {
+    const seen: Seen[] = []
+    const decisions: boolean[] = []
+    const compactor: Compactor = {
+      shouldCompact(input) {
+        seen.push(input)
+        const tokens =
+          input.lastUsage !== undefined
+            ? input.lastUsage.inputTokens + input.lastUsage.outputTokens
+            : estimateTokens(input.messages)
+        decisions.push(tokens > threshold)
+        return false
+      },
+      compact: async () => undefined,
+    }
+    return { compactor, seen, decisions }
+  }
+
+  /** A Chinese conversation the provider counted at 3,587 input tokens; the estimate says about 2,000. */
+  async function chineseSession(): Promise<MemorySession> {
+    const session = new MemorySession()
+    await session.append({
+      type: 'message',
+      message: { role: 'user', content: '请为调度服务写一份设计文档。' },
+    })
+    await session.append({
+      type: 'message',
+      message: { role: 'assistant', content: '调度服务的设计要点如下。'.repeat(660) },
+    })
+    await session.append({
+      type: 'usage',
+      usage: { inputTokens: 3587, outputTokens: 163 },
+      model: 'scripted-model',
+    })
+    return session
+  }
+
+  function resume(session: MemorySession, compactor: Compactor, model = 'scripted-model') {
+    const llm = Object.assign(new ScriptedLLM([{ text: '好的' }]), { model })
+    const deps: LoopDeps = {
+      llm,
+      tools: new ToolRegistry([echo]),
+      permissions: new StaticPermissions('allow'),
+      approver: staticApprover({ decision: 'allow' }),
+      context: noContext,
+      compactor,
+      limits: { ...DEFAULT_CONFIG.limits },
+    }
+    return runTurn(deps, session, '继续')
+  }
+
+  it('decides the first compaction check of a resumed Chinese session from the logged usage', async () => {
+    const session = await chineseSession()
+    const estimate = estimateTokens(session.messages())
+    expect(estimate).toBeLessThan(2100)
+    const { compactor, seen, decisions } = watching(3000)
+
+    await resume(session, compactor)
+
+    // 3,587 in + 163 out measured before the restart, plus the estimate of the new user message.
+    expect(seen[0]?.lastUsage).toEqual({ inputTokens: 3587 + 5, outputTokens: 163 })
+    expect(decisions[0]).toBe(true)
+  })
+
+  it('counts messages logged after the last measurement', async () => {
+    const session = await chineseSession()
+    const { compactor, seen } = watching(3000)
+    const llm = new ScriptedLLM([{ text: 'ok' }])
+    const deps: LoopDeps = {
+      llm,
+      tools: new ToolRegistry([echo]),
+      permissions: new StaticPermissions('allow'),
+      approver: staticApprover({ decision: 'allow' }),
+      context: noContext,
+      compactor,
+      limits: { ...DEFAULT_CONFIG.limits },
+    }
+
+    await runTurn(deps, session, 'x'.repeat(40_000))
+
+    expect(seen[0]?.lastUsage?.inputTokens).toBe(3587 + 10_004)
+  })
+
+  it('falls back to the estimate when a compaction followed the last measurement', async () => {
+    const session = await chineseSession()
+    await session.append({
+      type: 'usage',
+      usage: { inputTokens: 900, outputTokens: 400 },
+      model: 'scripted-model',
+      source: 'compaction',
+    })
+    await session.append({ type: 'compaction', summary: '摘要', firstKeptSeq: 4, tokensBefore: 1 })
+    const { compactor, seen, decisions } = watching(3000)
+
+    await resume(session, compactor)
+
+    expect(seen[0]?.lastUsage).toBeUndefined()
+    expect(decisions[0]).toBe(false)
+  })
+
+  it('ignores usage of summary requests and nested runs', async () => {
+    const session = await chineseSession()
+    await session.append({
+      type: 'usage',
+      usage: { inputTokens: 1, outputTokens: 1 },
+      model: 'scripted-model',
+      source: 'subagent',
+    })
+    await session.append({
+      type: 'usage',
+      usage: { inputTokens: 2, outputTokens: 2 },
+      model: 'scripted-model',
+      source: 'compaction',
+    })
+    const { compactor, seen } = watching(3000)
+
+    await resume(session, compactor)
+
+    expect(seen[0]?.lastUsage).toEqual({ inputTokens: 3587 + 5, outputTokens: 163 })
+  })
+
+  it('does not trust a measurement made by another model', async () => {
+    const session = await chineseSession()
+    const { compactor, seen } = watching(3000)
+
+    await resume(session, compactor, 'other-model')
+
+    expect(seen[0]?.lastUsage).toBeUndefined()
+  })
+
+  it('still estimates in a session with no measurement, and uses each response within a turn', async () => {
+    const { compactor, seen } = watching(3000)
+    const { run } = setup([{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'done' }], {
+      compactor,
+    })
+
+    await run('go')
+
+    expect(seen.map((input) => input.lastUsage)).toEqual([
+      undefined,
+      { inputTokens: 10, outputTokens: 5 },
+    ])
   })
 })
 

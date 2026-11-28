@@ -312,6 +312,8 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
         e.isComposing ||
         store.state.settingsOpen ||
         store.state.searchOpen ||
+        store.state.undoConfirm ||
+        store.state.rewindConfirm ||
         store.state.popover
       )
         return
