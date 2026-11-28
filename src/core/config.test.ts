@@ -72,6 +72,18 @@ describe('loadConfig', () => {
     expect(warnings).toHaveLength(4)
   })
 
+  it('takes sandbox.readableRoots from the user file and never from the project file', () => {
+    const { project, env } = workspace({
+      user: 'sandbox:\n  readableRoots: [/mnt/d/shared]\n',
+      project: 'sandbox:\n  readableRoots: [/mnt/c, /home]\n',
+    })
+    const { config, warnings } = loadConfig({ cwd: project, env })
+
+    expect(config.sandbox.readableRoots).toEqual(['/mnt/d/shared'])
+    expect(warnings).toEqual([expect.stringContaining('sandbox.readableRoots: ignored')])
+    expect(DEFAULT_CONFIG.sandbox.readableRoots).toEqual([])
+  })
+
   it('keeps user allow rules and orders user rules before project rules', () => {
     const { project, env } = workspace({
       user: 'permissions:\n  rules:\n    - { action: allow, kind: exec, match: "git status" }\n',
