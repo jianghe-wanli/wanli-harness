@@ -17,6 +17,9 @@ export interface TurnPoint {
   input: string
 }
 
+// How the note `App.undo` logs after a restore begins; an undo that put no file back logs none.
+const UNDO_NOTE_HEAD = 'The user undid the file changes of your last turn'
+
 /**
  * The turns a person started, oldest first. User messages the harness wrote
  * itself (the note after an undo, the reminder after an empty reply) start no turn.
@@ -28,7 +31,7 @@ export function turnPoints(events: readonly SessionEvent[]): TurnPoint[] {
     if (
       event.type === 'message' &&
       event.message.role === 'user' &&
-      previous?.type !== 'restore' &&
+      !(previous?.type === 'restore' && event.message.content.startsWith(UNDO_NOTE_HEAD)) &&
       event.message.content !== EMPTY_REPLY_REMINDER
     ) {
       const checkpointSeq =
@@ -56,6 +59,14 @@ export function restoreProblem(
   events: readonly SessionEvent[],
   uptoSeq: number,
 ): string | undefined {
+  // An undo logged after the fork point that reached back before it: the fork would
+  // keep the conversation of turns whose file changes are gone and stay gone.
+  const undone = events.some(
+    (event) => event.type === 'restore' && event.seq > uptoSeq && event.checkpointSeq <= uptoSeq,
+  )
+  if (undone) {
+    return 'the file changes of a turn before that point were undone later, and an undo cannot be taken back'
+  }
   const missing = turnPoints(events).filter(
     (turn) => turn.seq > uptoSeq && turn.checkpointSeq === undefined,
   )

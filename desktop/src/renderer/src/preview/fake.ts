@@ -510,6 +510,15 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
           const cut = params.uptoSeq ?? Number.POSITIVE_INFINITY
           let files: string[] | null = null
           if (params.restoreFiles === true) {
+            if (
+              source.events.some(
+                (e) => e.type === 'restore' && e.seq > cut && e.checkpointSeq <= cut,
+              )
+            ) {
+              throw new Error(
+                'The files cannot be put back: the file changes of a turn before that point were undone later. Nothing was changed; the conversation alone can still be forked.',
+              )
+            }
             let checkpoint: SessionEvent | undefined
             for (const e of source.events) {
               if (e.type === 'checkpoint' && e.turnStart) checkpoint = e

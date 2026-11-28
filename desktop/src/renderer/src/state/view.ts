@@ -154,6 +154,7 @@ export interface Overlay {
 }
 
 const EMPTY_REMINDER_HEAD = 'Your last reply had no text and no tool call.'
+const UNDO_NOTE_HEAD = 'The user undid the file changes of your last turn'
 
 function parseArgs(raw: string): Record<string, unknown> {
   try {
@@ -506,7 +507,8 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
         const message = event.message
         if (message.role === 'user') {
           // Two user messages are written by the harness, not typed by the person.
-          const undoNote = previous?.type === 'restore'
+          const undoNote =
+            previous?.type === 'restore' && message.content.startsWith(UNDO_NOTE_HEAD)
           const reminder =
             lastAssistantEmpty &&
             !reminded &&
@@ -733,7 +735,12 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
     const turn = turns[i]
     if (!turn) continue
     restorable = restorable && turn.checkpointSeq !== undefined
-    turn.restorable = restorable && turn.forkSeq !== undefined
+    const cut = turn.forkSeq
+    // An undo after this point that reached back before it cannot be taken back.
+    const undone =
+      cut !== undefined &&
+      log.some((e) => e.type === 'restore' && e.seq > cut && e.checkpointSeq <= cut)
+    turn.restorable = restorable && cut !== undefined && !undone
   }
 
   const files: FileChange[] = []

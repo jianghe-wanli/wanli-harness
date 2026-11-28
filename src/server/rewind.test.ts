@@ -43,12 +43,47 @@ describe('turnPoints', () => {
       user(EMPTY_REPLY_REMINDER),
       assistant('two'),
       { type: 'restore', checkpointSeq: 2, files: ['a.txt'] },
-      user('The files were restored.'),
+      user('The user undid the file changes of your last turn: the files it changed are back.'),
     ])
     expect(turnPoints(events)).toEqual([
       { index: 1, seq: 3, cut: 1, checkpointSeq: 2, input: 'first' },
       { index: 2, seq: 5, cut: 4, input: 'second' },
     ])
+  })
+
+  it('counts a prompt typed right after an undo that put no file back', async () => {
+    const events = await log([
+      { type: 'message', message: { role: 'system', content: 'system' } },
+      turnStart('c1'),
+      user('first'),
+      assistant('one'),
+      { type: 'restore', checkpointSeq: 1, files: [] },
+      user('typed with no checkpoint'),
+      assistant('two'),
+    ])
+    expect(turnPoints(events).map((t) => t.input)).toEqual(['first', 'typed with no checkpoint'])
+    expect(restoreProblem(events, 0)).toContain('turn 2')
+  })
+
+  it('refuses when a turn the fork keeps was undone after the fork point', async () => {
+    const events = await log([
+      turnStart('c1'),
+      user('first'),
+      assistant('one'),
+      turnStart('c2'),
+      user('second'),
+      assistant('two'),
+      turnStart('c3'),
+      user('third'),
+      assistant('three'),
+      { type: 'restore', checkpointSeq: 3, files: ['a.txt'] },
+      user('The user undid the file changes of your last turn: files are back.'),
+    ])
+    // Before turn 3 keeps turn 2, whose changes the undo took back.
+    expect(restoreProblem(events, 5)).toContain('undone later')
+    // Before turn 2 keeps nothing that was undone.
+    expect(restoreProblem(events, 2)).toBeUndefined()
+    expect(turnPoints(events)).toHaveLength(3)
   })
 
   it('names the turns whose changes cannot be undone', async () => {
