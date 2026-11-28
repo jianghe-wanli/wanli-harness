@@ -62,6 +62,8 @@ export interface ChatRequest {
   messages: Message[]
   tools?: ToolSpec[]
   signal?: AbortSignal
+  /** Output-token limit for this request; absent means the provider's configured limit. */
+  maxOutputTokens?: number
 }
 
 export type ChatDelta = { type: 'text'; text: string } | { type: 'reasoning'; text: string }
@@ -79,6 +81,8 @@ export interface LLMProvider {
   readonly model: string
   /** Total context window in tokens. */
   readonly contextWindow: number
+  /** Output-token limit of a request that sets none of its own; absent when the provider does not say. */
+  readonly maxOutputTokens?: number
   /**
    * One model request. Streams text/reasoning through `onDelta` and resolves
    * with the complete message. Retries transient failures internally.
@@ -264,6 +268,12 @@ export interface SummaryRequestRecord {
   overflows: number
   /** Context window the segment was sized for. */
   contextWindow: number
+  /**
+   * Set when this records the second sending of a request: the first reply hit
+   * the output limit without any text and is recorded on its own usage event;
+   * the same messages were sent again with this limit.
+   */
+  retryMaxOutputTokens?: number
 }
 
 export type SessionEventBody =
@@ -278,6 +288,11 @@ export type SessionEventBody =
        * without a source measure how full the context of this session is.
        */
       source?: 'compaction' | 'subagent'
+      /**
+       * Only with `source: 'compaction'`, on a summary request whose reply held
+       * no summary: no `compaction` or `compaction_part` event follows to record it.
+       */
+      request?: SummaryRequestRecord
     }
   | {
       type: 'permission'

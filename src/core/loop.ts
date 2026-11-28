@@ -1,6 +1,6 @@
 import type { LimitsConfig } from './config.ts'
 import { ContextOverflowError, errorMessage } from './errors.ts'
-import { addUsage, emptyUsage } from './tokens.ts'
+import { addUsage, emptyUsage, estimateTokens } from './tokens.ts'
 import type { ToolRegistry } from './tool.ts'
 import type {
   AgentEvent,
@@ -137,6 +137,7 @@ export async function runTurn(
   await answerUnansweredCalls(session)
   await checkpoint('turnStart')
   await session.append({ type: 'message', message: { role: 'user', content: input } })
+  lastUsage = usageFromLog(session, deps.llm.model)
 
   while (steps < deps.limits.maxSteps) {
     if (signal.aborted) return finish('aborted')
@@ -332,6 +333,31 @@ export async function answerUnansweredCalls(session: Session): Promise<void> {
       message: { role: 'tool', toolCallId: call.id, name: call.name, content: LOST, isError: true },
     })
   }
+}
+
+/**
+ * What the provider last measured for this conversation, plus an estimate of
+ * the messages logged since. A turn starts without a response of its own, and
+ * the character estimate alone runs far below the real count for CJK text.
+ * `undefined` when the measurement no longer describes the context: a
+ * compaction followed it, or another model made it.
+ */
+function usageFromLog(session: Session, model: string): Usage | undefined {
+  const events = session.events()
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event === undefined || event.type === 'compaction') return undefined
+    if (event.type !== 'usage' || event.source !== undefined) continue
+    if (event.model !== model) return undefined
+    const later = events
+      .slice(index + 1)
+      .flatMap((each) => (each.type === 'message' ? [each.message] : []))
+    return {
+      inputTokens: event.usage.inputTokens + estimateTokens(later),
+      outputTokens: event.usage.outputTokens,
+    }
+  }
+  return undefined
 }
 
 /** Keeps the log well-formed when anything around a tool call throws. */
