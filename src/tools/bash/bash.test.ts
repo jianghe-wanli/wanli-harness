@@ -280,6 +280,7 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
     network: false,
     writableRoots: [],
     readableRoots: [],
+    allowedDomains: [],
   }
 
   function fakeBwrap(script: string): string {
@@ -382,7 +383,13 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
   it('refuses in read-only mode too', async () => {
     await expectRefused(
       {
-        sandbox: { mode: 'read-only', network: true, writableRoots: [], readableRoots: [] },
+        sandbox: {
+          mode: 'read-only',
+          network: true,
+          writableRoots: [],
+          readableRoots: [],
+          allowedDomains: [],
+        },
         bwrapPath: join(tempDir(), 'no-bwrap-here'),
       },
       /not installed/,
@@ -403,6 +410,7 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
           network: false,
           writableRoots: ['relative/dir'],
           readableRoots: [],
+          allowedDomains: [],
         },
         bwrapPath: fakeBwrap(passthrough),
       },
@@ -420,6 +428,7 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
           network: false,
           writableRoots: [home],
           readableRoots: [],
+          allowedDomains: [],
         },
         bwrapPath: fakeBwrap(passthrough),
       },
@@ -437,6 +446,7 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
           network: false,
           writableRoots: [join(root, '.wanli', 'skills')],
           readableRoots: [],
+          allowedDomains: [],
         },
         platform: 'linux',
         bwrapPath: fakeBwrap(passthrough),

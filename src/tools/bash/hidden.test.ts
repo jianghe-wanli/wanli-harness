@@ -15,6 +15,7 @@ const workspaceWrite: SandboxConfig = {
   network: false,
   writableRoots: [],
   readableRoots: [],
+  allowedDomains: [],
 }
 
 const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))

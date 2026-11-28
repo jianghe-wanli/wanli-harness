@@ -12,9 +12,18 @@ import {
   requireString,
 } from '../../core/tool.ts'
 import type { Tool, ToolResult } from '../../core/types.ts'
+import { describeActivity, type EgressHooks } from './egress.ts'
+import { networkMode } from './network.ts'
 import { OutputCollector, type CollectedOutput } from './output.ts'
 import { runProcess, type RunOutcome } from './run.ts'
-import type { SandboxBackend, SandboxLayout, SandboxProbe, SandboxRequest } from './backend.ts'
+import type {
+  SandboxBackend,
+  SandboxLayout,
+  SandboxNetwork,
+  SandboxProbe,
+  SandboxRequest,
+} from './backend.ts'
+import type { NetworkActivity } from './egress.ts'
 
 export interface BashToolOptions {
   bash: BashConfig
@@ -37,6 +46,8 @@ export interface BashToolOptions {
   bwrapPath?: string
   /** Host platform; defaults to `process.platform`. */
   platform?: NodeJS.Platform
+  /** Replaces the allowlist proxy's name resolution and outgoing connections, for tests. */
+  egress?: EgressHooks
 }
 
 export interface SandboxStatus {
@@ -46,6 +57,8 @@ export interface SandboxStatus {
   backend: string
   /** Why the sandbox is inactive or unavailable, when it is. */
   reason?: string
+  /** Why commands have no network although `sandbox.allowedDomains` asks for the allowlist proxy. */
+  networkUnavailable?: string
 }
 
 interface BashArgs {
@@ -102,6 +115,19 @@ function sandboxRequest(options: BashToolOptions, spillDir?: string): SandboxReq
 const HIDDEN_NOTE =
   'Credentials in the home directory (such as `~/.ssh`) are hidden, so commands that need them fail: ask the user to run those.'
 
+const MAX_LISTED_DOMAINS = 30
+
+function describeNetwork(sandbox: SandboxConfig): string {
+  const mode = networkMode(sandbox)
+  if (mode === 'full') return ''
+  if (mode === 'off') return ', and there is no network access'
+  const entries = sandbox.allowedDomains.filter((entry) => typeof entry === 'string')
+  const listed = entries.slice(0, MAX_LISTED_DOMAINS).join(', ')
+  const more =
+    entries.length > MAX_LISTED_DOMAINS ? ` and ${entries.length - MAX_LISTED_DOMAINS} more` : ''
+  return `, and the network is limited to HTTP and HTTPS (ports 80 and 443) through a proxy, set in \`HTTP_PROXY\`/\`HTTPS_PROXY\`, that only reaches these hosts: ${listed}${more}. Anything else (other hosts, other protocols such as SSH, programs that ignore the proxy variables) has no network; ask the user to add a needed domain to \`sandbox.allowedDomains\` in the user config`
+}
+
 function describe(options: BashToolOptions): string {
   const { sandbox } = options
   const lines = [
@@ -111,13 +137,13 @@ function describe(options: BashToolOptions): string {
   ]
   if (sandbox.mode === 'workspace-write') {
     lines.push(
-      `Sandboxed: only the project directory and /tmp are writable (/tmp is private and discarded after each call; \`.wanli\` is read-only)${sandbox.network ? '' : ', and there is no network access'}.`,
+      `Sandboxed: only the project directory and /tmp are writable (/tmp is private and discarded after each call; \`.wanli\` is read-only)${describeNetwork(sandbox)}.`,
       'Git commits, branches and checkouts work, but `.git/config` and `.git/hooks` are read-only: ask the user to run commands that change them (`git config`, `git remote add`, setting an upstream with `git push -u` or `git branch -u`, `git init` in an existing repository).',
       HIDDEN_NOTE,
     )
   } else if (sandbox.mode === 'read-only') {
     lines.push(
-      `Sandboxed read-only: only /tmp is writable (private, discarded after each call)${sandbox.network ? '' : ', and there is no network access'}. Use the write and edit tools to change files.`,
+      `Sandboxed read-only: only /tmp is writable (private, discarded after each call)${describeNetwork(sandbox)}. Use the write and edit tools to change files.`,
       HIDDEN_NOTE,
     )
   }
@@ -215,6 +241,8 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
         env: commandEnv(options),
       }
 
+      let network: SandboxNetwork | undefined
+      let networkOff: string | undefined
       if (sandboxed) {
         const request = sandboxRequest(options, dir)
         if (!probed) {
@@ -222,28 +250,38 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
           if (!result.ok) return failure(sandboxUnavailable(result.reason))
           probed = true
         }
-        const wrapped = backend.wrap(request, ctx.cwd, command)
+        const wrapped = await backend.wrap(request, ctx.cwd, command)
         if (!wrapped.ok) return failure(sandboxUnavailable(wrapped.reason))
         command = { file: wrapped.file, args: wrapped.args, env: wrapped.env }
+        network = wrapped.network
+        networkOff = wrapped.networkOff
       }
 
       const output = new OutputCollector(maxOutputChars, () =>
         join(dir, `output-${Date.now()}-${randomBytes(4).toString('hex')}.log`),
       )
-      const outcome = await runProcess({
-        file: command.file,
-        args: command.args,
-        cwd: ctx.cwd,
-        env: command.env,
-        timeoutMs: args.timeoutMs,
-        killGraceMs,
-        signal: ctx.signal,
-        output,
-      })
+      let outcome: RunOutcome
+      let activity: NetworkActivity[] = []
+      try {
+        outcome = await runProcess({
+          file: command.file,
+          args: command.args,
+          cwd: ctx.cwd,
+          env: command.env,
+          timeoutMs: args.timeoutMs,
+          killGraceMs,
+          signal: ctx.signal,
+          output,
+        })
+      } finally {
+        if (network !== undefined) activity = await network.finish()
+      }
       return report(outcome, output.finish(), {
         timeoutMs: args.timeoutMs,
         maxTimeoutMs,
         sandboxed,
+        activity,
+        ...(networkOff !== undefined ? { networkOff } : {}),
       })
     },
   })
@@ -258,7 +296,13 @@ export async function backendStatus(
     return { active: false, backend: 'none', reason: 'sandbox.mode is off' }
   }
   const result = await backend.probe(sandboxRequest(options))
-  if (result.ok) return { active: true, backend: backend.name }
+  if (result.ok) {
+    return {
+      active: true,
+      backend: backend.name,
+      ...(result.networkOff !== undefined ? { networkUnavailable: result.networkOff } : {}),
+    }
+  }
   return { active: false, backend: 'none', reason: result.reason }
 }
 
@@ -270,10 +314,20 @@ function sandboxUnavailable(reason: string): string {
   return `The command was not run: the sandbox is required but unavailable: ${reason} Do not retry; tell the user.`
 }
 
+function networkOffNote(reason: string): string {
+  return `This command had no network: \`sandbox.allowedDomains\` is set, but the allowlist proxy could not be used (${reason.replace(/\.$/, '')}). Do not work around it; tell the user.`
+}
+
 function report(
   outcome: RunOutcome,
   output: CollectedOutput,
-  info: { timeoutMs: number; maxTimeoutMs: number; sandboxed: boolean },
+  info: {
+    timeoutMs: number
+    maxTimeoutMs: number
+    sandboxed: boolean
+    activity?: NetworkActivity[]
+    networkOff?: string
+  },
 ): ToolResult {
   if (outcome.spawnError !== undefined) {
     return failure(`Could not start bash: ${outcome.spawnError}. The command was not run.`)
@@ -325,6 +379,10 @@ function report(
   } else {
     notes.push(`Killed by signal ${outcome.signal ?? 'unknown'}.`)
   }
+
+  const reached = describeActivity(info.activity ?? [])
+  if (reached !== undefined) notes.push(reached)
+  if (info.networkOff !== undefined) notes.push(networkOffNote(info.networkOff))
 
   const body = output.text === '' ? '(no output)' : output.text.replace(/\n+$/, '')
   return { content: `${body}\n\n[${notes.join('\n')}]`, ...(ok ? {} : { isError: true }) }

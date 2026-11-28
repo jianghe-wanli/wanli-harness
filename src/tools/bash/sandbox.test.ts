@@ -22,6 +22,7 @@ const workspaceWrite: SandboxConfig = {
   network: false,
   writableRoots: [],
   readableRoots: [],
+  allowedDomains: [],
 }
 
 // One real probe decides whether this host can run bubblewrap at all.
