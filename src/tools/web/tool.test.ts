@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
-import { connect, type AddressInfo, type Socket } from 'node:net'
+import { connect, createServer as createNetServer, type AddressInfo, type Socket } from 'node:net'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Decision, PermissionRequest, Tool, ToolContext } from '../../core/types.ts'
@@ -369,6 +369,39 @@ describe('fetch hard floor', () => {
   })
 })
 
+describe('fetch protocol switches', () => {
+  it('reports a 101 reply instead of waiting forever', async () => {
+    const sockets: Socket[] = []
+    const server = createNetServer((socket) => {
+      sockets.push(socket)
+      socket.once('data', () => {
+        socket.write(
+          'HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n',
+        )
+      })
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    const port = (server.address() as AddressInfo).port
+    const [tool] = createWebTools({
+      timeoutMs: 5000,
+      hooks: {
+        lookup: async () => [{ address: PUBLIC, family: 4 }],
+        dial: () =>
+          new Promise<Socket>((done, fail) => {
+            const socket = connect({ host: '127.0.0.1', port })
+            socket.once('connect', () => done(socket))
+            socket.once('error', fail)
+          }),
+      },
+    })
+    const result = await run(tool as Tool, { url: 'http://docs.example.test/' })
+    for (const socket of sockets) socket.destroy()
+    server.close()
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain('HTTP 101')
+  })
+})
+
 describe('fetch redirects', () => {
   const redirecting: Handler = (request, response) => {
     const url = new URL(request.url ?? '/', 'http://x')
@@ -396,6 +429,27 @@ describe('fetch redirects', () => {
     expect(result.content).toContain(`Redirected from: ${go('/moved')}`)
     expect(result.content).toContain('landed on docs.example.test/moved')
     expect(dialed).toHaveLength(2)
+  })
+
+  it('keeps the whole result under the cap when the redirect URLs are long', async () => {
+    const hop = (n: number): string => `/hop?n=${n}&pad=${'p'.repeat(1500)}`
+    const handler: Handler = (request, response) => {
+      const n = Number(new URL(request.url ?? '/', 'http://x').searchParams.get('n') ?? '0')
+      if (n < 4) {
+        response.writeHead(302, { location: hop(n + 1) })
+        response.end()
+        return
+      }
+      response.writeHead(200, { 'content-type': 'text/plain' })
+      response.end('z'.repeat(40_000))
+    }
+    const { tool } = await world(handler, dns, { maxResultChars: 10_000 })
+    const result = await run(tool, { url: `http://docs.example.test${hop(0)}`, max_length: 9000 })
+    expect(result.isError).toBe(false)
+    expect(result.content.length).toBeLessThanOrEqual(10_000)
+    const shown = /Showing the first (\d+) of 40000/.exec(result.content)
+    expect(result.content).toContain('z'.repeat(Number(shown?.[1])))
+    expect(result.content).toMatch(/--- end of fetched content [0-9a-f]{8} ---$/)
   })
 
   it('stops at a redirect to a host nobody approved, without contacting it', async () => {
