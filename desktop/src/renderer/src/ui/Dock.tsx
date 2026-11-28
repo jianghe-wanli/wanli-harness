@@ -263,6 +263,8 @@ function describe(
         code: `${request.server}/${request.name}`,
         more: request.arguments,
       }
+    case 'fetch':
+      return { verb: '访问网页', code: request.host, more: request.url }
   }
 }
 
@@ -275,6 +277,8 @@ function explain(request: PermissionRequest, mode: PermissionMode): string {
       return `${where}执行命令前需要你确认。批准之前不会运行。`
     case 'mcp':
       return `${where}调用 MCP 工具前需要你确认。参数会发送给这个 MCP 服务器。`
+    case 'fetch':
+      return `${where}访问网页前需要你确认。完整的网址会发送给 ${request.host}，返回的内容不可信。`
     case 'read':
       return `${where}读取这个位置前需要你确认。`
   }

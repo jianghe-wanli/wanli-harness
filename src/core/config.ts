@@ -30,10 +30,10 @@ export type PermissionMode = 'default' | 'accept-edits' | 'read-only' | 'yolo'
 export interface PermissionRule {
   action: Decision
   /** Restricts the rule to one request kind. */
-  kind?: 'read' | 'write' | 'exec' | 'mcp'
+  kind?: 'read' | 'write' | 'exec' | 'mcp' | 'fetch'
   /** Restricts the rule to one tool name. */
   tool?: string
-  /** Glob over the absolute path (read/write), the command line (exec) or `<server>/<tool name>` (mcp). */
+  /** Glob over the absolute path (read/write), the command line (exec), `<server>/<tool name>` (mcp) or the host (fetch). */
   match: string
 }
 
@@ -449,7 +449,7 @@ function parseRules(raw: unknown, where: string): PermissionRule[] {
     if (object.kind !== undefined) {
       rule.kind = coerce(
         object.kind,
-        ['read', 'write', 'exec', 'mcp'],
+        ['read', 'write', 'exec', 'mcp', 'fetch'],
         `${at}.kind`,
       ) as PermissionRule['kind']
     }

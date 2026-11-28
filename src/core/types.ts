@@ -101,6 +101,8 @@ export type PermissionRequest =
   | { kind: 'exec'; tool: string; command: string; cwd: string }
   /** A call to tool `name` of the MCP server `server`. `arguments` is the JSON text of the call, for display. */
   | { kind: 'mcp'; tool: string; server: string; name: string; arguments: string }
+  /** A GET of `url`, sent to `host`: the URL's lower-case host name or IP literal, which rules match. */
+  | { kind: 'fetch'; tool: string; url: string; host: string }
 
 export type Decision = 'allow' | 'ask' | 'deny'
 

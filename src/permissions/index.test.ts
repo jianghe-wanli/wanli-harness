@@ -85,7 +85,11 @@ const mcp = (target: string, args = '{}'): PermissionRequest => {
   return { kind: 'mcp', tool: `mcp__${server}__${name}`, server, name, arguments: args }
 }
 
-type Spec = ['read' | 'write' | 'exec' | 'mcp', string]
+function fetchOf(url: string): PermissionRequest {
+  return { kind: 'fetch', tool: 'fetch', url, host: new URL(url).hostname }
+}
+
+type Spec = ['read' | 'write' | 'exec' | 'mcp' | 'fetch', string]
 const request = ([kind, text]: Spec): PermissionRequest =>
   kind === 'read'
     ? read(at(text))
@@ -93,7 +97,9 @@ const request = ([kind, text]: Spec): PermissionRequest =>
       ? write(at(text))
       : kind === 'mcp'
         ? mcp(text)
-        : exec(at(text))
+        : kind === 'fetch'
+          ? fetchOf(text)
+          : exec(at(text))
 
 describe('mode defaults', () => {
   const expected: Record<RequestCategory, [Spec, Decision, Decision, Decision, Decision]> = {
@@ -105,6 +111,7 @@ describe('mode defaults', () => {
     'exec-read-only': [['exec', 'git status'], 'allow', 'allow', 'allow', 'allow'],
     'exec-other': [['exec', 'npm test'], 'ask', 'ask', 'deny', 'allow'],
     mcp: [['mcp', 'github/create_issue'], 'ask', 'ask', 'deny', 'allow'],
+    fetch: [['fetch', 'https://docs.python.org/3/'], 'ask', 'ask', 'ask', 'allow'],
   }
   const cases = Object.entries(expected).flatMap(([category, [spec, ...decisions]]) =>
     MODES.map((mode, index) => ({ category, mode, spec, decision: decisions[index] as Decision })),

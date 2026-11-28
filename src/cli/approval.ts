@@ -18,6 +18,7 @@ export function summarizeRequest(request: PermissionRequest): string {
   if (request.kind === 'mcp') {
     return `call ${visible(oneLine(`${request.server}/${request.name}`, 160))}`
   }
+  if (request.kind === 'fetch') return `fetch ${visible(oneLine(request.url, 160))}`
   return `${request.kind} ${oneLine(request.path, 160)}`
 }
 
@@ -80,6 +81,15 @@ export function describeRequest(
     lines.push(`  tool       ${style.bold(visible(oneLine(request.name, 100)))}`)
     lines.push('  arguments')
     lines.push(...mcpArgumentLines(request.arguments, style, options.columns))
+  } else if (request.kind === 'fetch') {
+    lines.push(`${style.yellow('Permission required')} — ${tool} wants to fetch a web page:`)
+    lines.push(`  host  ${style.bold(visible(oneLine(request.host, 200)))}`)
+    lines.push(`  url   ${visible(oneLine(request.url, 2000))}`)
+    lines.push(
+      style.dim(
+        '  The whole URL is sent to that host. "Always allow" covers every page of the host.',
+      ),
+    )
   } else {
     const verb = request.kind === 'write' ? 'write' : 'read'
     lines.push(

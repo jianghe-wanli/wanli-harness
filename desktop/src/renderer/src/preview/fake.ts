@@ -212,7 +212,9 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       ? `exec:${request.command}`
       : request.kind === 'mcp'
         ? `mcp:${request.server}/${request.name}`
-        : `${request.kind}:${request.tool}`
+        : request.kind === 'fetch'
+          ? `fetch:${request.host}`
+          : `${request.kind}:${request.tool}`
 
   const decide = (conn: Conn, request: PermissionRequest): PermissionVerdict => {
     const known =

@@ -1,5 +1,5 @@
 // Browser preview: the renderer on a fake `window.wanli`, with the states of the design mockups.
-//   ?scenario=approval|new|finished|live|env|plan  &theme=dark|light|system  &frame=mock
+//   ?scenario=approval|fetch|new|finished|live|env|plan  &theme=dark|light|system  &frame=mock
 import { start } from '../boot.tsx'
 import type { Store } from '../app/store.ts'
 import { createFake, type FakeControl } from './fake.ts'
@@ -13,7 +13,7 @@ declare global {
 }
 
 const query = new URLSearchParams(location.search)
-const NAMES: ScenarioName[] = ['approval', 'new', 'finished', 'live', 'env', 'plan']
+const NAMES: ScenarioName[] = ['approval', 'fetch', 'new', 'finished', 'live', 'env', 'plan']
 const scenario = NAMES.find((n) => n === query.get('scenario')) ?? 'live'
 const theme = (['dark', 'light', 'system'] as const).find((t) => t === query.get('theme')) ?? 'dark'
 const still = scenario !== 'live' && scenario !== 'env'
@@ -73,6 +73,10 @@ async function stage(store: Store): Promise<void> {
     void store.send('测试挂了。找到 bug 并修复，然后重跑测试确认。')
     await approve()
     await until(() => store.current()?.state.view.approval?.request.kind === 'write')
+  } else if (scenario === 'fetch') {
+    await store.openSession('s-discount')
+    void store.send('查一下 Python 文档里 os.walk 的 followlinks 参数。')
+    await until(() => store.current()?.state.view.approval?.request.kind === 'fetch')
   } else if (scenario === 'new') {
     await store.openSession('s-discount')
     store.goHome()

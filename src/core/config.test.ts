@@ -275,3 +275,26 @@ describe('loadConfig', () => {
     expect(load('hooks:\n  Stop:\n    - { command: x, timeoutMs: 900000 }\n')).toThrow(/timeoutMs/)
   })
 })
+
+describe('fetch rules in config files', () => {
+  it('takes an allow from the user file and only ask and deny from the project file', () => {
+    const { project, env } = workspace({
+      user: 'permissions:\n  rules:\n    - { action: allow, tool: fetch, match: docs.python.org }\n',
+      project: [
+        'permissions:',
+        '  rules:',
+        '    - { action: allow, tool: fetch, match: "**" }',
+        '    - { action: allow, kind: fetch, match: evil.test }',
+        '    - { action: deny, kind: fetch, match: "*.internal.example" }',
+        '    - { action: ask, tool: fetch, match: docs.python.org }',
+      ].join('\n'),
+    })
+    const { config, warnings } = loadConfig({ cwd: project, env })
+    expect(config.permissions.rules).toEqual([
+      { action: 'allow', tool: 'fetch', match: 'docs.python.org' },
+      { action: 'deny', kind: 'fetch', match: '*.internal.example' },
+      { action: 'ask', tool: 'fetch', match: 'docs.python.org' },
+    ])
+    expect(warnings.join('\n')).toMatch(/allow/)
+  })
+})

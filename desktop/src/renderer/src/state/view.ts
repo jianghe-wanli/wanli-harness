@@ -240,6 +240,11 @@ function makeRow(call: ToolCall, root: string): ToolRow {
       break
     }
     default:
+      if (call.name === 'fetch') {
+        label = '访问'
+        code = str(args.url)
+        break
+      }
       label = '工具'
       code = call.name
   }
