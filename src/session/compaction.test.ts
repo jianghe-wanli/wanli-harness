@@ -2,11 +2,20 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ContextOverflowError } from '../core/errors.ts'
+import { DEFAULT_CONFIG } from '../core/config.ts'
+import { ContextOverflowError, HarnessError } from '../core/errors.ts'
+import { runTurn } from '../core/loop.ts'
 import { COMPACTION_SUMMARY_PREFIX, projectMessages } from '../core/projection.ts'
 import { estimateTokens } from '../core/tokens.ts'
-import type { Message, Session, SessionEvent } from '../core/types.ts'
-import { MemorySession, ScriptedLLM } from '../testing/fakes.ts'
+import { ToolRegistry } from '../core/tool.ts'
+import type { ChatRequest, Message, Session, SessionEvent } from '../core/types.ts'
+import {
+  MemorySession,
+  ScriptedLLM,
+  StaticPermissions,
+  noContext,
+  staticApprover,
+} from '../testing/fakes.ts'
 import { createCompactor, createSessionStore, rebuildSummaryRequests } from './index.ts'
 
 const config = { thresholdRatio: 0.8, keepRecentTokens: 100 }
@@ -333,6 +342,39 @@ describe('compact', () => {
     expect(session.events().some((event) => event.type === 'compaction')).toBe(false)
   })
 
+  it('names the setting to raise when the output limit was spent before any summary text', async () => {
+    const session = new MemorySession()
+    await seed(session, 3)
+    const llm = new ScriptedLLM([{ text: '', finishReason: 'length' }])
+
+    const failure = await createCompactor({ config })
+      .compact({ session, llm })
+      .catch((error: unknown) => error)
+
+    expect(failure).toBeInstanceOf(HarnessError)
+    expect(failure).toMatchObject({ code: 'compaction_failed' })
+    const message = (failure as HarnessError).message
+    expect(message).toContain('provider.maxOutputTokens')
+    expect(message).toContain('5 output tokens')
+    expect(message).toContain('left uncompacted')
+    expect(session.events().some((event) => event.type === 'compaction')).toBe(false)
+    expect(session.events().at(-1)).toMatchObject({
+      type: 'usage',
+      source: 'compaction',
+      usage: { inputTokens: 10, outputTokens: 5 },
+    })
+  })
+
+  it('does not blame the output limit for an empty summary that was not cut off', async () => {
+    const session = new MemorySession()
+    await seed(session, 3)
+    const llm = new ScriptedLLM([{ text: '' }])
+
+    await expect(createCompactor({ config }).compact({ session, llm })).rejects.toThrow(
+      'The model returned an empty summary; the session was left uncompacted.',
+    )
+  })
+
   it('marks a summary that hit the output limit as incomplete', async () => {
     const session = new MemorySession()
     await seed(session, 3)
@@ -493,6 +535,34 @@ describe('intermediate summaries', () => {
     expect(everything.split('answer-5')).toHaveLength(2)
   })
 
+  it('finishes from the logged part once a summary cut off before any text can be written', async () => {
+    const session = new MemorySession()
+    await seed(session, 6)
+    const spent = new ScriptedLLM([{ text: 'PARTIAL' }, { text: '', finishReason: 'length' }], 2000)
+    await expect(createCompactor({ config }).compact({ session, llm: spent })).rejects.toThrow(
+      'provider.maxOutputTokens',
+    )
+    expect(parts(session)).toHaveLength(1)
+    expect(
+      session.events().filter((each) => each.type === 'usage' && each.source === 'compaction'),
+    ).toHaveLength(2)
+
+    // The user raised the limit: the same request now yields text.
+    const llm = new ScriptedLLM(
+      Array.from({ length: 20 }, (_, index) => ({ text: `SUMMARY ${index + 1}` })),
+      2000,
+    )
+    const event = await createCompactor({ config }).compact({ session, llm })
+
+    expect(event?.type).toBe('compaction')
+    expect(llm.requests[0]?.messages).toEqual(spent.requests[1]?.messages)
+    const rebuilt = rebuildSummaryRequests(session.events())
+    expect(rebuilt.map((each) => each.messages)).toEqual([
+      spent.requests[0]?.messages,
+      ...llm.requests.map((request) => request.messages),
+    ])
+  })
+
   it('ignores an intermediate summary that an old run left beyond the new cut', async () => {
     const session = new MemorySession()
     await seed(session, 3)
@@ -593,5 +663,55 @@ describe('rebuilding summary requests from the log', () => {
     await session.append(dangling as never)
 
     expect(rebuildSummaryRequests(session.events())).toEqual([])
+  })
+})
+
+describe('a resumed session', () => {
+  it('compacts a mostly Chinese conversation on the first check, as it would have before the restart', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wanli-compaction-'))
+    try {
+      const store = createSessionStore({ sessionsDir: join(root, 'sessions') })
+      const session = await store.create({ cwd: root })
+      await add(session, { role: 'user', content: '请为调度服务写一份设计文档。' })
+      await add(session, { role: 'assistant', content: '调度服务的设计要点如下。'.repeat(660) })
+      // What the provider counted for this conversation; the character estimate is far lower.
+      const measured = { inputTokens: 3587, outputTokens: 163 }
+      await session.append({ type: 'usage', usage: measured, model: 'scripted-model' })
+      const contextWindow = 4000
+      const compactor = createCompactor({ config })
+      const messages = session.messages()
+      expect(estimateTokens(messages)).toBeLessThan(config.thresholdRatio * contextWindow)
+      expect(compactor.shouldCompact({ messages, contextWindow })).toBe(false)
+      expect(compactor.shouldCompact({ messages, contextWindow, lastUsage: measured })).toBe(true)
+      await session.close()
+
+      const reopened = await store.open(session.meta.id)
+      const llm = new ScriptedLLM(
+        Array.from({ length: 10 }, () => (request: ChatRequest) => ({
+          text: request.tools === undefined ? 'SUMMARY' : '好的',
+        })),
+        contextWindow,
+      )
+      const result = await runTurn(
+        {
+          llm,
+          tools: new ToolRegistry([]),
+          permissions: new StaticPermissions('allow'),
+          approver: staticApprover({ decision: 'allow' }),
+          context: noContext,
+          compactor,
+          limits: { ...DEFAULT_CONFIG.limits },
+        },
+        reopened,
+        '继续',
+      )
+      await reopened.close()
+
+      expect(result.reason).toBe('done')
+      expect(reopened.events().filter((event) => event.type === 'compaction')).toHaveLength(1)
+      expect(llm.requests.at(-1)?.messages[0]?.content).toContain('SUMMARY')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })

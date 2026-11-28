@@ -193,6 +193,7 @@ src/testing/      测试用内存替身
 
 - `shouldCompact`：有 `lastUsage` 时用真实 token 数，否则用 `estimateTokens`；超过 `thresholdRatio × contextWindow` 为真。
 - `compact`：选出 `firstKeptSeq`，使保留的尾部约 `keepRecentTokens`，并满足投影一节的切分约束；可压缩内容太少时返回 `undefined`。
+- 摘要正文为空时抛 `compaction_failed`，会话保持未压缩，这次请求的用量照常记入日志。空正文是因为触到输出上限（`finishReason` 为 `length`，推理模型把额度全用在思考上）时，报错写明用掉的输出 token 数，并让用户调大 `provider.maxOutputTokens`；已经落盘的 `compaction_part` 留着，调大后下一次压缩从它接着做。
 - 摘要是增量的：把上一次摘要和其后新增的消息交给模型合并，不重读已摘要过的历史。摘要提示要求结构化输出（目标、约束、进展、关键决定、涉及文件、下一步）。
 - 送去摘要的工具结果要截断；摘要请求本身溢出时要能降级（分段或进一步截断）。
 - 摘要请求不带工具；其用量也记入日志。

@@ -250,7 +250,9 @@ async function summarise(input: {
     if (text === '') {
       throw new HarnessError(
         'compaction_failed',
-        'The model returned an empty summary; the session was left uncompacted.',
+        response.finishReason === 'length'
+          ? outputSpentMessage(response.usage.outputTokens)
+          : 'The model returned an empty summary; the session was left uncompacted.',
       )
     }
     // A cut-off summary still beats failing the turn, but the agent must know it is incomplete.
@@ -287,6 +289,15 @@ async function summarise(input: {
     previous = part
     next = end
   }
+}
+
+/** For a summary request whose whole output budget went on reasoning, leaving no text. */
+function outputSpentMessage(outputTokens: number): string {
+  return (
+    `The model hit its output limit after ${outputTokens} output tokens without writing any summary text ` +
+    '(reasoning models can spend the whole limit on reasoning); the session was left uncompacted. ' +
+    'Raise provider.maxOutputTokens in the config and try again.'
+  )
 }
 
 /** The request summarising as many messages from `start` on as fit one segment at `level`. */
