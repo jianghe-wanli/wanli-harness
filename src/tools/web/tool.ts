@@ -227,8 +227,10 @@ async function run(args: FetchArgs, env: FetchEnv, ctx: ToolContext, signal: Abo
       `--- end of fetched content ${tag} ---`,
     ]
     // Long URLs in the lines above take their room from the content, so the loop's cap never cuts the frame.
-    const overhead = [...lines, ...frame].join('\n').length + NOTE_CHARS
-    const room = Math.max(env.maxLength + FRAME_CHARS - overhead, MIN_CONTENT_CHARS)
+    const overhead = [...lines, ...frame].join('\n').length
+    const whole = env.maxLength + FRAME_CHARS - overhead
+    // The note about a cut needs room only when there is a cut.
+    const room = Math.max(text.length <= whole ? whole : whole - NOTE_CHARS, MIN_CONTENT_CHARS)
     const most = Math.min(env.maxLength, room)
     const limit = Math.min(args.maxLength ?? Math.min(DEFAULT_MAX_LENGTH, most), most)
     const shown = clip(text, limit)
