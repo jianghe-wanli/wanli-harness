@@ -1,10 +1,12 @@
 import type { App } from '../app.ts'
+import type { PermissionMode } from '../core/config.ts'
 import { undoTarget } from '../core/undo.ts'
 import type { Session } from '../core/types.ts'
 import { createInteractiveApprover } from './approval.ts'
 import { EXIT_INTERRUPTED, EXIT_OK } from './headless.ts'
 import { LineReader } from './lines.ts'
 import { mcpStatusLines } from './mcp.ts'
+import { modeAfterPlan, planLogged, planNote, planProposed, withPlanNote } from './plan.ts'
 import { Printer } from './printer.ts'
 import { createRenderer, createSubagentTracker, taskLabel } from './render.ts'
 import { messageCount, openApp, sessionFromOptions, type Runtime } from './runtime.ts'
@@ -34,6 +36,8 @@ const COMMANDS_HELP = [
   '/resume [id]   list earlier sessions of this directory, or resume one by number or id',
   '/compact       summarise older history now to free context',
   '/undo          put the files back as they were before the last turn (repeat to go further back)',
+  '/plan [task]   plan mode: read-only, the model investigates and proposes a plan (/plan off leaves it)',
+  '/go [note]     approve the plan: back to the mode before /plan, and the model carries it out',
   '/status        model, directory, permission mode, sandbox, session, token use and cost',
   '/mcp           MCP servers: state, number of tools, why one failed',
   '/exit          quit (also Ctrl-D, or Ctrl-C twice when idle)',
@@ -95,6 +99,17 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
   let app: App | undefined
   let status: SandboxReport
   let session: Session | undefined
+  /** Set in plan mode: the permission mode `/plan` was typed in. */
+  let plan: { back: PermissionMode } | undefined
+  /** The permission mode `/plan` or `/go` switched to, in place of the configured one. */
+  let modeOverride: PermissionMode | undefined
+  const open = (): Promise<App> =>
+    openApp(
+      modeOverride === undefined
+        ? runtime
+        : { ...runtime, options: { ...runtime.options, mode: modeOverride } },
+      approver,
+    )
   const warn = (warning: string): void => out.line(style.yellow(`! ${warning}`))
 
   const announceSession = (resumed: Session): void => {
@@ -122,10 +137,21 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     }
   }
 
-  const turn = (input: string, app: App): Promise<void> =>
+  const turn = (text: string, app: App, approved = false): Promise<void> =>
     busy(async (signal) => {
       const current = (session ??= await app.newSession())
       if (signal.aborted) throw new Error('interrupted')
+      const note = planNote(current.events(), {
+        plan: plan !== undefined,
+        mode: app.config.permissions.mode,
+        approved,
+      })
+      const input = withPlanNote(text, note)
+      if (note !== undefined) {
+        out.line(
+          style.dim(`(${(note.split('\n')[0] ?? '').slice(1, -1)}: noted in the session log)`),
+        )
+      }
       const render = createRenderer({ out, style, showText: true, transient: style.enabled })
       const before = lastSeq(current)
       const { pricing } = app.config
@@ -157,7 +183,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
   const switchSession = async (
     pick: (next: App) => Promise<Session | undefined>,
   ): Promise<void> => {
-    const next = await openApp(runtime, approver)
+    const next = await open()
     let picked: Session | undefined
     try {
       picked = await pick(next)
@@ -173,6 +199,92 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     await closeQuietly('the previous session', oldSession?.close.bind(oldSession), warn)
     await closeQuietly('the previous app', oldApp?.close.bind(oldApp), warn)
     status = await probeSandbox(next)
+  }
+
+  /** Replaces the App by one in `mode`; the session stays open. "This session" approvals are forgotten. */
+  const setMode = async (mode: PermissionMode, current: App): Promise<App> => {
+    if (current.config.permissions.mode === mode) return current
+    const before = modeOverride
+    modeOverride = mode
+    let next: App
+    try {
+      next = await open()
+    } catch (error) {
+      modeOverride = before
+      throw error
+    }
+    app = next
+    await closeQuietly('the previous app', () => current.close(), warn)
+    status = await probeSandbox(next)
+    return next
+  }
+
+  const enterPlan = async (current: App): Promise<App> => {
+    const back = current.config.permissions.mode
+    const next = await setMode('read-only', current)
+    plan = { back }
+    return next
+  }
+
+  /** A resumed session that was left in plan mode stays read-only until its plan is approved. */
+  const restorePlan = async (current: App): Promise<void> => {
+    if (session === undefined || plan !== undefined || !planLogged(session.events())) return
+    await enterPlan(current)
+    out.line(
+      style.yellow(
+        'this session is in plan mode (read-only): /go approves the plan, /plan off leaves plan mode',
+      ),
+    )
+  }
+
+  const planCommand = async (arg: string, current: App): Promise<void> => {
+    if (arg === 'off') {
+      if (plan === undefined) {
+        out.line('Not in plan mode.')
+        return
+      }
+      const { back } = plan
+      const next = await setMode(back, current)
+      plan = undefined
+      out.line(
+        style.dim(`plan mode off: permission mode is "${next.config.permissions.mode}" again`),
+      )
+      return
+    }
+    let next = current
+    if (plan === undefined) {
+      next = await enterPlan(current)
+      out.line(
+        style.dim(
+          'plan mode on: read-only. Writes, MCP calls and commands that are not read-only are denied.',
+        ),
+      )
+    }
+    if (arg !== '') {
+      await turn(arg, next)
+      return
+    }
+    out.line(
+      style.dim(
+        `Describe the task; /go approves the plan and switches to "${modeAfterPlan((plan as { back: PermissionMode }).back)}", /plan off leaves plan mode.`,
+      ),
+    )
+  }
+
+  const go = async (arg: string, current: App): Promise<void> => {
+    if (plan === undefined) {
+      out.line('Not in plan mode. /plan turns it on.')
+      return
+    }
+    if (session === undefined || !planProposed(session.events())) {
+      out.line('Nothing to approve yet: ask for a plan first, or leave plan mode with /plan off.')
+      return
+    }
+    const mode = modeAfterPlan(plan.back)
+    const next = await setMode(mode, current)
+    plan = undefined
+    out.line(style.dim(`plan approved: permission mode is "${mode}"`))
+    await turn(arg, next, true)
   }
 
   const undo = async (app: App): Promise<void> => {
@@ -235,12 +347,15 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     const id = byNumber?.id ?? arg
     await switchSession((next) => next.sessions.open(id))
     if (session !== undefined) announceSession(session)
+    if (app !== undefined) await restorePlan(app)
   }
 
   const showStatus = (app: App): void => {
     out.line(`  model    ${oneLine(app.llm.model, 100)}`)
     out.line(`  cwd      ${runtime.cwd}`)
-    out.line(`  mode     ${app.config.permissions.mode}`)
+    out.line(
+      `  mode     ${app.config.permissions.mode}${plan === undefined ? '' : ` (plan mode; /go switches to ${modeAfterPlan(plan.back)})`}`,
+    )
     out.line(`  sandbox  ${sandboxSummary(app, status)}`)
     if (session === undefined) {
       out.line('  session  none yet (starts with your first message)')
@@ -295,6 +410,12 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
       case '/undo':
         await undo(app)
         return false
+      case '/plan':
+        await planCommand(arg, app)
+        return false
+      case '/go':
+        await go(arg, app)
+        return false
       case '/mcp':
         for (const line of mcpStatusLines(app, style)) out.line(line)
         return false
@@ -317,11 +438,12 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
   }
 
   try {
-    app = await openApp(runtime, approver)
+    app = await open()
     status = await probeSandbox(app)
     printBanner(out, style, { app, cwd: runtime.cwd, version: runtime.version, status })
     session = await sessionFromOptions(app, runtime)
     if (session !== undefined) announceSession(session)
+    await restorePlan(app)
     out.line(style.dim('Type a message, or /help for commands.'))
 
     for (;;) {

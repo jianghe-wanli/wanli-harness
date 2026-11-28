@@ -17,9 +17,15 @@ import {
   type Action,
   type SessionState,
 } from '../state/reduce.ts'
+import { modeAfterPlan, planLogged, planNote, planProposed, withPlanNote } from '../state/plan.ts'
 import type { Snapshot } from '../state/view.ts'
 
 export const MODES: PermissionMode[] = ['read-only', 'default', 'accept-edits', 'yolo']
+
+/** Plan mode is not a permission mode of its own: it is `read-only` plus a logged note to the model. */
+export type DockMode = PermissionMode | 'plan'
+/** What the selector in the dock offers, in the order Shift+Tab walks. */
+export const DOCK_MODES: DockMode[] = ['plan', ...MODES]
 
 export type Route = { kind: 'home' } | { kind: 'session'; sessionId: string }
 export type PaneTab = 'diff' | 'snapshots' | 'usage'
@@ -51,6 +57,10 @@ export interface AppState {
   /** Project of the new-session page. */
   projectId?: string
   homeMode?: PermissionMode
+  /** Plan mode picked on the new-session page. */
+  homePlan?: boolean
+  /** Sessions in plan mode, with the permission mode approving the plan goes back to. */
+  plans: Record<string, PermissionMode>
   /** Connected sessions by session id. */
   live: Record<string, Live>
   /** Session being connected, and what went wrong when it failed. */
@@ -97,6 +107,7 @@ export class Store {
       sessions: {},
       route: { kind: 'home' },
       live: {},
+      plans: {},
       unread: {},
       lastInfo: {},
       drafts: {},
@@ -247,7 +258,13 @@ export class Store {
     return undefined
   }
 
-  async openSession(sessionId: string, mode?: PermissionMode, project?: string): Promise<void> {
+  /** `plan: false` is for leaving plan mode: the session then opens in `mode` whatever its log says. */
+  async openSession(
+    sessionId: string,
+    mode?: PermissionMode,
+    project?: string,
+    plan = true,
+  ): Promise<void> {
     const projectId = this.projectOf(sessionId) ?? project
     if (!projectId) return
     const unread = { ...this.state.unread }
@@ -268,7 +285,22 @@ export class Store {
     if (existing) await this.drop(sessionId)
     this.set({ opening: { sessionId, projectId } })
     try {
-      const connection = await this.api.connect({ projectId, sessionId, ...(mode ? { mode } : {}) })
+      const planning = plan && this.state.plans[sessionId] !== undefined
+      const first = planning ? 'read-only' : mode
+      let connection = await this.api.connect({
+        projectId,
+        sessionId,
+        ...(first ? { mode: first } : {}),
+      })
+      // A session whose log says it is in plan mode stays read-only until its plan is approved.
+      if (plan && !planning && planLogged(connection.events)) {
+        const back = connection.info.permissionMode
+        if (back !== 'read-only') {
+          await this.api.disconnect(connection.id)
+          connection = await this.api.connect({ projectId, sessionId, mode: 'read-only' })
+        }
+        this.set({ plans: { ...this.state.plans, [sessionId]: back } })
+      }
       this.adopt(connection)
       this.set({ opening: undefined })
       this.sweep()
@@ -292,6 +324,11 @@ export class Store {
     this.sweep()
   }
 
+  /** The permission mode a new session starts in. */
+  private startMode(): PermissionMode {
+    return this.state.homeMode ?? this.state.settings?.permissionMode ?? 'default'
+  }
+
   mode(): PermissionMode {
     return (
       this.current()?.state.info.permissionMode ??
@@ -301,29 +338,96 @@ export class Store {
     )
   }
 
-  /** With a session open: reconnects it in `mode`, which only works between turns. */
-  async setMode(mode: PermissionMode): Promise<void> {
+  /** What the dock shows as the mode: `plan` while the session is in plan mode. */
+  dockMode(): DockMode {
+    const live = this.current()
+    if (live ? this.state.plans[live.summary.meta.id] !== undefined : this.state.homePlan) {
+      return 'plan'
+    }
+    return this.mode()
+  }
+
+  /** The mode approving the plan of the open session switches to; `undefined` outside plan mode. */
+  planBack(): PermissionMode | undefined {
+    const live = this.current()
+    const back = live ? this.state.plans[live.summary.meta.id] : undefined
+    return back === undefined ? undefined : modeAfterPlan(back)
+  }
+
+  /** True when the open session is in plan mode and the model has answered: there is a plan to approve. */
+  planReady(): boolean {
+    const live = this.current()
+    if (!live || this.state.plans[live.summary.meta.id] === undefined) return false
+    return !live.state.running && !live.state.closed && planProposed(live.state.log)
+  }
+
+  private setPlan(sessionId: string, back: PermissionMode | undefined): void {
+    const plans = { ...this.state.plans }
+    if (back === undefined) delete plans[sessionId]
+    else plans[sessionId] = back
+    this.set({ plans })
+  }
+
+  /** Reconnects the session in `mode`; false when the session did not come back in that mode. */
+  private async switchMode(live: Live, mode: PermissionMode): Promise<boolean> {
+    const id = live.summary.meta.id
+    if (mode !== live.state.info.permissionMode || live.state.closed) {
+      this.set({ busy: 'mode' })
+      await this.drop(id)
+      await this.openSession(id, mode, live.projectId, false)
+      this.set({ busy: undefined })
+    }
+    const next = this.state.live[id]
+    return next !== undefined && !next.state.closed && next.state.info.permissionMode === mode
+  }
+
+  /**
+   * With a session open: reconnects it in `mode`, which only works between turns.
+   * `plan` reconnects it read-only and remembers the mode it had.
+   */
+  async setMode(mode: DockMode): Promise<void> {
     this.set({ popover: undefined })
     const live = this.current()
     if (!live) {
-      this.set({ homeMode: mode })
+      if (mode === 'plan') this.set({ homePlan: true })
+      else this.set({ homeMode: mode, homePlan: false })
       return
     }
-    if (mode === live.state.info.permissionMode && !live.state.closed) return
+    const id = live.summary.meta.id
+    const back = this.state.plans[id]
+    const now = live.state.closed ? undefined : live.state.info.permissionMode
+    if (mode === 'plan' ? back !== undefined && now === 'read-only' : !back && now === mode) return
     if (live.state.running) {
       this.toast('回合进行中，结束或停止后才能切换权限模式')
       return
     }
-    this.set({ busy: 'mode' })
-    const id = live.summary.meta.id
-    await this.drop(id)
-    await this.openSession(id, mode, live.projectId)
-    this.set({ busy: undefined })
+    if (mode === 'plan') {
+      // Marked first: a session that fails to come back read-only is then still treated as planning.
+      this.setPlan(id, back ?? live.state.info.permissionMode)
+      await this.switchMode(live, 'read-only')
+      return
+    }
+    if (await this.switchMode(live, mode)) this.setPlan(id, undefined)
   }
 
   cycleMode(): void {
-    const next = MODES[(MODES.indexOf(this.mode()) + 1) % MODES.length] ?? 'default'
+    const next =
+      DOCK_MODES[(DOCK_MODES.indexOf(this.dockMode()) + 1) % DOCK_MODES.length] ?? 'default'
     void this.setMode(next)
+  }
+
+  /** Approves the plan: back to the mode plan mode was entered from, and the model is told to carry it out. */
+  async approvePlan(): Promise<void> {
+    const live = this.current()
+    const mode = this.planBack()
+    if (!live || mode === undefined || this.state.busy) return
+    if (!this.planReady()) {
+      this.toast('还没有可以批准的计划')
+      return
+    }
+    if (!(await this.switchMode(live, mode))) return
+    this.setPlan(live.summary.meta.id, undefined)
+    await this.run('', true)
   }
 
   async reconnect(): Promise<void> {
@@ -346,17 +450,27 @@ export class Store {
       return
     }
     if (input === '/compact') return this.compact()
+    if (input === '/plan') return this.setMode('plan')
+    if (input === '/go') return this.approvePlan()
+    await this.run(input, false)
+  }
+
+  /** Runs a turn. The plan note the log is missing, if any, goes out at the end of the message. */
+  private async run(text: string, approved: boolean): Promise<void> {
     let live = this.current()
     if (!live) {
       const projectId = this.state.projectId
       if (this.state.route.kind !== 'home' || !projectId || this.state.opening) return
       this.set({ opening: { projectId }, openError: undefined })
       try {
-        const mode = this.state.homeMode
+        const plan = this.state.homePlan === true
+        const mode = plan ? 'read-only' : this.state.homeMode
         live = this.adopt(await this.api.connect({ projectId, ...(mode ? { mode } : {}) }))
+        if (plan) this.setPlan(live.summary.meta.id, this.startMode())
         this.set({
           opening: undefined,
           homeMode: undefined,
+          homePlan: undefined,
           route: { kind: 'session', sessionId: live.summary.meta.id },
         })
       } catch (error) {
@@ -367,6 +481,17 @@ export class Store {
     if (live.state.running || live.state.closed) return
     const id = live.summary.meta.id
     const { connectionId, projectId } = live
+    const plan = this.state.plans[id] !== undefined
+    // Safety does not rest on the note: a session marked as planning must actually be read-only.
+    if (plan && live.state.info.permissionMode !== 'read-only') {
+      this.toast('计划模式需要只读连接，请重新选择计划模式')
+      return
+    }
+    const input = withPlanNote(
+      text,
+      planNote(live.state.log, { plan, mode: live.state.info.permissionMode, approved }),
+    )
+    if (input === '') return
     this.dispatch(id, { type: 'turn_started', input, at: this.at() })
     try {
       const result = await this.api.request(connectionId, 'turn/run', { input })
