@@ -268,6 +268,11 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
         "echo 'error: could not lock config file .git/config: Read-only file system' >&2; exit 255",
     })
     expect(locked.content).toContain('ask the user to run this git command themselves')
+    const missing = await run(tool, root, {
+      command:
+        "echo 'error: could not lock config file /nowhere/x: No such file or directory' >&2; exit 255",
+    })
+    expect(missing.content).not.toContain('The sandbox keeps')
     const quoted = await run(tool, root, { command: `echo 'the docs say: ${busy}'` })
     expect(quoted.content).not.toContain('The sandbox keeps')
   })

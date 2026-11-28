@@ -63,10 +63,9 @@ const SANDBOX_DENIAL =
   /Read-only file system|Network is unreachable|Could not resolve host|Temporary failure in name resolution/
 
 // git replaces its config by renaming a lock file over it, which a read-only mount refuses.
+// Only the refusal of the read-only mount; the same message with another cause would fail outside the sandbox too.
 const GIT_CONFIG_DENIAL =
-  /could not (?:write|lock) config file|\.git\/config[^\n]*(?:Device or resource busy|Read-only file system)/
-// Setting up a tracking branch only reports the same error and exits 0.
-const GIT_CONFIG_ERROR_LINE = /^error: could not (?:write|lock) config file /m
+  /could not (?:write|lock) config file (?:[^\n]*\/)?\.git\/(?:[^\n]*\/)?config: (?:Device or resource busy|Read-only file system)/
 
 const SSH_DENIAL = /Permission denied \(publickey|Host key verification failed/
 
@@ -306,7 +305,10 @@ function report(
   } else if (outcome.exitCode !== null) {
     ok = outcome.exitCode === 0
     notes.push(`Exit code: ${outcome.exitCode}`)
-    const gitConfig = ok ? GIT_CONFIG_ERROR_LINE : GIT_CONFIG_DENIAL
+    // git exits 0 after this error when it only sets up a tracking branch; then only its own line counts.
+    const gitConfig = ok
+      ? new RegExp(`^error: ${GIT_CONFIG_DENIAL.source}`, 'm')
+      : GIT_CONFIG_DENIAL
     if (info.sandboxed && gitConfig.test(output.text)) {
       notes.push(
         'The sandbox keeps `.git/config` and `.git/hooks` read-only, so git cannot change the repository configuration here. Do not retry or work around it; ask the user to run this git command themselves.',
