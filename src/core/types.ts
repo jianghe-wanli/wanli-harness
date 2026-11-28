@@ -238,9 +238,9 @@ export interface SummaryRequestRecord {
   /** Context window the segment was sized for. */
   contextWindow: number
   /**
-   * Set when the request was sent twice: the first reply hit the output limit
-   * without any text, and the same messages were sent again with this limit.
-   * On a usage event it is the limit of the request that event measures.
+   * Set when this records the second sending of a request: the first reply hit
+   * the output limit without any text and is recorded on its own usage event;
+   * the same messages were sent again with this limit.
    */
   retryMaxOutputTokens?: number
 }
