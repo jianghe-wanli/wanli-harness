@@ -105,6 +105,7 @@ describe('request', () => {
   it('uses the output limit of the request in place of the configured one', async () => {
     const { provider, calls } = setup([textStream(), textStream()])
 
+    expect(provider.maxOutputTokens).toBe(1_000)
     await provider.chat({ messages: ask.messages, maxOutputTokens: 2_500 })
     await provider.chat({ messages: ask.messages })
 
