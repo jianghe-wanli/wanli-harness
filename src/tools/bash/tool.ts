@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import type { BashConfig, SandboxConfig } from '../../core/config.ts'
 import { ToolInputError, errorMessage } from '../../core/errors.ts'
 import {
@@ -27,6 +27,8 @@ export interface BashToolOptions {
   hiddenEnv?: string[]
   /** Harness home, kept read-only in the sandbox; defaults to `$WANLI_HOME` or `~/.wanli`. */
   home?: string
+  /** The user's home directory, whose credential paths the sandbox hides; defaults to `$HOME`. */
+  userHome?: string
   /** Directory for complete outputs of truncated results; defaults to a fresh temp directory. */
   spillDir?: string
   /** Delay between SIGTERM and SIGKILL when a command is stopped; defaults to 2000 ms. */
@@ -60,6 +62,12 @@ const MERGED_STREAMS = ['-c', 'exec bash -c "$1" 2>&1', 'bash']
 const SANDBOX_DENIAL =
   /Read-only file system|Network is unreachable|Could not resolve host|Temporary failure in name resolution/
 
+// git replaces its config by renaming a lock file over it, which a read-only mount refuses.
+const GIT_CONFIG_DENIAL =
+  /could not (?:write|lock) config file|\.git\/config[^\n]*(?:Device or resource busy|Read-only file system)/
+
+const SSH_DENIAL = /Permission denied \(publickey|Host key verification failed/
+
 function positive(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
 }
@@ -79,6 +87,9 @@ function sandboxLayout(options: BashToolOptions, spillDir?: string): SandboxLayo
     sandbox: options.sandbox,
     projectRoot: resolve(options.projectRoot),
     home: resolve(options.home ?? env.WANLI_HOME ?? join(homedir(), '.wanli')),
+    userHome:
+      options.userHome ??
+      (env.HOME !== undefined && isAbsolute(env.HOME) ? resolve(env.HOME) : homedir()),
     ...(spillDir !== undefined ? { spillDir } : {}),
   }
 }
@@ -86,6 +97,9 @@ function sandboxLayout(options: BashToolOptions, spillDir?: string): SandboxLayo
 function sandboxRequest(options: BashToolOptions, spillDir?: string): SandboxRequest {
   return { layout: sandboxLayout(options, spillDir), env: commandEnv(options) }
 }
+
+const HIDDEN_NOTE =
+  'Credentials in the home directory (such as `~/.ssh`) are hidden, so commands that need them fail: ask the user to run those.'
 
 function describe(options: BashToolOptions): string {
   const { sandbox } = options
@@ -97,10 +111,13 @@ function describe(options: BashToolOptions): string {
   if (sandbox.mode === 'workspace-write') {
     lines.push(
       `Sandboxed: only the project directory and /tmp are writable (/tmp is private and discarded after each call; \`.wanli\` is read-only)${sandbox.network ? '' : ', and there is no network access'}.`,
+      'Git commits, branches and checkouts work, but `.git/config` and `.git/hooks` are read-only: ask the user to run commands that change them (`git config`, `git remote add`, `git push -u`, `git init` in an existing repository).',
+      HIDDEN_NOTE,
     )
   } else if (sandbox.mode === 'read-only') {
     lines.push(
       `Sandboxed read-only: only /tmp is writable (private, discarded after each call)${sandbox.network ? '' : ', and there is no network access'}. Use the write and edit tools to change files.`,
+      HIDDEN_NOTE,
     )
   }
   return lines.join(' ')
@@ -287,7 +304,15 @@ function report(
   } else if (outcome.exitCode !== null) {
     ok = outcome.exitCode === 0
     notes.push(`Exit code: ${outcome.exitCode}`)
-    if (!ok && info.sandboxed && SANDBOX_DENIAL.test(output.text)) {
+    if (!ok && info.sandboxed && GIT_CONFIG_DENIAL.test(output.text)) {
+      notes.push(
+        'The sandbox keeps `.git/config` and `.git/hooks` read-only, so git cannot change the repository configuration here. Do not retry or work around it; ask the user to run this git command themselves.',
+      )
+    } else if (!ok && info.sandboxed && SSH_DENIAL.test(output.text)) {
+      notes.push(
+        'The sandbox hides `~/.ssh` and other credentials, so SSH cannot authenticate here. Do not work around it; ask the user to run this command themselves.',
+      )
+    } else if (!ok && info.sandboxed && SANDBOX_DENIAL.test(output.text)) {
       notes.push(
         'This may be a sandbox restriction (see the tool description), not a bug in the command. Do not try to work around it; ask the user if the access is needed.',
       )

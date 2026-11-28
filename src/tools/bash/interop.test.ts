@@ -11,7 +11,12 @@ import type { WslHost } from './wsl.ts'
 
 afterAll(removeTempDirs)
 
-const workspaceWrite: SandboxConfig = { mode: 'workspace-write', network: false, writableRoots: [], readableRoots: [] }
+const workspaceWrite: SandboxConfig = {
+  mode: 'workspace-write',
+  network: false,
+  writableRoots: [],
+  readableRoots: [],
+}
 
 const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
 removeTempDirs()

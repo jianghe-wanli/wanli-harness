@@ -15,6 +15,10 @@ export interface WslHost {
   windowsExecutables: string[]
   /** Candidates that exist but could not be read, so nothing is known about them. */
   uninspected?: string[]
+  /** Mount points of the Windows drives (`/mnt/c`), hidden in the sandbox. */
+  drives?: string[]
+  /** Set when the mount table could not be read, so the drives are not known. */
+  drivesUnknown?: string
 }
 
 /** Where WSL is detected from; every field is injectable for tests. */
@@ -32,6 +36,8 @@ const BINFMT_DIR = '/proc/sys/fs/binfmt_misc'
 const INTEROP_DIR = '/run/WSL'
 const WINDOWS_FILESYSTEMS = new Set(['9p', 'drvfs', 'virtiofs'])
 const MAX_EXECUTABLES = 3
+/** WSL mounts its GPU drivers and libraries here over 9p; Linux programs load them, and they are not a drive. */
+const WSL_SYSTEM_DIR = '/usr/lib/wsl'
 
 /** Variables that point at, or configure, the interop channel. */
 export const INTEROP_ENV = ['WSL_INTEROP', 'WSLENV']
@@ -80,8 +86,12 @@ function isDir(path: string): boolean {
   }
 }
 
-/** Mount points of Windows drives listed in a /proc/mounts style table. */
-function windowsMounts(table: string): string[] {
+/**
+ * Mount points of Windows drives listed in a /proc/mounts style table: every mount of a
+ * filesystem type WSL shares Windows files over, except WSL's own system directory. A share
+ * that is not recognised counts as a drive, which only hides more.
+ */
+export function windowsMounts(table: string): string[] {
   const found: string[] = []
   for (const line of table.split('\n')) {
     const [, target, type] = line.split(' ')
@@ -89,7 +99,9 @@ function windowsMounts(table: string): string[] {
     const path = target.replace(/\\([0-7]{3})/g, (_, octal: string) =>
       String.fromCharCode(parseInt(octal, 8)),
     )
-    if (isAbsolute(path)) found.push(path)
+    if (!isAbsolute(path) || path === '/') continue
+    if (path === WSL_SYSTEM_DIR || path.startsWith(`${WSL_SYSTEM_DIR}/`)) continue
+    if (!found.includes(path)) found.push(path)
   }
   return found
 }
@@ -99,10 +111,10 @@ function windowsMounts(table: string): string[] {
  * is not: the probe starts what is found here before anything was approved,
  * and a `PATH` entry can point into the project.
  */
-function findWindowsExecutables(sources: WslSources): { found: string[]; uninspected: string[] } {
+function findWindowsExecutables(drives: string[]): { found: string[]; uninspected: string[] } {
   const found: string[] = []
   const uninspected: string[] = []
-  for (const mount of windowsMounts(readText(sources.mountsFile ?? '/proc/mounts'))) {
+  for (const mount of drives) {
     if (found.length >= MAX_EXECUTABLES) break
     const candidate = join(mount, 'Windows', 'System32', 'cmd.exe')
     if (found.includes(candidate) || uninspected.includes(candidate)) continue
@@ -130,11 +142,21 @@ export function detectWsl(sources: WslSources = {}): WslHost | undefined {
     kernel.some((text) => /microsoft/i.test(text)) ||
     isDir(interopDir)
   if (!isWsl) return undefined
-  const { found, uninspected } = findWindowsExecutables(sources)
+  const mountsFile = sources.mountsFile ?? '/proc/mounts'
+  let drives: string[] = []
+  let drivesUnknown: string | undefined
+  try {
+    drives = windowsMounts(readFileSync(mountsFile, 'utf8'))
+  } catch (error) {
+    drivesUnknown = `${mountsFile}: ${error instanceof Error ? error.message : String(error)}`
+  }
+  const { found, uninspected } = findWindowsExecutables(drives)
   return {
     interopDir,
     windowsExecutables: found,
     ...(uninspected.length > 0 ? { uninspected } : {}),
+    ...(drives.length > 0 ? { drives } : {}),
+    ...(drivesUnknown !== undefined ? { drivesUnknown } : {}),
   }
 }
 
