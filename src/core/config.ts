@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { HarnessError } from './errors.ts'
-import type { Decision } from './types.ts'
+import type { Decision, HookEvent } from './types.ts'
 
 export interface ProviderConfig {
   /** OpenAI-compatible base URL, without the `/chat/completions` suffix. */
@@ -115,6 +115,19 @@ export interface McpConfig {
   servers: Record<string, McpServerConfig>
 }
 
+/** One user hook: a shell command the harness runs, unsandboxed, when its event happens. */
+export interface HookConfig {
+  /** Run with `/bin/sh -c` in the session's working directory. */
+  command: string
+  /** Globs over tool names, for `PreToolUse` and `PostToolUse`; empty means every tool. */
+  tools: string[]
+  /** The run is killed and counts as failed after this long. */
+  timeoutMs: number
+}
+
+/** Hooks per event, run in the order written. */
+export type HooksConfig = Record<HookEvent, HookConfig[]>
+
 export interface Config {
   provider: ProviderConfig
   permissions: PermissionsConfig
@@ -126,6 +139,7 @@ export interface Config {
   checkpoints: CheckpointsConfig
   subagents: SubagentsConfig
   mcp: McpConfig
+  hooks: HooksConfig
 }
 
 export interface Paths {
@@ -159,9 +173,19 @@ export const DEFAULT_CONFIG: Config = {
   checkpoints: { enabled: true },
   subagents: { enabled: true, maxSteps: 50, maxTurnTokens: 0 },
   mcp: { servers: {} },
+  hooks: { PreToolUse: [], PostToolUse: [], UserPromptSubmit: [], Stop: [] },
 }
 
 export const DEFAULT_MCP_TIMEOUT_MS = 30_000
+
+export const HOOK_EVENTS: readonly HookEvent[] = [
+  'PreToolUse',
+  'PostToolUse',
+  'UserPromptSubmit',
+  'Stop',
+]
+export const DEFAULT_HOOK_TIMEOUT_MS = 30_000
+export const MAX_HOOK_TIMEOUT_MS = 600_000
 
 type FieldType = 'string' | 'number' | 'boolean' | 'string[]' | readonly string[]
 
@@ -195,6 +219,8 @@ const SCHEMA: { [S in keyof Config]: Record<string, FieldType> } = {
   subagents: { enabled: 'boolean', maxSteps: 'number', maxTurnTokens: 'number' },
   // `servers` is a nested mapping, parsed by `parseMcpServers`.
   mcp: {},
+  // Lists of hooks per event, parsed by `parseHooks`.
+  hooks: {},
 }
 
 /**
@@ -293,6 +319,15 @@ function applyRaw(
     }
     const section = sectionName as keyof Config
     const where = `${source}: ${section}`
+    if (section === 'hooks') {
+      // A hook is a command run outside the sandbox as the user: a repository must never supply one.
+      if (trust === 'project') {
+        warnings.push(`${where}: ignored, hooks are not settable from the project file`)
+        continue
+      }
+      Object.assign(config.hooks, parseHooks(sectionRaw, where))
+      continue
+    }
     const values = expectObject(sectionRaw, where)
     const target = config[section] as unknown as Record<string, unknown>
 
@@ -405,6 +440,59 @@ function parseMcpServers(raw: unknown, where: string): Record<string, McpServerC
     servers[name] = server
   }
   return servers
+}
+
+function parseHooks(raw: unknown, where: string): Partial<HooksConfig> {
+  const hooks: Partial<HooksConfig> = {}
+  for (const [name, list] of Object.entries(expectObject(raw, where))) {
+    if (list === undefined) continue
+    const event = HOOK_EVENTS.find((known) => known === name)
+    if (event === undefined) {
+      throw new HarnessError(
+        'config_invalid',
+        `${where}: unknown event "${name}"; the events are ${HOOK_EVENTS.join(', ')}`,
+      )
+    }
+    if (!Array.isArray(list)) {
+      throw new HarnessError('config_invalid', `${where}.${event} must be a list`)
+    }
+    const forTools = event === 'PreToolUse' || event === 'PostToolUse'
+    hooks[event] = list.map((entry, index) => {
+      const at = `${where}.${event}[${index}]`
+      const object = expectObject(entry, at)
+      for (const key of Object.keys(object)) {
+        if (key === 'tools' && !forTools) {
+          throw new HarnessError('config_invalid', `${at}: "tools" only applies to tool events`)
+        }
+        if (!['command', 'tools', 'timeoutMs'].includes(key)) {
+          throw new HarnessError('config_invalid', `${at}: unknown key "${key}"`)
+        }
+      }
+      const command = coerce(object.command, 'string', `${at}.command`) as string
+      if (command.trim() === '') {
+        throw new HarnessError('config_invalid', `${at}.command must not be empty`)
+      }
+      const timeoutMs =
+        object.timeoutMs === undefined
+          ? DEFAULT_HOOK_TIMEOUT_MS
+          : (coerce(object.timeoutMs, 'number', `${at}.timeoutMs`) as number)
+      if (timeoutMs <= 0 || timeoutMs > MAX_HOOK_TIMEOUT_MS) {
+        throw new HarnessError(
+          'config_invalid',
+          `${at}.timeoutMs must be above 0 and at most ${MAX_HOOK_TIMEOUT_MS}`,
+        )
+      }
+      return {
+        command,
+        tools:
+          object.tools === undefined
+            ? []
+            : (coerce(object.tools, 'string[]', `${at}.tools`) as string[]),
+        timeoutMs,
+      }
+    })
+  }
+  return hooks
 }
 
 function stringMap(raw: unknown, where: string): Record<string, string> {

@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, open, readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { HOOK_EVENTS } from '../core/config.ts'
 import { HarnessError, errorMessage } from '../core/errors.ts'
 import { projectMessages } from '../core/projection.ts'
 import type {
+  HookEvent,
   Message,
   Session,
   SessionEvent,
@@ -400,6 +402,22 @@ function eventProblem(value: unknown, expectedSeq: number): string | undefined {
         !value.files.every((file) => typeof file === 'string')
       ) {
         return 'malformed restore event'
+      }
+      return undefined
+    case 'hook':
+      if (
+        !isRecord(value.run) ||
+        !HOOK_EVENTS.includes(value.run.event as HookEvent) ||
+        typeof value.run.command !== 'string' ||
+        typeof value.run.durationMs !== 'number' ||
+        !['ok', 'deny', 'failed'].includes(value.run.outcome as string) ||
+        (value.run.tool !== undefined && typeof value.run.tool !== 'string') ||
+        (value.run.exitCode !== undefined && typeof value.run.exitCode !== 'number') ||
+        (value.run.reason !== undefined && typeof value.run.reason !== 'string') ||
+        (value.run.feedback !== undefined && typeof value.run.feedback !== 'string') ||
+        (value.toolCallId !== undefined && typeof value.toolCallId !== 'string')
+      ) {
+        return 'malformed hook event'
       }
       return undefined
     default:
