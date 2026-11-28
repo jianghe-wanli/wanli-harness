@@ -211,6 +211,7 @@ export function createProvider(options: ProviderOptions): LLMProvider {
     id: 'openai-compatible',
     model: config.model,
     contextWindow: config.contextWindow,
+    maxOutputTokens: config.maxOutputTokens,
 
     async chat(request, onDelta) {
       const apiKey = env[config.apiKeyEnv]?.trim()

@@ -54,7 +54,7 @@ src/testing/      测试用内存替身
 `runTurn(deps, session, input, options)`：
 
 1. 上一回合若因进程中断留下没有结果的工具调用，先为它们补上错误结果；然后追加 user 消息。
-2. 每一步：检查中止 → `shouldCompact` 为真则压缩 → 用 `session.messages()` 请求模型；遇到 `ContextOverflowError` 压缩一次后重试。
+2. 每一步：检查中止 → `shouldCompact` 为真则压缩 → 用 `session.messages()` 请求模型；遇到 `ContextOverflowError` 压缩一次后重试。传给 `shouldCompact` 的 `lastUsage` 是本回合上一次响应的用量；回合的第一步还没有响应，就取日志里最后一条不带 `source` 的 `usage` 事件，把它之后追加的消息按 `estimateTokens` 估算加到输入里。那条事件之后有过压缩，或者它来自另一个模型，就不用它（`lastUsage` 为空）。
 3. 追加 assistant 消息和 usage 事件。没有工具调用则结束（`done` 或 `length`）；既没有文本也没有工具调用时，追加一条 user 提醒消息后再请求一次（每回合一次），仍为空则以 `empty` 结束。响应因输出上限被截断（`length`）而带有工具调用时，这些调用不执行，各返回一条错误结果，让模型缩短后重试。
 4. 逐个执行工具调用（顺序执行）：解码 JSON → `tool.parse` → `tool.permissions` → 对每个请求 `evaluate`（`ask` 时问 `Approver`，带 `remember` 则调用 `permissions.remember`）→ `tool.execute` → 对 read/write 请求的路径调用 `context.onPathAccess`，把返回的文本追加到工具结果后面。
 5. 触达 `maxSteps`、`maxTurnTokens` 或被中止时结束。
@@ -93,7 +93,7 @@ src/testing/      测试用内存替身
 
 `createProvider(options): LLMProvider` —— OpenAI 兼容的 `/chat/completions`。
 
-- 始终流式请求（`stream: true`，并请求 usage）；按 `index` 组装工具调用增量；缺失的工具调用 id 自行生成。
+- 始终流式请求（`stream: true`，并请求 usage）；`max_tokens` 取请求的 `maxOutputTokens`，没有给就用 `provider.maxOutputTokens`（provider 把它作为 `maxOutputTokens` 暴露给调用方）；按 `index` 组装工具调用增量；缺失的工具调用 id 自行生成。
 - 消息映射：`toolCalls` ↔ `tool_calls`，`toolCallId` ↔ `tool_call_id`。`reasoning`（如 DeepSeek 的 `reasoning_content`）要采集并经 `onDelta` 发出；是否回传给模型按目标接口的现行文档决定，不改内核类型。带工具调用或带文本的 assistant 消息回传 `reasoning_content`；既无文本也无工具调用的 assistant 消息不回传（有的网关对这种消息返回 HTTP 400）。
 - 用量：`inputTokens` 为含缓存的提示 token 总数；`cachedInputTokens` 兼容 OpenAI（`prompt_tokens_details.cached_tokens`）和 DeepSeek（`prompt_cache_hit_tokens`）两种字段。流里没有 usage 时用 `estimateTokens` 估算。
 - 重试：网络错误、408、429、5xx，指数退避加抖动，遵守 `Retry-After`，最多 `maxRetries` 次。只在尚未发出任何增量时重试；已发出增量后中断则抛 `ProviderError`（`retryable: true`）。
@@ -196,6 +196,8 @@ src/testing/      测试用内存替身
 
 - `shouldCompact`：有 `lastUsage` 时用真实 token 数，否则用 `estimateTokens`；超过 `thresholdRatio × contextWindow` 为真。
 - `compact`：选出 `firstKeptSeq`，使保留的尾部约 `keepRecentTokens`，并满足投影一节的切分约束；可压缩内容太少时返回 `undefined`。
+- 摘要正文为空时抛 `compaction_failed`，会话保持未压缩，这次请求的用量照常记入日志。空正文是因为触到输出上限（`finishReason` 为 `length`，推理模型把额度全用在思考上）时，先用同样的消息重发一次，并把这次请求的 `maxOutputTokens` 定为 `min(32768, 上下文窗口 − 这次的输入 token, max(2 × 第一次请求的上限, 2 × 已用输出 token))`；第一次请求的上限取 `llm.maxOutputTokens`（provider 没有给出时用已用输出 token 代替）。算出的值不比第一次的上限大时不重发。两次请求各记一条 usage，重发用的上限记在摘要事件的 `request.retryMaxOutputTokens` 里（见下一条）。重发仍然没有正文时才报错：写明用掉的输出 token 数和重发用的上限，并让用户调大 `provider.maxOutputTokens`；已经落盘的 `compaction_part` 留着，下一次压缩从它接着做。有正文的摘要不受影响。
+- 没有产出摘要的摘要请求（正文为空）没有摘要事件可挂，它的 `SummaryRequestRecord` 记在该请求的 usage 事件（`source: 'compaction'`）的 `request` 上；触到输出上限的第一次请求在重发之前就连同记录写入日志（进程在重发途中退出也不丢它的用量）；带 `retryMaxOutputTokens` 的记录只代表重发的那一次：重发也为空时记在第二条 usage 上，重发成功时记在摘要事件上。`rebuildSummaryRequests` 同样从这些记录重建请求，所以失败的请求和之后成功的压缩都能只凭日志还原。抛错而没有响应的请求（网络错误等）没有 usage，不留记录。
 - 摘要是增量的：把上一次摘要和其后新增的消息交给模型合并，不重读已摘要过的历史。摘要提示要求结构化输出（目标、约束、进展、关键决定、涉及文件、下一步）。
 - 送去摘要的工具结果要截断；摘要请求本身溢出时要能降级（分段或进一步截断）。
 - 摘要请求不带工具；其用量也记入日志。
