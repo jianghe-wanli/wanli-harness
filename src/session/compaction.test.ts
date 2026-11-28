@@ -342,10 +342,39 @@ describe('compact', () => {
     expect(session.events().some((event) => event.type === 'compaction')).toBe(false)
   })
 
-  it('names the setting to raise when the output limit was spent before any summary text', async () => {
+  it('asks once more with a larger output limit when the limit was spent before any summary text', async () => {
     const session = new MemorySession()
     await seed(session, 3)
-    const llm = new ScriptedLLM([{ text: '', finishReason: 'length' }])
+    const llm = new ScriptedLLM([{ text: '', finishReason: 'length' }, { text: 'SUMMARY' }])
+
+    const event = await createCompactor({ config }).compact({ session, llm })
+
+    if (event?.type !== 'compaction') throw new Error('expected a compaction event')
+    expect(event.summary).toBe('SUMMARY')
+    expect(llm.requests).toHaveLength(2)
+    expect(llm.requests[0]?.maxOutputTokens).toBeUndefined()
+    expect(llm.requests[1]?.maxOutputTokens).toBe(8192)
+    expect(llm.requests[1]?.messages).toEqual(llm.requests[0]?.messages)
+    // Both requests are in the log: a usage record each, and the limit of the second on the event.
+    expect(
+      session.events().filter((each) => each.type === 'usage' && each.source === 'compaction'),
+    ).toHaveLength(2)
+    expect(event.request?.retryMaxOutputTokens).toBe(8192)
+    expect(
+      rebuildSummaryRequests(session.events()).map(({ messages, maxOutputTokens }) => ({
+        messages,
+        maxOutputTokens,
+      })),
+    ).toEqual(llm.requests.map(({ messages, maxOutputTokens }) => ({ messages, maxOutputTokens })))
+  })
+
+  it('names the setting to raise when the retry spends its larger limit without text as well', async () => {
+    const session = new MemorySession()
+    await seed(session, 3)
+    const llm = new ScriptedLLM([
+      { text: '', finishReason: 'length' },
+      { text: '', finishReason: 'length' },
+    ])
 
     const failure = await createCompactor({ config })
       .compact({ session, llm })
@@ -357,22 +386,46 @@ describe('compact', () => {
     expect(message).toContain('provider.maxOutputTokens')
     expect(message).toContain('5 output tokens')
     expect(message).toContain('left uncompacted')
+    expect(message).toContain('8192')
+    expect(llm.requests).toHaveLength(2)
     expect(session.events().some((event) => event.type === 'compaction')).toBe(false)
-    expect(session.events().at(-1)).toMatchObject({
-      type: 'usage',
-      source: 'compaction',
-      usage: { inputTokens: 10, outputTokens: 5 },
-    })
+    expect(
+      session.events().filter((each) => each.type === 'usage' && each.source === 'compaction'),
+    ).toHaveLength(2)
   })
 
-  it('does not blame the output limit for an empty summary that was not cut off', async () => {
+  it('does not retry or blame the output limit for an empty summary that was not cut off', async () => {
     const session = new MemorySession()
     await seed(session, 3)
-    const llm = new ScriptedLLM([{ text: '' }])
+    const llm = new ScriptedLLM([{ text: '' }, { text: 'NEVER ASKED' }])
 
     await expect(createCompactor({ config }).compact({ session, llm })).rejects.toThrow(
       'The model returned an empty summary; the session was left uncompacted.',
     )
+    expect(llm.requests).toHaveLength(1)
+  })
+
+  it('does not retry when the context window has no room for a larger output limit', async () => {
+    const session = new MemorySession()
+    await seed(session, 3)
+    // The fake reports 10 input and 5 output tokens: a window of 15 is full.
+    const llm = new ScriptedLLM([{ text: '', finishReason: 'length' }, { text: 'NEVER ASKED' }], 15)
+
+    await expect(
+      createCompactor({ config: { ...config, minCompactTokens: 0 } }).compact({ session, llm }),
+    ).rejects.toThrow('provider.maxOutputTokens')
+    expect(llm.requests).toHaveLength(1)
+  })
+
+  it('leaves the limit alone for a summary that was cut off after some text', async () => {
+    const session = new MemorySession()
+    await seed(session, 3)
+    const llm = new ScriptedLLM([{ text: '## Goal', finishReason: 'length' }])
+
+    const event = await createCompactor({ config }).compact({ session, llm })
+
+    expect(llm.requests).toHaveLength(1)
+    expect(event?.type === 'compaction' && event.request?.retryMaxOutputTokens).toBeUndefined()
   })
 
   it('marks a summary that hit the output limit as incomplete', async () => {
@@ -538,14 +591,22 @@ describe('intermediate summaries', () => {
   it('finishes from the logged part once a summary cut off before any text can be written', async () => {
     const session = new MemorySession()
     await seed(session, 6)
-    const spent = new ScriptedLLM([{ text: 'PARTIAL' }, { text: '', finishReason: 'length' }], 2000)
+    const spent = new ScriptedLLM(
+      [
+        { text: 'PARTIAL' },
+        { text: '', finishReason: 'length' },
+        { text: '', finishReason: 'length' },
+      ],
+      2000,
+    )
     await expect(createCompactor({ config }).compact({ session, llm: spent })).rejects.toThrow(
       'provider.maxOutputTokens',
     )
     expect(parts(session)).toHaveLength(1)
     expect(
       session.events().filter((each) => each.type === 'usage' && each.source === 'compaction'),
-    ).toHaveLength(2)
+    ).toHaveLength(3)
+    expect(spent.requests[2]?.maxOutputTokens).toBe(1990)
 
     // The user raised the limit: the same request now yields text.
     const llm = new ScriptedLLM(
