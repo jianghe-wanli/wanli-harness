@@ -49,6 +49,8 @@ export interface SandboxConfig {
   network: boolean
   /** Extra absolute directories writable in `workspace-write`. */
   writableRoots: string[]
+  /** Extra absolute directories kept readable where the sandbox hides paths by default. User-level only. */
+  readableRoots: string[]
 }
 
 export interface LimitsConfig {
@@ -165,7 +167,7 @@ export const DEFAULT_CONFIG: Config = {
     requestTimeoutMs: 600_000,
   },
   permissions: { mode: 'default', rules: [] },
-  sandbox: { mode: 'workspace-write', network: false, writableRoots: [] },
+  sandbox: { mode: 'workspace-write', network: false, writableRoots: [], readableRoots: [] },
   limits: { maxSteps: 100, maxTurnTokens: 0, maxToolResultChars: 50_000 },
   compaction: { thresholdRatio: 0.8, keepRecentTokens: 20_000 },
   bash: { defaultTimeoutMs: 120_000, maxTimeoutMs: 600_000, maxOutputChars: 30_000 },
@@ -205,6 +207,7 @@ const SCHEMA: { [S in keyof Config]: Record<string, FieldType> } = {
     mode: ['off', 'read-only', 'workspace-write'],
     network: 'boolean',
     writableRoots: 'string[]',
+    readableRoots: 'string[]',
   },
   limits: { maxSteps: 'number', maxTurnTokens: 'number', maxToolResultChars: 'number' },
   compaction: { thresholdRatio: 'number', keepRecentTokens: 'number' },

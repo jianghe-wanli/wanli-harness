@@ -11,7 +11,12 @@ import type { WslHost } from './wsl.ts'
 
 afterAll(removeTempDirs)
 
-const workspaceWrite: SandboxConfig = { mode: 'workspace-write', network: false, writableRoots: [] }
+const workspaceWrite: SandboxConfig = {
+  mode: 'workspace-write',
+  network: false,
+  writableRoots: [],
+  readableRoots: [],
+}
 
 const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
 removeTempDirs()
@@ -89,7 +94,7 @@ describe.skipIf(!probe.active)('WSL interop is out of reach in the sandbox', () 
   ): { root: string; options: BashToolOptions; backend: SandboxBackend } {
     const root = tempDir()
     const options = baseOptions(root, {
-      sandbox: { mode, network, writableRoots: [] },
+      sandbox: { mode, network, writableRoots: [], readableRoots: [] },
       env: {
         PATH: process.env.PATH,
         HOME: join(root, 'no-such-home'),

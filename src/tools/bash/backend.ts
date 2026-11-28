@@ -5,7 +5,7 @@ import {
   unsupportedPlatform,
   type SandboxLayout,
 } from './sandbox.ts'
-import { detectWsl, withoutInteropEnv, type WslHost } from './wsl.ts'
+import { detectWsl, readDrives, withoutInteropEnv, type WslHost } from './wsl.ts'
 
 export type { SandboxLayout } from './sandbox.ts'
 
@@ -40,6 +40,8 @@ export interface BubblewrapOptions {
   bwrapPath?: string
   /** Describes the WSL host, if this is one. Defaults to real detection. */
   wsl?: () => WslHost | undefined
+  /** Lists the Windows drives before each command. Defaults to the mount table, or to what `wsl` reported. */
+  wslDrives?: () => Pick<WslHost, 'drives' | 'drivesUnknown'>
 }
 
 /** Linux backend: bubblewrap namespaces, plus the WSL interop block on a WSL host. */
@@ -49,6 +51,13 @@ export function createBubblewrapBackend(options: BubblewrapOptions = {}): Sandbo
   const wslHost = (): WslHost | undefined => {
     host ??= { wsl: detect() }
     return host.wsl
+  }
+  const listDrives = options.wslDrives ?? (options.wsl === undefined ? readDrives : undefined)
+  // A drive mounted after the probe has to be hidden as well.
+  const withCurrentDrives = (wsl: WslHost | undefined): WslHost | undefined => {
+    if (wsl === undefined || listDrives === undefined) return wsl
+    const { drives: _drives, drivesUnknown: _unknown, ...rest } = wsl
+    return { ...rest, ...listDrives() }
   }
   let bwrap: string | undefined
 
@@ -72,7 +81,7 @@ export function createBubblewrapBackend(options: BubblewrapOptions = {}): Sandbo
     wrap(request, cwd, command) {
       const file = bwrap ?? options.bwrapPath ?? findExecutable('bwrap', process.env.PATH)
       if (file === undefined) return { ok: false, reason: 'bubblewrap (bwrap) is not installed.' }
-      const wsl = wslHost()
+      const wsl = withCurrentDrives(wslHost())
       const built = buildBwrapArgs(request.layout, cwd, wsl)
       if (!built.ok) return built
       const env = wsl === undefined ? command.env : withoutInteropEnv(command.env)

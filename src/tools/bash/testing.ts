@@ -24,7 +24,7 @@ export function baseOptions(
 ): BashToolOptions {
   return {
     bash: { defaultTimeoutMs: 15_000, maxTimeoutMs: 20_000, maxOutputChars: 30_000 },
-    sandbox: { mode: 'off', network: false, writableRoots: [] },
+    sandbox: { mode: 'off', network: false, writableRoots: [], readableRoots: [] },
     projectRoot,
     env: { PATH: process.env.PATH, HOME: join(projectRoot, 'no-such-home') },
     home: tempDir('wanli-home-'),

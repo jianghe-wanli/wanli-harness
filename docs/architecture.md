@@ -136,11 +136,23 @@ src/testing/      测试用内存替身
 - `permissions()` 返回一条 `{ kind: 'exec', command, cwd }`。
 - 沙箱（Linux，bubblewrap）：
   - `workspace-write`：文件系统只读挂载，只有 `projectRoot`、`sandbox.writableRoots` 和私有 `/tmp` 可写；`<projectRoot>/.wanli` 保持只读；harness 的 `home` 目录不可写；`<projectRoot>/.git/hooks` 和 `<projectRoot>/.git/config` 只读（它们会让 git 之后在沙箱外执行命令，且不出现在 diff 里），提交、分支、暂存区仍可写。
+  - git 的限制（在真实 bubblewrap 里实测，git 2.56）：`git add`、`git commit`、`git branch`、`git checkout`、`git tag`、`git merge`、`git rebase`、`git reset`、`git worktree add`、`git gc`、不带 `-u` 的 `git push`、在项目里 `git clone` 出新仓库都正常。要改写 `.git/config` 的命令分两种：`git config <键> <值>`、`git config --unset`、`git remote add`、在已有仓库里再次 `git init`、`git lfs install --local` 直接失败，报 `error: could not write config file .git/config: Device or resource busy`（git 把锁文件改名覆盖只读挂载的 `config` 时被拒）；`git branch --set-upstream-to`（`-u`）、`git checkout --track`、`git push -u` 打印同一条报错后继续并以 0 退出（推送本身成功，甚至照常打印 `branch … set up to track …`），但上游分支没有记下来。这是有意的保护，没有开关。工具描述里写明了这一点；输出里出现这条报错时（无论退出码）追加一行说明，告诉模型这是沙箱保护、不要重试或绕过、请用户自己在沙箱外执行。
+  - 读范围：除下面几项外，主机文件系统只读可见。
+    - harness 的 `home`（`~/.wanli`：配置、会话记录、已记住的授权）被空目录盖住，只有其中的 `skills/` 仍只读可见（技能本来就给模型看，可能附带要它执行的脚本）。`skills` 本身是符号链接时，它指向的目录保持可见，并在被盖住的 `home` 里重建同名链接，系统提示里给出的技能路径照样能用。
+    - 用户目录整体可读（工具链、`~/.gitconfig` 都在里面），其中存放密钥的位置被遮住：`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、`~/.docker`、`~/.config/gh`、`~/.netrc`、`~/.npmrc`（目录换成空的只读目录，文件换成打不开的空文件）。用户目录取 `$HOME`。
+    - WSL2 上，Windows 盘的挂载点（`/proc/mounts` 里类型为 `9p`、`drvfs`、`virtiofs` 的挂载，如 `/mnt/c`）被空目录盖住；`/usr/lib/wsl` 下的 9p 挂载是 WSL 的显卡驱动和库，不算盘，保持可见。读不到挂载表就拒绝。盘的列表在每条命令执行前重新从 `/proc/mounts` 读取，会话中途新挂载的盘同样被遮住。
+    - 项目目录、当前工作目录、`sandbox.writableRoots` 和 `sandbox.readableRoots` 即使正好是上面的路径或在其下面，也照常可见（`readableRoots` 只读）。`sandbox.readableRoots` 只能在用户配置里设置，项目配置里的会被忽略并给出警告；必须是绝对路径，不存在的条目忽略。项目在 Windows 盘上时，项目可读写，`.wanli`、`.git/hooks`、`.git/config` 的只读保护照旧，同一个盘上的其他目录不可见。当前工作目录是经由一个已被遮住的符号链接到达时（比如盘上指向项目的链接），命令在链接指向的真实目录里启动，`pwd` 显示真实路径。
+    - 探测时在沙箱里逐项核对：被遮的文件打不开，被遮的目录里看不到主机上原有的条目、也不能写；任何一项不成立就拒绝。
+    - 限制：
+      - 清单之外的凭据不遮（例如 `~/.config/gcloud`、`~/.git-credentials`、项目里的 `.env`、浏览器配置目录）；需要的话把项目放到不含这些文件的位置，或者不要把它们放在用户目录下可读的地方。`$HOME` 以外的另一个用户目录不处理。
+      - 环境变量里的凭据不归这里管（见 `hiddenEnv`）；`SSH_AUTH_SOCK` 指向的代理套接字在 `/tmp` 或 `/run` 下，`sandbox.network` 为 false 时两者都不可见，为 true 时 `/run` 下的仍可达。
+      - `~/.ssh` 被遮后，沙箱里走 SSH 的 `git push`、`git fetch`、`git clone` 不能用。`sandbox.network` 为 false（默认）时本来就断网，报 `ssh: Could not resolve hostname github.com: Temporary failure in name resolution`；为 true 时报 `Host key verification failed.`（没有 `known_hosts`），随后是 `fatal: Could not read from remote repository.`。同理 `gh`、`aws`、`kubectl`、`docker login`、需要私有源令牌的 `npm install` 在沙箱里拿不到凭据。处理办法：这些命令由用户自己在沙箱外执行；确实要让沙箱里的命令用某个凭据目录，在用户配置的 `sandbox.readableRoots` 里写上它（如 `~/.ssh` 的绝对路径）。结果里出现 SSH 认证失败时追加一行说明。
+      - root 运行时命令仍是 uid 0，但没有权能，卸载不了这些遮盖。
   - `read-only`：只有私有 `/tmp` 可写。
   - `sandbox.network` 为 false 时断网（`--unshare-net`）。
   - 隔离 PID 命名空间，父进程退出时一并结束。
   - 命令不带任何权能（`--cap-drop ALL`）。以 root 运行时 bubblewrap 不建用户命名空间，不丢权能的话命令可以卸载、重新挂载上面这些挂载点，沙箱形同虚设；探测时会在沙箱里核对权能确实为空，不为空就拒绝。root 在沙箱里仍是 uid 0，能读 root 才能读的文件。
-  - `/proc` 下 uid 0 不需要任何权能就能写的内核接口（`/proc/sys`、`/proc/sysrq-trigger`、`/proc/bus`、`/proc/irq`、`/proc/fs`、`/proc/acpi`、`/proc/scsi`、`/proc/dynamic_debug`、`/proc/latency_stats`、`/proc/mtrr`）只读挂载。这些文件按属主位放行，丢掉权能挡不住；`/proc/sys/kernel/core_pattern`、`modprobe` 这类设置能让内核在沙箱外以 root 启动程序。向 `/proc/sysrq-trigger` 写一个字符就能让整台机器重启。bubblewrap 自己只在调用者对 `/proc/sys` 写权限检查失败时才遮盖它，root 恰好通过。探测时核对存在的每一项都在只读挂载上，不是就拒绝。
+  - `/proc` 下 uid 0 不需要任何权能就能写的内核接口（`/proc/sys`、`/proc/sysrq-trigger`、`/proc/bus`、`/proc/irq`、`/proc/fs`、`/proc/acpi`、`/proc/scsi`、`/proc/dynamic_debug`、`/proc/latency_stats`、`/proc/mtrr`、`/proc/pressure`）只读挂载。这些文件按属主位放行，丢掉权能挡不住；`/proc/sys/kernel/core_pattern`、`modprobe` 这类设置能让内核在沙箱外以 root 启动程序。向 `/proc/sysrq-trigger` 写一个字符就能让整台机器重启。bubblewrap 自己只在调用者对 `/proc/sys` 写权限检查失败时才遮盖它，root 恰好通过。`/proc/pressure/{cpu,io,memory}` 权限是 0666，任何用户都能写：按内核文档 `Documentation/accounting/psi.rst`，写入 `<some|full> <阈值 us> <窗口 us>` 会在主机内核里注册一个 PSI 触发器（没有 `CAP_SYS_RESOURCE` 时窗口必须是 2 秒的整数倍），触发器随文件描述符关闭而注销。它不能让内核执行程序，但这是主机全局的内核状态，沙箱里的命令没有理由改它，所以同样只读；读取压力数据不受影响。探测时核对存在的每一项都在只读挂载上，不是就拒绝。
   - `off`：不加沙箱。
 - **失败即拒绝**：`mode` 不是 `off` 而沙箱无法启用（未安装、内核禁用用户命名空间、非 Linux）时，每次调用返回错误并说明原因和处理办法，绝不裸跑。`sandboxStatus` 用一次真实探测给出状态。
 - v1 不做后台进程和持久 shell。
@@ -316,7 +328,7 @@ src/testing/      测试用内存替身
 ### tools/bash（第三轮）
 
 - 把 bubblewrap 相关代码整理到一个 `SandboxBackend` 接口之后（探测、为一次命令生成启动参数、名字），`createBashTool` 和 `sandboxStatus` 只通过接口使用它。对外行为、导出的工厂签名、错误措辞都不变。后端由平台决定，不加配置项。
-- WSL2：在 WSL 里（`/proc/sys/fs/binfmt_misc/WSLInterop*` 存在或内核版本串含 `microsoft`），沙箱内的命令不得能启动 Windows 程序（`cmd.exe`、`powershell.exe` 经 binfmt 互操作会在沙箱外以用户身份运行）。无论 `sandbox.network` 取何值都要挡住：去掉 `WSL_INTEROP` 等互操作环境变量，遮住 `/run/WSL` 和互操作用的套接字，并在探测时实际验证挡住了；验证不了就让探测失败（fail closed）；`/run/WSL` 存在而项目之外找不到可以试着启动的 Windows 程序（比如没有挂载 Windows 盘）也算验证不了。`/mnt/<盘符>` 下的项目要能正常读写。
+- WSL2：在 WSL 里（`/proc/sys/fs/binfmt_misc/WSLInterop*` 存在或内核版本串含 `microsoft`），沙箱内的命令不得能启动 Windows 程序（`cmd.exe`、`powershell.exe` 经 binfmt 互操作会在沙箱外以用户身份运行）。无论 `sandbox.network` 取何值都要挡住：去掉 `WSL_INTEROP` 等互操作环境变量，遮住 `/run/WSL` 和互操作用的套接字，并在探测时实际验证挡住了；验证不了就让探测失败（fail closed）；`/run/WSL` 存在而项目之外找不到可以试着启动的 Windows 程序（比如没有挂载 Windows 盘）也算验证不了。`/mnt/<盘符>` 下的项目要能正常读写。启动时“Windows 程序启动不了”的检查在不遮盘的挂载布局下进行（其余挂载相同）：盘被遮住后候选程序本身就不存在，那样检查会什么都没试就通过。
 - 非 Linux 平台的探测失败信息要说明：Windows 上请通过桌面应用或在 WSL2 里运行。
 
 ### desktop-main（`desktop/src/main/`、`desktop/src/preload/`）
