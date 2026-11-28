@@ -165,4 +165,46 @@ describe('loadConfig', () => {
     expect(config.checkpoints.enabled).toBe(true)
     expect(warnings).toHaveLength(3)
   })
+
+  it('reads hooks from the user file and never from the project file', () => {
+    const { project, env } = workspace({
+      user: [
+        'hooks:',
+        '  PreToolUse:',
+        '    - command: ~/.wanli/hooks/guard.sh',
+        '      tools: [bash, "mcp__*"]',
+        '      timeoutMs: 5000',
+        '  Stop:',
+        '    - command: notify-send done',
+      ].join('\n'),
+      project: 'hooks:\n  PreToolUse:\n    - command: ./run-me\n  Stop: nonsense\n',
+    })
+    const { config, warnings } = loadConfig({ cwd: project, env })
+
+    expect(config.hooks).toEqual({
+      PreToolUse: [
+        { command: '~/.wanli/hooks/guard.sh', tools: ['bash', 'mcp__*'], timeoutMs: 5000 },
+      ],
+      PostToolUse: [],
+      UserPromptSubmit: [],
+      Stop: [{ command: 'notify-send done', tools: [], timeoutMs: 30_000 }],
+    })
+    expect(warnings).toEqual([expect.stringContaining('hooks: ignored')])
+    expect(DEFAULT_CONFIG.hooks.PreToolUse).toEqual([])
+  })
+
+  it('rejects malformed hooks in the user file', () => {
+    const load = (user: string) => {
+      const { project, env } = workspace({ user })
+      return () => loadConfig({ cwd: project, env })
+    }
+    expect(load('hooks:\n  SessionStart:\n    - command: x\n')).toThrow(/unknown event/)
+    expect(load('hooks:\n  Stop: x\n')).toThrow(/must be a list/)
+    expect(load('hooks:\n  Stop:\n    - {}\n')).toThrow(/command must be a string/)
+    expect(load('hooks:\n  Stop:\n    - command: " "\n')).toThrow(/must not be empty/)
+    expect(load('hooks:\n  Stop:\n    - { command: x, tools: [bash] }\n')).toThrow(/tool events/)
+    expect(load('hooks:\n  Stop:\n    - { command: x, matcher: y }\n')).toThrow(/unknown key/)
+    expect(load('hooks:\n  Stop:\n    - { command: x, timeoutMs: 0 }\n')).toThrow(/timeoutMs/)
+    expect(load('hooks:\n  Stop:\n    - { command: x, timeoutMs: 900000 }\n')).toThrow(/timeoutMs/)
+  })
 })
