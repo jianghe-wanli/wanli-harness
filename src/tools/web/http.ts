@@ -259,6 +259,16 @@ export async function get(
         },
       })
     })
+    // Without a listener Node drops a 101 reply and the request never settles.
+    request.once('upgrade', () => {
+      raw.destroy()
+      fail(
+        new FetchFailure(
+          `${target.host} tried to switch protocols (HTTP 101), which fetch does not support. Do not retry.`,
+        ),
+      )
+    })
+    signal.addEventListener('abort', () => fail(new Error('aborted')), { once: true })
     request.once('error', (error) => {
       raw.destroy()
       if (signal.aborted) return fail(error)
