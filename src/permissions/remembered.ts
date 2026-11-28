@@ -15,12 +15,21 @@ type Answer = 'allow' | 'deny'
  * - `exact`: exactly this command text (one simple command, or a whole command line for a deny).
  * - `prefix`: any simple command starting with these words and writing no files through redirection.
  * - `server` + `name`: exactly this tool of this MCP server, whatever the arguments.
+ * - `host`: any page of exactly this host, for `fetch`.
  */
 export type RememberedAnswer =
   | { action: Answer; kind: 'read' | 'write'; path: string }
   | { action: Answer; kind: 'exec'; exact: string }
   | { action: Answer; kind: 'exec'; prefix: string[] }
   | { action: Answer; kind: 'mcp'; server: string; name: string }
+  | { action: Answer; kind: 'fetch'; host: string }
+
+const FETCH_HOST = /^(?:[a-z0-9_.-]{1,253}|\[[0-9a-f:.]{2,45}\])$/
+
+/** True when `host` is a host as a URL writes it: lower-case, a name or an IP literal. */
+export function isFetchHost(host: unknown): host is string {
+  return typeof host === 'string' && FETCH_HOST.test(host)
+}
 
 /** Server names as the configuration accepts them. */
 const MCP_SERVER_NAME = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
@@ -111,6 +120,7 @@ export function describeAnswer(answer: RememberedAnswer): string {
   if (answer.kind === 'mcp') {
     return `${answer.action} tool "${answer.name}" of MCP server "${answer.server}"`
   }
+  if (answer.kind === 'fetch') return `${answer.action} fetch from host "${answer.host}"`
   if (answer.kind !== 'exec') return `${answer.action} ${answer.kind} "${answer.path}"`
   if ('exact' in answer) return `${answer.action} exec "${answer.exact}"`
   return `${answer.action} exec starting with "${answer.prefix.join(' ')}"`
@@ -141,7 +151,7 @@ function parseAnswer(raw: unknown, file: string, index: number): RememberedAnswe
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw invalid(file, `${at} must be a mapping`)
   }
-  const { action, kind, path, exact, prefix, server, name, ...rest } = raw as Record<
+  const { action, kind, path, exact, prefix, server, name, host, ...rest } = raw as Record<
     string,
     unknown
   >
@@ -151,6 +161,13 @@ function parseAnswer(raw: unknown, file: string, index: number): RememberedAnswe
     throw invalid(file, `${at}.action must be allow or deny`)
   }
   const given = [path, exact, prefix].filter((value) => value !== undefined).length
+  if (kind === 'fetch') {
+    if (given !== 0 || server !== undefined || name !== undefined || !isFetchHost(host)) {
+      throw invalid(file, `${at} must have exactly a lower-case "host"`)
+    }
+    return { action, kind, host }
+  }
+  if (host !== undefined) throw invalid(file, `${at} has "host", which only kind fetch takes`)
   if (kind === 'mcp') {
     if (given !== 0 || !isMcpSubject(server, name)) {
       throw invalid(file, `${at} must have exactly a valid "server" and "name"`)
@@ -166,7 +183,7 @@ function parseAnswer(raw: unknown, file: string, index: number): RememberedAnswe
     }
     return { action, kind, path }
   }
-  if (kind !== 'exec') throw invalid(file, `${at}.kind must be read, write, exec or mcp`)
+  if (kind !== 'exec') throw invalid(file, `${at}.kind must be read, write, exec, mcp or fetch`)
   if (given !== 1) throw invalid(file, `${at} must have exactly one of "exact" or "prefix"`)
   if (typeof exact === 'string' && exact !== '') return { action, kind, exact }
   const tokens = Array.isArray(prefix) ? prefix : []

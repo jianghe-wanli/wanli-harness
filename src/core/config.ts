@@ -30,11 +30,13 @@ export type PermissionMode = 'default' | 'accept-edits' | 'read-only' | 'yolo'
 export interface PermissionRule {
   action: Decision
   /** Restricts the rule to one request kind. */
-  kind?: 'read' | 'write' | 'exec' | 'mcp'
+  kind?: 'read' | 'write' | 'exec' | 'mcp' | 'fetch'
   /** Restricts the rule to one tool name. */
   tool?: string
-  /** Glob over the absolute path (read/write), the command line (exec) or `<server>/<tool name>` (mcp). */
+  /** Glob over the absolute path (read/write), the command line (exec), `<server>/<tool name>` (mcp) or the host (fetch). */
   match: string
+  /** Set by the loader on rules read from the project file; such a rule only tightens. */
+  fromProject?: true
 }
 
 export interface PermissionsConfig {
@@ -361,7 +363,9 @@ function applyRaw(
           if (kept.length !== rules.length) {
             warnings.push(`${where}.rules: ignored allow rules from the project file`)
           }
-          config.permissions.rules.push(...kept)
+          config.permissions.rules.push(
+            ...kept.map((rule): PermissionRule => ({ ...rule, fromProject: true })),
+          )
         } else {
           config.permissions.rules.push(...rules)
         }
@@ -450,7 +454,7 @@ function parseRules(raw: unknown, where: string): PermissionRule[] {
     if (object.kind !== undefined) {
       rule.kind = coerce(
         object.kind,
-        ['read', 'write', 'exec', 'mcp'],
+        ['read', 'write', 'exec', 'mcp', 'fetch'],
         `${at}.kind`,
       ) as PermissionRule['kind']
     }

@@ -24,6 +24,7 @@ import {
   answerMatchesCommand,
   describeAnswer,
   generaliseCommand,
+  isFetchHost,
   isMcpSubject,
   loadAnswers,
   mcpToolName,
@@ -72,6 +73,7 @@ export type RequestCategory =
   | 'exec-read-only'
   | 'exec-other'
   | 'mcp'
+  | 'fetch'
 
 /**
  * What each mode decides before config rules and remembered answers apply.
@@ -96,6 +98,8 @@ export const MODE_DEFAULTS: Readonly<Record<RequestCategory, Record<PermissionMo
   },
   'exec-other': { default: 'ask', 'accept-edits': 'ask', 'read-only': 'deny', yolo: 'allow' },
   mcp: { default: 'ask', 'accept-edits': 'ask', 'read-only': 'deny', yolo: 'allow' },
+  // Not a write, so `read-only` does not deny it; not a plain read either: the URL leaves the machine.
+  fetch: { default: 'ask', 'accept-edits': 'ask', 'read-only': 'ask', yolo: 'allow' },
 }
 
 const CATEGORY_TEXT: Record<RequestCategory, string> = {
@@ -107,6 +111,7 @@ const CATEGORY_TEXT: Record<RequestCategory, string> = {
   'exec-read-only': 'running a known read-only command',
   'exec-other': 'running a command that is not on the read-only list',
   mcp: 'calling a tool of an MCP server',
+  fetch: 'fetching a web page',
 }
 
 const DECISION_TEXT: Record<Decision, string> = {
@@ -165,6 +170,8 @@ interface CompiledRule {
   matchesCommand(text: string): boolean
   /** Matches `<server>/<tool name>`; `*` stays within one of the two parts. */
   matchesMcp(subject: string): boolean
+  /** Matches a lower-case host; `*` crosses dots, so `*.example.com` covers every subdomain and not `example.com`. */
+  matchesHost(host: string): boolean
 }
 
 interface Segment {
@@ -235,6 +242,7 @@ export async function createPermissionEngine(
       matchesPath: picomatch(globs, { dot: true }),
       matchesCommand: commandGlob(pattern),
       matchesMcp: picomatch(pattern, { dot: true }),
+      matchesHost: commandGlob(pattern.toLowerCase().replace(/\.$/, '')),
     }
   }
 
@@ -264,6 +272,9 @@ export async function createPermissionEngine(
       if (rule.tool !== undefined && rule.tool !== request.tool) continue
       if (rule.action === 'allow' && !allowsApply) continue
       if (!matches(compiled)) continue
+      // The project file is untrusted: its ask must not turn the user's deny into a question.
+      if (rule.fromProject === true && rule.action === 'ask' && outcome.decision === 'deny')
+        continue
       outcome = {
         decision: rule.action,
         reason: `${compiled.label} matched`,
@@ -720,6 +731,57 @@ export async function createPermissionEngine(
     return finish(answered, `tool "${name}" of MCP server "${server}"`)
   }
 
+  // ───────────────────────── fetch ─────────────────────────
+
+  type FetchRequest = Extract<PermissionRequest, { kind: 'fetch' }>
+
+  /** The host a request's URL really names, or nothing when the request does not say the same. */
+  function fetchHost(request: FetchRequest): string | undefined {
+    if (typeof request.url !== 'string' || !isFetchHost(request.host)) return undefined
+    let url: URL
+    try {
+      url = new URL(request.url)
+    } catch {
+      return undefined
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+    const host = url.hostname.toLowerCase().replace(/\.$/, '')
+    return host === request.host ? host : undefined
+  }
+
+  /**
+   * As for MCP: a rule written for paths or commands must not start allowing
+   * web requests, so an allow applies only when the rule says `kind: fetch`
+   * or names the tool. Ask and deny rules without a kind can only tighten.
+   */
+  function ruleCoversFetch(compiled: CompiledRule, host: string): boolean {
+    const { rule } = compiled
+    if (rule.kind !== 'fetch' && rule.tool === undefined && rule.action === 'allow') return false
+    return compiled.matchesHost(host)
+  }
+
+  function evaluateFetch(request: FetchRequest): PermissionVerdict {
+    const host = fetchHost(request)
+    if (host === undefined) {
+      return {
+        decision: 'deny',
+        reason: "The fetch request is malformed: it must name an http(s) URL and that URL's host.",
+      }
+    }
+    const ruled = applyRules(
+      modeDefault('fetch'),
+      request,
+      (rule) => ruleCoversFetch(rule, host),
+      true,
+    )
+    const answered = applyAnswers(
+      ruled,
+      (answer) => answer.kind === 'fetch' && answer.host === host,
+      true,
+    )
+    return finish(answered, `${host} (${request.url})`)
+  }
+
   // ───────────────────────── remember ─────────────────────────
 
   function evaluate(
@@ -731,6 +793,7 @@ export async function createPermissionEngine(
     }
     if (request.kind === 'exec') return evaluateExec(request)
     if (request.kind === 'mcp') return evaluateMcp(request)
+    if (request.kind === 'fetch') return evaluateFetch(request)
     return { decision: 'deny', reason: 'Unknown kind of permission request.' }
   }
 
@@ -743,11 +806,16 @@ export async function createPermissionEngine(
    *   Commands that could not be fully analysed are not remembered.
    * - exec deny: exactly that command line.
    * - mcp: exactly that tool of that server, whatever the arguments.
+   * - fetch: exactly that host, whatever the page.
    */
   function answersFor(request: PermissionRequest, decision: 'allow' | 'deny'): RememberedAnswer[] {
     if (request.kind === 'mcp') {
       const subject = mcpSubject(request)
       return subject === undefined ? [] : [{ action: decision, kind: 'mcp', ...subject }]
+    }
+    if (request.kind === 'fetch') {
+      const host = fetchHost(request)
+      return host === undefined ? [] : [{ action: decision, kind: 'fetch', host }]
     }
     if (request.kind !== 'exec') {
       const forms = allPathForms(request.path, userHome, projectRoot)

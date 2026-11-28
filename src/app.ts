@@ -23,6 +23,7 @@ import { connectMcp } from './mcp/index.ts'
 import { createPermissionEngine } from './permissions/index.ts'
 import { createCompactor, createSessionStore } from './session/index.ts'
 import { createTaskTool } from './subagent/index.ts'
+import { createWebTools } from './tools/web/index.ts'
 import {
   createBashTool,
   sandboxStatus,
@@ -120,6 +121,10 @@ export async function createApp(options: AppOptions): Promise<App> {
     const baseTools = [
       ...createFsTools({ projectRoot: paths.projectRoot }),
       createBashTool(bashOptions),
+      ...createWebTools({
+        maxResultChars: config.limits.maxToolResultChars,
+        ...(options.version !== undefined ? { version: options.version } : {}),
+      }),
       ...mcp.tools,
     ].map((tool) => hooks.wrapTool(tool))
     const tools = new ToolRegistry(baseTools)
