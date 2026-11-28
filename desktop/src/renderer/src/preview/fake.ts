@@ -44,6 +44,7 @@ export interface FakeSession {
   title: string
   createdAt: string
   events: SessionEvent[]
+  parentId?: string
 }
 
 export interface FakeOptions {
@@ -125,6 +126,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       id: s.id,
       cwd: projects.find((p) => p.id === s.projectId)?.path ?? '',
       createdAt: s.createdAt,
+      ...(s.parentId !== undefined ? { parentId: s.parentId } : {}),
     },
     title: s.title,
     updatedAt: s.events.at(-1)?.ts ?? s.createdAt,
@@ -170,6 +172,35 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       params: { events: conn.unsent },
     })
     conn.unsent = []
+  }
+  /** One `session/undo`: takes back the latest turn that still has a checkpoint. */
+  const undoOnce = (conn: Conn): { files: string[] | null } => {
+    const points = conn.session.events.filter((e) => e.type === 'checkpoint' && e.turnStart)
+    for (const e of conn.session.events) {
+      if (e.type === 'restore') while ((points.at(-1)?.seq ?? -1) >= e.checkpointSeq) points.pop()
+    }
+    const target = points.at(-1)
+    if (!target) return { files: null }
+    const files = new Set<string>()
+    for (const e of conn.session.events) {
+      if (e.seq > target.seq && e.type === 'message' && e.message.role === 'assistant') {
+        for (const c of e.message.toolCalls ?? []) {
+          const path = /"path":\s*"([^"]+)"/.exec(c.arguments)?.[1]
+          if (path && (c.name === 'edit' || c.name === 'write')) files.add(path)
+        }
+      }
+    }
+    log(conn, { type: 'restore', checkpointSeq: target.seq, files: [...files] })
+    log(conn, {
+      type: 'message',
+      message: {
+        role: 'user',
+        content:
+          'The user undid the file changes of your last turn: the workspace files are back as they were before it.',
+      },
+    })
+    flush(conn)
+    return { files: [...files] }
   }
   const emit = (conn: Conn, event: AgentEvent): void => {
     if (conns.has(conn.id)) {
@@ -458,7 +489,11 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       }
       return connection
     },
-    request: (async (connectionId: string, method: string, params: { input?: string }) => {
+    request: (async (
+      connectionId: string,
+      method: string,
+      params: { input?: string; uptoSeq?: number; restoreFiles?: boolean },
+    ) => {
       calls.push({ method, params })
       const conn = need(connectionId)
       switch (method) {
@@ -468,34 +503,60 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
         case 'turn/abort':
           conn.abort?.()
           return {}
-        case 'session/undo': {
-          const points = conn.session.events.filter((e) => e.type === 'checkpoint' && e.turnStart)
-          for (const e of conn.session.events) {
-            if (e.type === 'restore')
-              while ((points.at(-1)?.seq ?? -1) >= e.checkpointSeq) points.pop()
-          }
-          const target = points.at(-1)
-          if (!target) return { files: null }
-          const files = new Set<string>()
-          for (const e of conn.session.events) {
-            if (e.seq > target.seq && e.type === 'message' && e.message.role === 'assistant') {
-              for (const c of e.message.toolCalls ?? []) {
-                const path = /"path":\s*"([^"]+)"/.exec(c.arguments)?.[1]
-                if (path && (c.name === 'edit' || c.name === 'write')) files.add(path)
+        case 'session/undo':
+          return undoOnce(conn)
+        case 'session/fork': {
+          const source = conn.session
+          const cut = params.uptoSeq ?? Number.POSITIVE_INFINITY
+          let files: string[] | null = null
+          if (params.restoreFiles === true) {
+            if (
+              source.events.some(
+                (e) =>
+                  e.type === 'restore' &&
+                  e.files.length > 0 &&
+                  e.seq > cut &&
+                  e.checkpointSeq <= cut,
+              )
+            ) {
+              throw new Error(
+                'The files cannot be put back: the file changes of a turn before that point were undone later. Nothing was changed; the conversation alone can still be forked.',
+              )
+            }
+            let checkpoint: SessionEvent | undefined
+            for (const e of source.events) {
+              if (e.type === 'checkpoint' && e.turnStart) checkpoint = e
+              else if (e.type === 'message' && e.message.role === 'user') {
+                const typed = source.events[source.events.indexOf(e) - 1]?.type !== 'restore'
+                if (typed && e.seq > cut && checkpoint?.seq !== e.seq - 1) {
+                  throw new Error(
+                    'The files cannot be put back: a later turn has no checkpoint. Nothing was changed; the conversation alone can still be forked.',
+                  )
+                }
               }
             }
+            const restored = new Set<string>()
+            for (;;) {
+              const points = source.events.filter((e) => e.type === 'checkpoint' && e.turnStart)
+              for (const e of source.events) {
+                if (e.type === 'restore')
+                  while ((points.at(-1)?.seq ?? -1) >= e.checkpointSeq) points.pop()
+              }
+              if ((points.at(-1)?.seq ?? -1) <= cut) break
+              for (const file of undoOnce(conn).files ?? []) restored.add(file)
+            }
+            files = [...restored].sort()
           }
-          log(conn, { type: 'restore', checkpointSeq: target.seq, files: [...files] })
-          log(conn, {
-            type: 'message',
-            message: {
-              role: 'user',
-              content:
-                'The user undid the file changes of your last turn: the workspace files are back as they were before it.',
-            },
-          })
-          flush(conn)
-          return { files: [...files] }
+          const fork: FakeSession = {
+            id: `s-fork-${++counter}`,
+            projectId: source.projectId,
+            title: source.title,
+            createdAt: iso(),
+            events: structuredClone(source.events.filter((e) => e.seq <= cut)),
+            parentId: source.id,
+          }
+          sessions.push(fork)
+          return { session: summary(fork), files }
         }
         case 'session/compact':
           return { compacted: false }

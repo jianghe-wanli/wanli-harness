@@ -19,6 +19,7 @@ import type {
   PermissionVerdict,
   RememberScope,
   Session,
+  SessionEventBody,
   SessionMeta,
   SessionStore,
   Tool,
@@ -76,8 +77,15 @@ export class MemoryStore implements SessionStore {
       .reverse()
   }
 
-  async fork(): Promise<Session> {
-    throw new Error('fork is not used by the CLI')
+  async fork(id: string, uptoSeq?: number): Promise<Session> {
+    const source = await this.open(id)
+    const fork = await this.create({ cwd: source.meta.cwd, parentId: id })
+    for (const event of source.events()) {
+      if (uptoSeq !== undefined && event.seq > uptoSeq) break
+      const { seq: _seq, ts: _ts, ...body } = event
+      await fork.append(body as SessionEventBody)
+    }
+    return fork
   }
 }
 
