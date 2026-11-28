@@ -62,6 +62,8 @@ export interface ChatRequest {
   messages: Message[]
   tools?: ToolSpec[]
   signal?: AbortSignal
+  /** Output-token limit for this request; absent means the provider's configured limit. */
+  maxOutputTokens?: number
 }
 
 export type ChatDelta = { type: 'text'; text: string } | { type: 'reasoning'; text: string }
@@ -233,6 +235,11 @@ export interface SummaryRequestRecord {
   overflows: number
   /** Context window the segment was sized for. */
   contextWindow: number
+  /**
+   * Set when the request was sent twice: the first reply hit the output limit
+   * without any text, and the same messages were sent again with this limit.
+   */
+  retryMaxOutputTokens?: number
 }
 
 export type SessionEventBody =
