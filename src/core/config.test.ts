@@ -118,6 +118,18 @@ describe('loadConfig', () => {
     expect(DEFAULT_CONFIG.sandbox.allowedDomains).toEqual([])
   })
 
+  it('keeps a user entry the sandbox cannot read, whatever the project file lists', () => {
+    const { project, env } = workspace({
+      user: 'sandbox:\n  allowedDomains: [good.example, "https://bad.example/x", 10.0.0.1]\n',
+      project: 'sandbox:\n  allowedDomains: [good.example]\n',
+    })
+    expect(loadConfig({ cwd: project, env }).config.sandbox.allowedDomains.sort()).toEqual([
+      '10.0.0.1',
+      'good.example',
+      'https://bad.example/x',
+    ])
+  })
+
   it('warns that sandbox.allowedDomains does nothing while the full network is on', () => {
     const { project, env } = workspace({
       user: 'sandbox:\n  network: true\n  allowedDomains: [example.com]\n',

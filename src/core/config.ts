@@ -404,12 +404,21 @@ function domainCovers(pattern: string, entry: string): boolean {
   return pattern === entry || (pattern.startsWith('*.') && entry.endsWith(pattern.slice(1)))
 }
 
-/** The hosts both lists allow: each side's entries that an entry of the other side covers. */
+// Letters in the last label: a numeric one is an IP address, which the sandbox refuses to read.
+const DOMAIN_ENTRY = /^(?:\*\.)?(?:[a-z0-9_-]+\.)*[a-z0-9_-]*[a-z_-][a-z0-9_-]*$/
+
+/**
+ * The hosts both lists allow: each side's entries that an entry of the other side covers. A user
+ * entry that is not a plain host name or pattern is kept as it is: the sandbox turns the network
+ * off for a list it cannot read, and a project file must not be able to drop the entry and
+ * turn that back on.
+ */
 function narrowDomains(user: string[], project: string[]): { kept: string[]; dropped: string[] } {
   const normal = (entry: string): string => entry.trim().toLowerCase().replace(/\.$/, '')
-  const allowed = user.map(normal)
+  const unreadable = user.filter((entry) => !DOMAIN_ENTRY.test(normal(entry)))
+  const allowed = user.map(normal).filter((entry) => DOMAIN_ENTRY.test(entry))
   const wanted = project.map(normal)
-  const kept = new Set<string>()
+  const kept = new Set<string>(unreadable)
   const dropped: string[] = []
   for (const entry of wanted) {
     if (allowed.some((pattern) => domainCovers(pattern, entry))) kept.add(entry)
