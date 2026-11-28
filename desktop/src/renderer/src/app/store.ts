@@ -17,6 +17,7 @@ import {
   type Action,
   type SessionState,
 } from '../state/reduce.ts'
+import type { Snapshot } from '../state/view.ts'
 
 export const MODES: PermissionMode[] = ['read-only', 'default', 'accept-edits', 'yolo']
 
@@ -29,6 +30,14 @@ export interface Live {
   projectId: string
   summary: SessionSummary
   state: SessionState
+}
+
+export interface UndoConfirm {
+  sessionId: string
+  steps: number
+  turn: number
+  ts: string
+  label: string
 }
 
 export interface AppState {
@@ -59,6 +68,7 @@ export interface AppState {
   popover?: Popover
   settingsOpen: boolean
   searchOpen: boolean
+  undoConfirm?: UndoConfirm
   toast?: string
   now: number
 }
@@ -247,6 +257,7 @@ export class Store {
       unread,
       popover: undefined,
       searchOpen: false,
+      undoConfirm: undefined,
       openError: undefined,
     })
     const existing = this.state.live[sessionId]
@@ -275,6 +286,7 @@ export class Store {
       projectId: projectId ?? this.current()?.projectId ?? this.state.projectId,
       popover: undefined,
       searchOpen: false,
+      undoConfirm: undefined,
       openError: undefined,
     })
     this.sweep()
@@ -329,7 +341,10 @@ export class Store {
   async send(text: string): Promise<void> {
     const input = text.trim()
     if (!input) return
-    if (input === '/undo') return this.undo(1)
+    if (input === '/undo') {
+      this.askUndo(1)
+      return
+    }
     if (input === '/compact') return this.compact()
     let live = this.current()
     if (!live) {
@@ -388,6 +403,47 @@ export class Store {
     } catch (error) {
       this.dispatch(id, { type: 'error', message: `批准结果没有送达：${messageOf(error)}` })
     }
+  }
+
+  /** Opens confirmation before reverting workspace files via `session/undo`. */
+  askUndo(steps = 1, snapshot?: Snapshot): void {
+    this.set({ popover: undefined })
+    const live = this.current()
+    if (!live || live.state.running || live.state.closed || this.state.busy) return
+    if (!live.state.view.canUndo) {
+      this.toast(
+        live.state.info.checkpoints ? '没有可以撤销的回合' : '这个项目没有开启快照，无法撤销',
+      )
+      return
+    }
+    const count = Math.max(1, Math.floor(steps))
+    const target =
+      snapshot ??
+      live.state.view.snapshots.find((s) => !s.undone && s.steps === count) ??
+      live.state.view.snapshots.find((s) => !s.undone)
+    if (!target || target.undone) return
+    this.set({
+      undoConfirm: {
+        sessionId: live.summary.meta.id,
+        steps: target.steps,
+        turn: target.turn,
+        ts: target.ts,
+        label: target.label,
+      },
+    })
+  }
+
+  cancelUndo(): void {
+    if (this.state.undoConfirm) this.set({ undoConfirm: undefined })
+  }
+
+  async confirmUndo(): Promise<void> {
+    const target = this.state.undoConfirm
+    if (!target) return
+    this.set({ undoConfirm: undefined })
+    const live = this.current()
+    if (!live || live.summary.meta.id !== target.sessionId) return
+    await this.undo(target.steps)
   }
 
   /** `session/undo` goes back one turn; `steps` repeats it. */

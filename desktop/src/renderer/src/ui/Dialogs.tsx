@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Settings } from '../../../shared/api.ts'
-import { MODES } from '../app/store.ts'
-import { formatAge } from '../state/format.ts'
+import { MODES, type UndoConfirm } from '../app/store.ts'
+import { formatAge, formatClock } from '../state/format.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { Icon } from './icons.tsx'
 
@@ -287,6 +287,87 @@ export function SearchDialog() {
               </span>
             </button>
           ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function UndoConfirmDialog(props: { confirm: UndoConfirm }) {
+  const store = useStore()
+  const app = useApp()
+  const { confirm } = props
+  const dlg = useRef<HTMLDivElement>(null)
+  const close = (): void => store.cancelUndo()
+  const live = store.current()
+  const unavailable =
+    !live ||
+    live.summary.meta.id !== confirm.sessionId ||
+    live.state.running ||
+    live.state.closed !== undefined ||
+    app.busy !== undefined
+
+  useEffect(() => {
+    dlg.current?.focus({ preventScroll: true })
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.isComposing) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        store.cancelUndo()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [store])
+
+  return (
+    <div className="veil" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div
+        ref={dlg}
+        className="dlg confirm"
+        tabIndex={-1}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="undo-confirm-title"
+      >
+        <div className="dlg-h">
+          <span id="undo-confirm-title">确认恢复工作区文件</span>
+          <button type="button" className="ib" aria-label="关闭" onClick={close}>
+            <Icon name="x" />
+          </button>
+        </div>
+        <div className="dlg-b">
+          <p className="dlg-lead">
+            会还原最近 <b>{confirm.steps}</b> 个回合的文件改动，将工作区恢复到该快照保存时的状态。
+          </p>
+          <div className="dlg-card">
+            <div className="dlg-card-t">
+              <Icon name="history" size="s" />
+              <span>回合 {confirm.turn} 之前</span>
+              <span className="badge mute">回退 {confirm.steps} 个回合</span>
+            </div>
+            <div className="dlg-card-m" title={confirm.label}>
+              {formatClock(confirm.ts)} · {confirm.label}
+            </div>
+          </div>
+          <p className="dlg-note">
+            恢复只还原工作区文件，不回退对话记录；恢复后会在对话里告知模型哪些文件被还原了。
+            被撤销回合改动过的文件会直接覆盖恢复，且无法在界面中重做。
+          </p>
+        </div>
+        <div className="dlg-f">
+          <button type="button" className="btn g" onClick={close}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn p"
+            disabled={unavailable}
+            onClick={() => void store.confirmUndo()}
+          >
+            确认恢复
+          </button>
         </div>
       </div>
     </div>
