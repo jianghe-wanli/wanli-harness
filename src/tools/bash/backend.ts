@@ -1,3 +1,13 @@
+import { errorMessage } from '../../core/errors.ts'
+import {
+  openEgressSession,
+  parseAllowedDomains,
+  underForwarder,
+  type EgressHooks,
+  type EgressSession,
+  type NetworkActivity,
+} from './egress.ts'
+import { egressMount, networkMode, probeNetwork, type NetworkProbe } from './network.ts'
 import {
   buildBwrapArgs,
   findExecutable,
@@ -22,8 +32,21 @@ export interface SandboxCommand {
   env: Record<string, string>
 }
 
-export type SandboxProbe = { ok: true } | { ok: false; reason: string }
-export type SandboxLaunch = ({ ok: true } & SandboxCommand) | { ok: false; reason: string }
+/** The allowlist proxy of one command. */
+export interface SandboxNetwork {
+  /** Ends the proxy and returns what it allowed and denied. Call once the command is over. */
+  finish(): Promise<NetworkActivity[]>
+}
+
+/** Set where the allowlist was asked for and could not be had: the command then has no network. */
+export interface NetworkOff {
+  networkOff?: string
+}
+
+export type SandboxProbe = ({ ok: true } & NetworkOff) | { ok: false; reason: string }
+export type SandboxLaunch =
+  | ({ ok: true; network?: SandboxNetwork } & SandboxCommand & NetworkOff)
+  | { ok: false; reason: string }
 
 /** One way of confining a command on the host. The bash tool knows nothing else about sandboxing. */
 export interface SandboxBackend {
@@ -32,7 +55,7 @@ export interface SandboxBackend {
   /** Checks, by really starting a confined process, that `request` can be honoured on this host. */
   probe(request: SandboxRequest): Promise<SandboxProbe>
   /** Turns `command`, to be run in `cwd`, into the confined process to start instead. */
-  wrap(request: SandboxRequest, cwd: string, command: SandboxCommand): SandboxLaunch
+  wrap(request: SandboxRequest, cwd: string, command: SandboxCommand): Promise<SandboxLaunch>
 }
 
 export interface BubblewrapOptions {
@@ -42,6 +65,8 @@ export interface BubblewrapOptions {
   wsl?: () => WslHost | undefined
   /** Lists the Windows drives before each command. Defaults to the mount table, or to what `wsl` reported. */
   wslDrives?: () => Pick<WslHost, 'drives' | 'drivesUnknown'>
+  /** Replaces the allowlist proxy's name resolution and outgoing connections, for tests. */
+  egress?: EgressHooks
 }
 
 /** Linux backend: bubblewrap namespaces, plus the WSL interop block on a WSL host. */
@@ -61,6 +86,29 @@ export function createBubblewrapBackend(options: BubblewrapOptions = {}): Sandbo
   }
   let bwrap: string | undefined
 
+  // Only success is kept: a host repaired mid-session gets its network on the next command.
+  let networkProven = false
+  const proveNetwork = async (
+    request: SandboxRequest,
+    file: string,
+    wsl: WslHost | undefined,
+  ): Promise<NetworkProbe> => {
+    if (networkProven) return { ok: true }
+    let result: NetworkProbe
+    try {
+      result = await probeNetwork({
+        bwrap: file,
+        layout: request.layout,
+        env: wsl === undefined ? request.env : withoutInteropEnv(request.env),
+        ...optional('wsl', wsl),
+      })
+    } catch (error) {
+      result = { ok: false, reason: errorMessage(error) }
+    }
+    networkProven = result.ok
+    return result
+  }
+
   return {
     name: 'bubblewrap',
 
@@ -75,21 +123,72 @@ export function createBubblewrapBackend(options: BubblewrapOptions = {}): Sandbo
       })
       if (!result.ok) return result
       bwrap = result.bwrap
-      return { ok: true }
+      if (networkMode(request.layout.sandbox) !== 'allowlist') return { ok: true }
+      networkProven = false
+      const network = await proveNetwork(request, result.bwrap, withCurrentDrives(wslHost()))
+      return network.ok ? { ok: true } : { ok: true, networkOff: network.reason }
     },
 
-    wrap(request, cwd, command) {
+    async wrap(request, cwd, command) {
       const file = bwrap ?? options.bwrapPath ?? findExecutable('bwrap', process.env.PATH)
       if (file === undefined) return { ok: false, reason: 'bubblewrap (bwrap) is not installed.' }
       const wsl = withCurrentDrives(wslHost())
-      const built = buildBwrapArgs(request.layout, cwd, wsl)
-      if (!built.ok) return built
+
+      let session: EgressSession | undefined
+      let networkOff: string | undefined
+      if (networkMode(request.layout.sandbox) === 'allowlist') {
+        const parsed = parseAllowedDomains(request.layout.sandbox.allowedDomains)
+        const proven = parsed.ok ? await proveNetwork(request, file, wsl) : parsed
+        if (!proven.ok) {
+          networkOff = proven.reason
+        } else if (parsed.ok) {
+          try {
+            session = await openEgressSession(parsed.list, options.egress)
+          } catch (error) {
+            networkOff = `the proxy could not start (${errorMessage(error)})`
+          }
+        }
+      }
+
+      let built
+      try {
+        built = buildBwrapArgs(
+          request.layout,
+          cwd,
+          wsl,
+          session === undefined ? undefined : egressMount(session.dir),
+        )
+      } catch (error) {
+        await session?.close()
+        throw error
+      }
+      if (!built.ok) {
+        await session?.close()
+        return built
+      }
       const env = wsl === undefined ? command.env : withoutInteropEnv(command.env)
+      const open = session
       return {
         ok: true,
         file,
-        args: [...built.args, '--', command.file, ...command.args],
+        args: [
+          ...built.args,
+          '--',
+          ...(open === undefined ? [command.file, ...command.args] : underForwarder(command)),
+        ],
         env: { ...env, TMPDIR: '/tmp' },
+        ...(open !== undefined
+          ? {
+              network: {
+                finish: async () => {
+                  const activity = open.activity()
+                  await open.close()
+                  return activity
+                },
+              },
+            }
+          : {}),
+        ...optional('networkOff', networkOff),
       }
     },
   }
@@ -104,7 +203,7 @@ function createUnavailableBackend(reason: string): SandboxBackend {
   return {
     name: 'none',
     probe: () => Promise.resolve({ ok: false, reason }),
-    wrap: () => ({ ok: false, reason }),
+    wrap: () => Promise.resolve({ ok: false, reason }),
   }
 }
 

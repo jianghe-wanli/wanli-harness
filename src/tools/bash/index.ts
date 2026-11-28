@@ -5,10 +5,10 @@ import { backendStatus, bashTool, type BashToolOptions, type SandboxStatus } fro
 export type { BashToolOptions, SandboxStatus } from './tool.ts'
 
 function backendFor(options: BashToolOptions): SandboxBackend {
-  return selectSandboxBackend(
-    options.platform ?? process.platform,
-    options.bwrapPath !== undefined ? { bwrapPath: options.bwrapPath } : {},
-  )
+  return selectSandboxBackend(options.platform ?? process.platform, {
+    ...(options.bwrapPath !== undefined ? { bwrapPath: options.bwrapPath } : {}),
+    ...(options.egress !== undefined ? { egress: options.egress } : {}),
+  })
 }
 
 /** Returns the `bash` tool. See docs/architecture.md#toolsbash. */

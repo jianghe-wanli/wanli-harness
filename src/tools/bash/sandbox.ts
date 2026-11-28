@@ -3,6 +3,7 @@ import { accessSync, constants, lstatSync, readdirSync, realpathSync, statSync }
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { SandboxConfig } from '../../core/config.ts'
 import { errorMessage } from '../../core/errors.ts'
+import { SANDBOX_NET_DIR, SANDBOX_NODE } from './egress.ts'
 import { INTEROP_CHECK_SCRIPT, withoutInteropEnv, type WslHost } from './wsl.ts'
 
 export interface SandboxLayout {
@@ -21,6 +22,12 @@ export interface HiddenPath {
   path: string
   kind: 'directory' | 'file'
   witness?: string
+}
+
+/** The proxy socket directory and the runtime for the forwarder, on the host. */
+export interface EgressMount {
+  dir: string
+  node: string
 }
 
 export type BwrapArgs =
@@ -123,9 +130,19 @@ export const HIDDEN_HOME_PATHS = [
  * project, the working directory, `sandbox.readableRoots` and writable roots
  * stay visible when they are such a path or lie below one. On a WSL host the
  * interop socket directory is hidden as well, whatever the network setting.
+ * With `egress`, the directory of the allowlist proxy's socket is added under
+ * the private `/tmp`; the network namespace stays separate.
  */
-export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost): BwrapArgs {
+export function buildBwrapArgs(
+  layout: SandboxLayout,
+  cwd: string,
+  wsl?: WslHost,
+  egress?: EgressMount,
+): BwrapArgs {
   const { sandbox } = layout
+  if (egress !== undefined && sandbox.network) {
+    return { ok: false, reason: 'the allowlist proxy is only used while sandbox.network is false' }
+  }
   const mounts: Mount[] = [
     { path: '/dev', rank: 1, kind: 'dev' },
     { path: '/proc', rank: 1, kind: 'proc' },
@@ -309,6 +326,10 @@ export function buildBwrapArgs(layout: SandboxLayout, cwd: string, wsl?: WslHost
   }
   // Only once everything is in place: a directory shown below a mask needs its mount point created in it.
   for (const path of masks) args.push('--remount-ro', path)
+  // The only way out of the network namespace: the proxy's socket, and the runtime that relays to it.
+  if (egress !== undefined) {
+    args.push('--ro-bind', egress.dir, SANDBOX_NET_DIR, '--ro-bind', egress.node, SANDBOX_NODE)
+  }
   // A working directory reached through a link that is now hidden is entered where the link led.
   args.push('--chdir', isHidden(cwd) ? resolveExisting(cwd) : cwd)
 
@@ -461,7 +482,7 @@ export function unsupportedPlatform(platform: string): string {
   return `the bubblewrap sandbox needs Linux and this host is ${platform}.${windows} ${OFF_HINT}`
 }
 
-function runBwrap(
+export function runBwrap(
   bwrap: string,
   args: string[],
   env: Record<string, string>,

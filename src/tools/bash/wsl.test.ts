@@ -253,7 +253,9 @@ describe('platforms without a sandbox backend', () => {
       ok: false,
       reason: expect.stringMatching(/needs Linux and this host is win32\..*desktop app.*WSL2/),
     })
-    expect(backend.wrap(request, '/project', { file: 'bash', args: [], env: {} }).ok).toBe(false)
+    expect((await backend.wrap(request, '/project', { file: 'bash', args: [], env: {} })).ok).toBe(
+      false,
+    )
   })
 
   it('keeps the message for other platforms as it was', async () => {
