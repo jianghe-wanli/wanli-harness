@@ -321,11 +321,46 @@ describe('config rules', () => {
   it('overrides the mode default in both directions', async () => {
     const strict = await engine('yolo', [{ action: 'deny', match: 'secrets/**' }])
     expect(strict.evaluate(read(join(project, 'secrets/a'))).decision).toBe('deny')
-    const relaxed = await engine('read-only', [
-      { action: 'allow', kind: 'exec', match: 'npm test' },
-    ])
+    const relaxed = await engine('default', [{ action: 'allow', kind: 'exec', match: 'npm test' }])
     expect(relaxed.evaluate(exec('npm test')).decision).toBe('allow')
-    expect(relaxed.evaluate(exec('npm run build')).decision).toBe('deny')
+    expect(relaxed.evaluate(exec('npm run build')).decision).toBe('ask')
+  })
+
+  it('never loosens what read-only denies', async () => {
+    const subject = await engine('read-only', [
+      { action: 'allow', kind: 'exec', match: 'npm test' },
+      { action: 'ask', kind: 'exec', match: 'make *' },
+      { action: 'allow', kind: 'write', match: 'src/**' },
+      { action: 'ask', kind: 'write', match: 'docs/**' },
+      { action: 'allow', kind: 'write', match: '/tmp/out/**' },
+      { action: 'allow', match: '**' },
+    ])
+    for (const request of [
+      exec('npm test'),
+      exec('make build'),
+      exec('git status && npm test'),
+      exec('echo hi > src/a.ts'),
+      exec('echo hi > $OUT'),
+      write(join(project, 'src/a.ts')),
+      write(join(project, 'docs/a.md')),
+      write('/tmp/out/a.txt'),
+    ]) {
+      expect(subject.evaluate(request).decision).toBe('deny')
+    }
+    // An answer remembered in another mode, or given for the session, does not either.
+    await subject.remember(exec('npm test'), 'allow', 'session')
+    await subject.remember(write(join(project, 'src/a.ts')), 'allow', 'session')
+    expect(subject.evaluate(exec('npm test')).decision).toBe('deny')
+    expect(subject.evaluate(write(join(project, 'src/a.ts'))).decision).toBe('deny')
+    // Reading and the known read-only commands are as in any mode, and rules still tighten them.
+    expect(subject.evaluate(read(join(project, 'src/a.ts'))).decision).toBe('allow')
+    expect(subject.evaluate(exec('git status')).decision).toBe('allow')
+    const tightened = await engine('read-only', [
+      { action: 'deny', kind: 'exec', match: 'git *' },
+      { action: 'ask', kind: 'read', match: 'drafts/**' },
+    ])
+    expect(tightened.evaluate(exec('git status')).decision).toBe('deny')
+    expect(tightened.evaluate(read(join(project, 'drafts/a.md'))).decision).toBe('ask')
   })
 
   it('filters by kind and tool', async () => {

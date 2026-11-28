@@ -24,6 +24,7 @@ function userMessages(t: Cli, index = 0): string[] {
 }
 
 const modes = (t: Cli): string[] => t.world.apps.map((app) => app.config.permissions.mode)
+const sandboxes = (t: Cli): string[] => t.world.apps.map((app) => app.config.sandbox.mode)
 
 describe('/plan', () => {
   it('switches the session to read-only and logs the instruction with the next message', async () => {
@@ -31,6 +32,8 @@ describe('/plan', () => {
     expect(await t.run([], '/plan\nadd a flag\n/status\n/exit\n')).toBe(0)
 
     expect(modes(t)).toEqual(['default', 'read-only'])
+    // The bash sandbox goes read-only with the mode, through the same config overrides.
+    expect(sandboxes(t)).toEqual(['workspace-write', 'read-only'])
     expect(t.world.apps[0]?.closed).toBe(1)
     expect(userMessages(t)).toEqual([`add a flag\n\n${PLAN_ON_NOTE}`])
     // What the model was sent is what the log holds.
