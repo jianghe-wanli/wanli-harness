@@ -1,3 +1,4 @@
+import { removeTempDir } from './testing/temp.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -25,7 +26,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  removeTempDir(root)
 })
 
 function options(steps: ScriptedStep[]): AppOptions {
