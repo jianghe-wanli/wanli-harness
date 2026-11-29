@@ -144,6 +144,7 @@ function rgArguments(input: SearchInput): string[] {
     ...(args.mode === 'content' && args.context > 0 ? ['--context', String(args.context)] : []),
     ...(args.mode === 'files_with_matches' ? ['--max-count', '1'] : []),
     ...(args.glob !== undefined ? ['--glob', args.glob] : []),
+    ...(args.glob !== undefined && globOptions().nocase ? ['--glob-case-insensitive'] : []),
     '--regexp',
     args.pattern,
     '--',
