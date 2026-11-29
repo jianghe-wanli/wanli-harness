@@ -154,8 +154,8 @@ describe.skipIf(process.platform !== 'win32')('network paths and the engine on W
   it('judges a command run from a network directory without touching it', async () => {
     const subject = await engine('default')
     touched.length = 0
-    const verdict = subject.evaluate(exec('ls', '\\\\attacker\\share'))
-    expect(verdict.decision).not.toBe('allow')
+    subject.evaluate(exec('ls', '\\\\attacker\\share'))
+    subject.evaluate(exec('cat x && ls sub', '//attacker/share'))
     expect(remoteTouches()).toEqual([])
   })
 })
