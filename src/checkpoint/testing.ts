@@ -12,8 +12,9 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { devNull, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
+import { GIT_NULL } from './git.ts'
 import { createCheckpointer, type CheckpointerOptions } from './index.ts'
 
 /** Test helpers: a project and a shadow directory in a temp directory of their own. */
@@ -37,8 +38,8 @@ export interface Workspace {
 
 const CLEAN_ENV = {
   PATH: process.env.PATH ?? '',
-  GIT_CONFIG_GLOBAL: devNull,
-  GIT_CONFIG_SYSTEM: devNull,
+  GIT_CONFIG_GLOBAL: GIT_NULL,
+  GIT_CONFIG_SYSTEM: GIT_NULL,
   GIT_AUTHOR_NAME: 'test',
   GIT_AUTHOR_EMAIL: 'test@localhost',
   GIT_COMMITTER_NAME: 'test',
@@ -46,7 +47,7 @@ const CLEAN_ENV = {
 }
 
 export function createWorkspace(): Workspace {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'wanli-checkpoint-')))
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'wanli-checkpoint-')))
   const root = join(base, 'project')
   const storeDir = join(base, 'home', 'checkpoints')
   mkdirSync(root)

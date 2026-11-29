@@ -1,5 +1,6 @@
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { lstatSync, readlinkSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
+import { hostPathFlavour, pathKey, realpathExisting, type PathFlavour } from '../core/paths.ts'
 
 const MAX_LINK_HOPS = 40
 
@@ -7,6 +8,7 @@ const MAX_LINK_HOPS = 40
 export function expandHome(path: string, userHome: string): string {
   if (path === '~') return userHome
   if (path.startsWith('~/')) return `${userHome}/${path.slice(2)}`
+  if (hostPathFlavour() === 'win32' && path.startsWith('~\\')) return join(userHome, path.slice(2))
   return path
 }
 
@@ -22,7 +24,7 @@ export function normalisePath(path: string, userHome: string, base: string): str
  */
 export function resolveReal(path: string, hops = 0): string {
   try {
-    return realpathSync(path)
+    return realpathExisting(path)
   } catch {
     // Falls through: the path, or part of it, does not exist yet.
   }
@@ -45,8 +47,10 @@ export function resolveReal(path: string, hops = 0): string {
  * later `..` is applied, so `link/../x` lands next to the link's target.
  */
 export function physicalPath(absolute: string): string {
-  let current = '/'
-  for (const part of absolute.split('/')) {
+  const root = parse(absolute).root
+  let current = root === '' ? '/' : root
+  const separator = hostPathFlavour() === 'win32' ? /[\\/]/ : '/'
+  for (const part of absolute.slice(root.length).split(separator)) {
     if (part === '' || part === '.') continue
     current = part === '..' ? dirname(current) : resolveReal(join(current, part))
   }
@@ -67,9 +71,10 @@ export function pathForms(path: string): string[] {
   return real === path ? [path] : [path, real]
 }
 
+/** Windows compares by path key, which already ignores case and the separator. */
 export function isUnder(path: string, root: string, ignoreCase = false): boolean {
-  const p = ignoreCase ? path.toLowerCase() : path
-  const r = ignoreCase ? root.toLowerCase() : root
+  const p = ignoreCase ? pathKey(path).toLowerCase() : pathKey(path)
+  const r = ignoreCase ? pathKey(root).toLowerCase() : pathKey(root)
   if (p === r) return true
   return p.startsWith(r.endsWith('/') ? r : `${r}/`)
 }
@@ -77,4 +82,30 @@ export function isUnder(path: string, root: string, ignoreCase = false): boolean
 /** Escapes glob metacharacters so a literal directory can prefix a pattern. */
 export function escapeGlob(text: string): string {
   return text.replace(/[\\*?[\]{}()!+@|]/g, '\\$&')
+}
+
+/**
+ * What the Win32 API would open for a path it accepts loosely: a stream
+ * suffix (`config:evil`) and trailing dots and spaces (`config.`) are dropped
+ * from every segment. Used to test words of a command line against the
+ * floors; a path a tool is given in such a form is refused instead.
+ */
+export function withoutWindowsAliases(
+  path: string,
+  flavour: PathFlavour = hostPathFlavour(),
+): string {
+  if (flavour !== 'win32') return path
+  const drive = /^[A-Za-z]:/.exec(path)?.[0] ?? ''
+  return (
+    drive +
+    path
+      .slice(drive.length)
+      .split(/([\\/]+)/)
+      .map((part) =>
+        /^[\\/]*$/.test(part) || part === '.' || part === '..'
+          ? part
+          : (part.split(':', 1)[0] as string).replace(/[. ]+$/, ''),
+      )
+      .join('')
+  )
 }

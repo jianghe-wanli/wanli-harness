@@ -2,6 +2,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 import picomatch from 'picomatch'
 import { throwIfAborted } from './common.ts'
+import { pathKey, samePath } from '../../core/paths.ts'
 import { isInside } from './paths.ts'
 
 interface IgnoreRule {
@@ -99,7 +100,7 @@ export async function* walkFiles(
   if (isInside(options.projectRoot, options.root)) {
     for (let dir = options.root; ; dir = dirname(dir)) {
       ancestors.unshift(dir)
-      if (dir === options.projectRoot || dir === dirname(dir)) break
+      if (samePath(dir, options.projectRoot) || dir === dirname(dir)) break
     }
   } else {
     ancestors.push(options.root)
@@ -124,7 +125,7 @@ export async function* walkFiles(
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const entry of entries) {
       if (state.truncated) return
-      if (entry.name === '.git') continue
+      if (pathKey(entry.name) === '.git') continue
       if (!options.includeHidden && entry.name.startsWith('.')) continue
       const path = join(dir, entry.name)
       const isDirectory = entry.isDirectory()

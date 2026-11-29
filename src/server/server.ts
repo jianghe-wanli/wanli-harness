@@ -1,8 +1,8 @@
-import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { App, AppOptions } from '../app.ts'
 import { loadConfig, type ConfigOverrides } from '../core/config.ts'
 import { HarnessError, errorMessage } from '../core/errors.ts'
+import { pathKey, realpathExisting } from '../core/paths.ts'
 import {
   PROTOCOL_VERSION,
   type ClientMethods,
@@ -660,9 +660,9 @@ export class ProtocolServer {
 /** The directory behind `path`, so that a symlinked spelling of the same directory compares equal. */
 function physical(path: string): string {
   try {
-    return realpathSync(path)
+    return pathKey(realpathExisting(path))
   } catch {
-    return resolve(path)
+    return pathKey(resolve(path))
   }
 }
 

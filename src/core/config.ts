@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { HarnessError } from './errors.ts'
+import { hostPathFlavour, pathKey, realpathExisting } from './paths.ts'
 import type { Decision, HookEvent } from './types.ts'
 
 export interface ProviderConfig {
@@ -273,6 +274,16 @@ export function findProjectRoot(cwd: string): string {
   }
 }
 
+/** What the project's state is keyed by: on Windows every spelling of the root gives one key. */
+function projectIdentity(projectRoot: string): string {
+  if (hostPathFlavour() !== 'win32') return projectRoot
+  try {
+    return pathKey(realpathExisting(projectRoot))
+  } catch {
+    return pathKey(projectRoot)
+  }
+}
+
 export function resolvePaths(input: {
   cwd: string
   env?: Record<string, string | undefined>
@@ -280,7 +291,10 @@ export function resolvePaths(input: {
   const env = input.env ?? process.env
   const home = resolve(env.WANLI_HOME ?? join(homedir(), '.wanli'))
   const projectRoot = findProjectRoot(input.cwd)
-  const projectKey = createHash('sha256').update(projectRoot).digest('hex').slice(0, 16)
+  const projectKey = createHash('sha256')
+    .update(projectIdentity(projectRoot))
+    .digest('hex')
+    .slice(0, 16)
   return {
     home,
     projectRoot,

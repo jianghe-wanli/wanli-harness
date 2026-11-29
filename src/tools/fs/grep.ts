@@ -25,7 +25,7 @@ import {
   stillAuthorised,
   type FsEnv,
 } from './common.ts'
-import { displayPath } from './paths.ts'
+import { displayPath, globOptions, globPattern } from './paths.ts'
 import { clipLine, decodeText, isBinary, MAX_OUTPUT_CHARS, splitLines } from './text.ts'
 import { walkFiles, type WalkState } from './walk.ts'
 
@@ -251,7 +251,11 @@ async function searchWithJs(input: SearchInput): Promise<Search> {
   let globMatches: ((rel: string) => boolean) | undefined
   if (args.glob !== undefined) {
     try {
-      globMatches = picomatch(args.glob, { dot: true, basename: !args.glob.includes('/') })
+      globMatches = picomatch(args.glob, {
+        dot: true,
+        basename: !args.glob.includes('/'),
+        ...globOptions(),
+      })
     } catch (error) {
       search.error = `invalid glob "${args.glob}": ${String(error)}`
       return search
@@ -446,7 +450,7 @@ export function createGrepTool(env: FsEnv): Tool {
       return {
         pattern,
         path: optionalString(args, 'path') ?? '.',
-        glob: glob === '' ? undefined : glob,
+        glob: glob === undefined || glob === '' ? undefined : globPattern(glob),
         mode: mode as Mode,
         ignoreCase: optionalBoolean(args, 'case_insensitive') ?? false,
         context,

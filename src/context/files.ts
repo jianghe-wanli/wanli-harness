@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { open, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { errorMessage } from '../core/errors.ts'
+import { samePath } from '../core/paths.ts'
 
 export const CONTEXT_FILE_NAME = 'AGENTS.md'
 
@@ -33,7 +34,7 @@ export function directoryChain(from: string, to: string): string[] {
   const chain: string[] = []
   for (let dir = leaf; ; dir = dirname(dir)) {
     chain.push(dir)
-    if (dir === root || dirname(dir) === dir) break
+    if (samePath(dir, root) || dirname(dir) === dir) break
   }
   return chain.reverse()
 }

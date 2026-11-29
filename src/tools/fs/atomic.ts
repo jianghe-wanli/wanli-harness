@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, open, rename, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { pathKey } from '../../core/paths.ts'
 
 /**
  * Replaces `path` through a temp file in the same directory, so readers never
@@ -33,7 +34,8 @@ export async function writeFileAtomic(path: string, bytes: Uint8Array): Promise<
 const locks = new Map<string, Promise<unknown>>()
 
 /** Runs `fn` after every earlier call for the same path has settled. */
-export function withPathLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+export function withPathLock<T>(target: string, fn: () => Promise<T>): Promise<T> {
+  const path = pathKey(target)
   const run = (locks.get(path) ?? Promise.resolve()).then(fn, fn)
   const settled = run.then(
     () => {},

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { pathKey } from '../../core/paths.ts'
 
 export type Freshness = 'fresh' | 'unread' | 'stale'
 
@@ -16,11 +17,11 @@ export class ReadTracker {
       files = new Map()
       this.#sessions.set(sessionId, files)
     }
-    files.set(realPath, contentHash(bytes))
+    files.set(pathKey(realPath), contentHash(bytes))
   }
 
   check(sessionId: string, realPath: string, currentBytes: Uint8Array): Freshness {
-    const seen = this.#sessions.get(sessionId)?.get(realPath)
+    const seen = this.#sessions.get(sessionId)?.get(pathKey(realPath))
     if (seen === undefined) return 'unread'
     return seen === contentHash(currentBytes) ? 'fresh' : 'stale'
   }

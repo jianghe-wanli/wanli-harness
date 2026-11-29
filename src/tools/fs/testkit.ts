@@ -22,7 +22,7 @@ export interface Sandbox {
 }
 
 export function createSandbox(options: Partial<FsToolsOptions> = {}): Sandbox {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'wanli-fs-')))
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'wanli-fs-')))
   const project = join(base, 'project')
   const home = join(base, 'home')
   const outside = join(base, 'outside')

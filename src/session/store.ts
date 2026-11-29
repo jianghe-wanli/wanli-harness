@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, open, readdir, readFile, stat } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, stat, type FileHandle } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { HOOK_EVENTS } from '../core/config.ts'
 import { HarnessError, errorMessage } from '../core/errors.ts'
+import { samePath } from '../core/paths.ts'
 import { projectMessages } from '../core/projection.ts'
 import type {
   HookEvent,
@@ -133,7 +134,7 @@ export function createJsonlSessionStore(options: SessionStoreOptions): SessionSt
           options.onWarning?.(`Skipped session file ${path}: ${errorMessage(error)}`)
           continue
         }
-        if (wanted === undefined || meta.cwd === wanted) metas.push(meta)
+        if (wanted === undefined || samePath(meta.cwd, wanted)) metas.push(meta)
       }
       return metas.sort((a, b) => compareText(b.createdAt, a.createdAt) || compareText(b.id, a.id))
     },
@@ -250,7 +251,10 @@ class JsonlSession implements Session {
     const line = JSON.stringify({ ...body, seq, ts: this.#now().toISOString() })
     const data = Buffer.from(line + '\n', 'utf8')
 
-    const handle = await open(this.#path, 'a')
+    // Windows refuses to truncate through an append-only handle (EPERM), so the
+    // file is opened for writing there and the line is placed at its end by offset.
+    const appendOnly = process.platform !== 'win32'
+    const handle = await open(this.#path, appendOnly ? 'a' : 'r+')
     try {
       const { size } = await handle.stat()
       if (this.#tornBytes > 0 && size === this.#size + this.#tornBytes) {
@@ -260,7 +264,8 @@ class JsonlSession implements Session {
       }
       this.#tornBytes = 0
       try {
-        await handle.appendFile(data)
+        if (appendOnly) await handle.appendFile(data)
+        else await writeAt(handle, data, this.#size)
         await handle.sync()
       } catch (error) {
         // Best effort: if removing the partial line fails too, the size check
@@ -468,6 +473,13 @@ async function readFirstLine(path: string): Promise<string> {
     throw corrupt(path, 1, 'the header line is missing or incomplete')
   } finally {
     await handle.close()
+  }
+}
+
+async function writeAt(handle: FileHandle, data: Buffer, position: number): Promise<void> {
+  for (let done = 0; done < data.length;) {
+    const { bytesWritten } = await handle.write(data, done, data.length - done, position + done)
+    done += bytesWritten
   }
 }
 
