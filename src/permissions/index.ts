@@ -32,6 +32,7 @@ import {
   answerMatchesCommand,
   describeAnswer,
   generaliseCommand,
+  shellKey,
   isFetchHost,
   isMcpSubject,
   loadAnswers,
@@ -692,7 +693,11 @@ export async function createPermissionEngine(
       const ruled = applyRules(base, request, (rule) => rule.matchesCommand(whole), false)
       const answered = applyAnswers(
         ruled,
-        (answer) => answer.kind === 'exec' && 'exact' in answer && answer.exact === whole,
+        (answer) =>
+          answer.kind === 'exec' &&
+          'exact' in answer &&
+          answer.exact === whole &&
+          (answer.shell === 'powershell') === powershell,
         false,
       )
       const entry = { ...answered, subject: whole }
@@ -877,9 +882,11 @@ export async function createPermissionEngine(
       return forms.map((path) => ({ action: decision, kind: request.kind, path }))
     }
     if (!isKnownShell(request.shell)) return []
-    const { raw, cwd, parsed, segments } = analyse(request)
+    const { raw, cwd, parsed, segments, powershell } = analyse(request)
     if (decision === 'deny') {
-      return raw.trim() === '' ? [] : [{ action: 'deny', kind: 'exec', exact: raw.trim() }]
+      return raw.trim() === ''
+        ? []
+        : [{ action: 'deny', kind: 'exec', exact: raw.trim(), ...shellKey(powershell) }]
     }
     if (!parsed.confident || cwd === undefined) return []
     return segments.flatMap((segment) => {

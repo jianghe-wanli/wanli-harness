@@ -16,11 +16,12 @@ type Answer = 'allow' | 'deny'
  * - `prefix`: any simple command starting with these words and writing no files through redirection.
  * - `server` + `name`: exactly this tool of this MCP server, whatever the arguments.
  * - `host`: any page of exactly this host, for `fetch`.
+ * - `shell`: an `exec` answer holds only for commands of the shell it was given for; absent means a POSIX shell.
  */
 export type RememberedAnswer =
   | { action: Answer; kind: 'read' | 'write'; path: string }
-  | { action: Answer; kind: 'exec'; exact: string }
-  | { action: Answer; kind: 'exec'; prefix: string[] }
+  | { action: Answer; kind: 'exec'; exact: string; shell?: 'powershell' }
+  | { action: Answer; kind: 'exec'; prefix: string[]; shell?: 'powershell' }
   | { action: Answer; kind: 'mcp'; server: string; name: string }
   | { action: Answer; kind: 'fetch'; host: string }
 
@@ -96,18 +97,34 @@ function writesNoFiles(command: SimpleCommand): boolean {
 }
 
 /** How an approved simple command is remembered: by tool and subcommand, or verbatim. */
+/** The `shell` field of an answer about a command of this shell. */
+export function shellKey(powershell: boolean): { shell?: 'powershell' } {
+  return powershell ? { shell: 'powershell' } : {}
+}
+
+function isPowerShell(command: SimpleCommand): boolean {
+  return (command as { shell?: unknown }).shell === 'powershell'
+}
+
 export function generaliseCommand(command: SimpleCommand): RememberedAnswer {
-  const exact: RememberedAnswer = { action: 'allow', kind: 'exec', exact: command.source }
+  const shell = shellKey(isPowerShell(command))
+  const exact: RememberedAnswer = {
+    action: 'allow',
+    kind: 'exec',
+    exact: command.source,
+    ...shell,
+  }
   const tool = command.words[0]
   if (tool === undefined || tool.dynamic || !SUBCOMMAND_TOOLS.has(tool.text)) return exact
   if (!writesNoFiles(command)) return exact
   const depth = SCRIPT_RUNNERS.has(tool.text) && command.words[1]?.text === 'run' ? 3 : 2
   const prefix = plainWords(command, depth)
-  return prefix === undefined ? exact : { action: 'allow', kind: 'exec', prefix }
+  return prefix === undefined ? exact : { action: 'allow', kind: 'exec', prefix, ...shell }
 }
 
 export function answerMatchesCommand(answer: RememberedAnswer, command: SimpleCommand): boolean {
   if (answer.kind !== 'exec') return false
+  if ((answer.shell === 'powershell') !== isPowerShell(command)) return false
   if ('exact' in answer) return answer.exact === command.source
   if (!writesNoFiles(command)) return false
   return answer.prefix.every((token, index) => {
@@ -122,8 +139,9 @@ export function describeAnswer(answer: RememberedAnswer): string {
   }
   if (answer.kind === 'fetch') return `${answer.action} fetch from host "${answer.host}"`
   if (answer.kind !== 'exec') return `${answer.action} ${answer.kind} "${answer.path}"`
-  if ('exact' in answer) return `${answer.action} exec "${answer.exact}"`
-  return `${answer.action} exec starting with "${answer.prefix.join(' ')}"`
+  const shell = answer.shell === 'powershell' ? ' in PowerShell' : ''
+  if ('exact' in answer) return `${answer.action} exec "${answer.exact}"${shell}`
+  return `${answer.action} exec starting with "${answer.prefix.join(' ')}"${shell}`
 }
 
 function keyOf(answer: RememberedAnswer): string {
@@ -151,7 +169,7 @@ function parseAnswer(raw: unknown, file: string, index: number): RememberedAnswe
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw invalid(file, `${at} must be a mapping`)
   }
-  const { action, kind, path, exact, prefix, server, name, host, ...rest } = raw as Record<
+  const { action, kind, path, exact, prefix, server, name, host, shell, ...rest } = raw as Record<
     string,
     unknown
   >
@@ -161,6 +179,10 @@ function parseAnswer(raw: unknown, file: string, index: number): RememberedAnswe
     throw invalid(file, `${at}.action must be allow or deny`)
   }
   const given = [path, exact, prefix].filter((value) => value !== undefined).length
+  if (shell !== undefined && (kind !== 'exec' || shell !== 'powershell')) {
+    throw invalid(file, `${at}.shell can only be "powershell", on kind exec`)
+  }
+  const forShell = shellKey(shell === 'powershell')
   if (kind === 'fetch') {
     if (given !== 0 || server !== undefined || name !== undefined || !isFetchHost(host)) {
       throw invalid(file, `${at} must have exactly a lower-case "host"`)
@@ -185,12 +207,12 @@ function parseAnswer(raw: unknown, file: string, index: number): RememberedAnswe
   }
   if (kind !== 'exec') throw invalid(file, `${at}.kind must be read, write, exec, mcp or fetch`)
   if (given !== 1) throw invalid(file, `${at} must have exactly one of "exact" or "prefix"`)
-  if (typeof exact === 'string' && exact !== '') return { action, kind, exact }
+  if (typeof exact === 'string' && exact !== '') return { action, kind, exact, ...forShell }
   const tokens = Array.isArray(prefix) ? prefix : []
   if (tokens.length === 0 || !tokens.every((token) => typeof token === 'string' && token !== '')) {
     throw invalid(file, `${at} needs a non-empty "exact" string or "prefix" list of strings`)
   }
-  return { action, kind, prefix: tokens as string[] }
+  return { action, kind, prefix: tokens as string[], ...forShell }
 }
 
 /** Reads remembered answers. A missing file is empty; a malformed one is an error, never ignored. */

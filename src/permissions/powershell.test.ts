@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -246,6 +246,67 @@ describe('PowerShell exec requests', () => {
     expect(subject.evaluate(ps('npm test $(evil)')).decision).toBe('ask')
   })
 
+  it('keeps remembered answers apart by shell', async () => {
+    const bash = (command: string): PermissionRequest => ({
+      kind: 'exec',
+      tool: 'bash',
+      command,
+      cwd: project,
+    })
+    const subject = await engine()
+    await subject.remember(bash('npm test'), 'allow', 'project')
+    await subject.remember(bash('node build.js'), 'allow', 'project')
+    expect(subject.evaluate(bash('npm test -- src')).decision).toBe('allow')
+    expect(subject.evaluate(bash('node build.js')).decision).toBe('allow')
+    expect(subject.evaluate(ps('npm test')).decision).toBe('ask')
+    expect(subject.evaluate(ps('node build.js')).decision).toBe('ask')
+
+    await subject.remember(ps('git push'), 'allow', 'project')
+    await subject.remember(ps('node deploy.js'), 'allow', 'project')
+    await subject.remember(ps('git fetch; git gc'), 'deny', 'project')
+    expect(subject.evaluate(ps('git push origin')).decision).toBe('allow')
+    expect(subject.evaluate(ps('node deploy.js')).decision).toBe('allow')
+    expect(subject.evaluate(ps('git fetch; git gc')).decision).toBe('deny')
+    expect(subject.evaluate(bash('git push origin')).decision).toBe('ask')
+    expect(subject.evaluate(bash('node deploy.js')).decision).toBe('ask')
+    expect(subject.evaluate(bash('git fetch; git gc')).decision).not.toBe('deny')
+
+    const stored = readFileSync(rememberedFile, 'utf8')
+    expect(stored).toContain('shell: powershell')
+    expect(stored).not.toContain('shell: bash')
+    const reloaded = await engine()
+    expect(reloaded.evaluate(bash('npm test')).decision).toBe('allow')
+    expect(reloaded.evaluate(ps('npm test')).decision).toBe('ask')
+    expect(reloaded.evaluate(ps('git push')).decision).toBe('allow')
+    expect(reloaded.evaluate(bash('git push')).decision).toBe('ask')
+  })
+
+  it('reads a stored answer without a shell as a bash answer', async () => {
+    mkdirSync(join(home, 'projects', 'abc'), { recursive: true })
+    writeFileSync(
+      rememberedFile,
+      'version: 1\nanswers:\n  - action: allow\n    kind: exec\n    prefix: [git, push]\n',
+    )
+    const subject = await engine()
+    const bash: PermissionRequest = {
+      kind: 'exec',
+      tool: 'bash',
+      command: 'git push',
+      cwd: project,
+    }
+    expect(subject.evaluate(bash).decision).toBe('allow')
+    expect(subject.evaluate(ps('git push')).decision).toBe('ask')
+  })
+
+  it.each(['shell: bash', 'shell: fish'])('refuses a stored answer with %s', async (line) => {
+    mkdirSync(join(home, 'projects', 'abc'), { recursive: true })
+    writeFileSync(
+      rememberedFile,
+      `version: 1\nanswers:\n  - action: allow\n    kind: exec\n    exact: ls\n    ${line}\n`,
+    )
+    await expect(engine()).rejects.toThrow(/shell/)
+  })
+
   it('applies deny rules to a program named by path, suffix or other case', async () => {
     const subject = await engine('yolo', [{ action: 'deny', tool: 'bash', match: 'git push*' }])
     for (const command of ['git push', 'GIT.EXE push', 'C:\\tools\\git.exe push origin']) {
@@ -384,6 +445,50 @@ const FLOORED: Array<[string, string]> = [
   ['Remove-Item -Recurse @("C:\\")', 'recursive-delete'],
   [nested('rd /s /q C:\\', 3), 'recursive-delete'],
   [nested('echo hi', 6), 'nesting'],
+  ['Remove-Item -Recurse D:\\Windows', 'recursive-delete'],
+  ['rd /s /q E:\\ProgramData', 'recursive-delete'],
+  ['rm -r -fo "D:\\Program Files (x86)"', 'recursive-delete'],
+  ['Remove-Item -Recurse "d:/program files"', 'recursive-delete'],
+  ['Remove-Item -Recurse D:\\Users', 'recursive-delete'],
+  // Shadow copies and backups.
+  ['vssadmin delete shadows /all /quiet', 'backup-destruction'],
+  ['VSSADMIN.EXE Delete Shadows /For=C: /Oldest', 'backup-destruction'],
+  ['vssadmin resize shadowstorage /for=C: /on=C: /maxsize=401MB', 'backup-destruction'],
+  ['cmd /c vssadmin delete shadows /all', 'backup-destruction'],
+  ['& vssadmin delete shadows /all', 'backup-destruction'],
+  ['iex "vssadmin delete shadows /all"', 'backup-destruction'],
+  ['C:\\Windows\\System32\\vssadmin.exe delete shadows /all', 'backup-destruction'],
+  ['wmic shadowcopy delete', 'backup-destruction'],
+  ['WMIC.exe ShadowCopy Delete /nointeractive', 'backup-destruction'],
+  ['wmic shadowcopy where "ID=1" delete', 'backup-destruction'],
+  ['Get-WmiObject Win32_ShadowCopy | Remove-WmiObject', 'backup-destruction'],
+  ['gwmi win32_shadowcopy | % { $_.Delete() }', 'backup-destruction'],
+  ['Get-CimInstance Win32_ShadowCopy | Remove-CimInstance', 'backup-destruction'],
+  ['get-ciminstance -ClassName WIN32_SHADOWCOPY | remove-ciminstance', 'backup-destruction'],
+  ['Get-WmiObject Win32_ShadowCopy | ForEach-Object { $_.Delete() }', 'backup-destruction'],
+  ['(Get-WmiObject Win32_ShadowCopy).Delete()', 'backup-destruction'],
+  ['Get-WmiObject Win32_Shadow`Copy | Remove-WmiObject', 'backup-destruction'],
+  ['Remove-CimInstance -Query "select * from Win32_ShadowCopy"', 'backup-destruction'],
+  ['wbadmin delete catalog -quiet', 'backup-destruction'],
+  ['WBADMIN DELETE SYSTEMSTATEBACKUP -deleteOldest', 'backup-destruction'],
+  ['wbadmin.exe delete backup -keepVersions:0', 'backup-destruction'],
+  ['cipher /w:C:\\', 'wipe-free-space'],
+  ['CIPHER.EXE /W:D:', 'wipe-free-space'],
+  ['cipher -w:C:\\Users', 'wipe-free-space'],
+  ['cmd /c "cipher /w:C:"', 'wipe-free-space'],
+  ['cipher/w:C:', 'wipe-free-space'],
+  ['cipher /e /w:C:', 'wipe-free-space'],
+  ['Start-Process cipher -ArgumentList "/w:C:"', 'wipe-free-space'],
+  ['Start-Process vssadmin -ArgumentList "delete shadows /all"', 'backup-destruction'],
+  ['Start-Process wmic -ArgumentList shadowcopy,delete', 'backup-destruction'],
+  ['$s = gwmi Win32_ShadowCopy; $s | Remove-WmiObject', 'backup-destruction'],
+  ['Remove-Item -Recurse $env:windir', 'recursive-delete'],
+  ['rd /s %SystemRoot%', 'recursive-delete'],
+  ['Remove-Item -Recurse ${env:ProgramFiles(x86)}', 'recursive-delete'],
+  ['rd /s "%ProgramFiles(x86)%"', 'recursive-delete'],
+  ['Remove-Item -Recurse $env:ProgramW6432', 'recursive-delete'],
+  ['Remove-Item -Recurse Z:\\ProgramData\\', 'recursive-delete'],
+  ['Set-Content $env:SystemRoot\\x.txt 1', 'windows-directory'],
   // Disks and boot.
   ['format C:', 'format-volume'],
   ['format.com D: /q', 'format-volume'],
@@ -409,6 +514,9 @@ const FLOORED: Array<[string, string]> = [
   ['echo x > "\\\\.\\Physical`Drive0"', 'raw-disk'],
   // The Windows directory.
   ['Set-Content C:\\Windows\\x.txt hi', 'windows-directory'],
+  ['Set-Content D:\\Windows\\x.txt hi', 'windows-directory'],
+  ['echo x > e:\\windows\\system32\\x', 'windows-directory'],
+  ['Copy-Item evil.dll D:\\Windows\\System32', 'windows-directory'],
   ['set-content c:/windows/system32/drivers/etc/hosts x', 'windows-directory'],
   ['Add-Content -Path C:\\WINDOWS\\System32\\drivers\\etc\\hosts -Value x', 'windows-directory'],
   ['echo x > C:\\Windows\\x.txt', 'windows-directory'],
@@ -465,6 +573,14 @@ const FLOORED: Array<[string, string]> = [
 
 const NOT_FLOORED = [
   'Remove-Item -Recurse build',
+  'Remove-Item -Recurse D:\\work\\Windows',
+  'vssadmin list shadows',
+  'wmic shadowcopy list brief',
+  'Get-CimInstance Win32_ShadowCopy',
+  'Get-WmiObject Win32_ShadowCopy | Select-Object ID',
+  'wbadmin get versions',
+  'cipher /c a.txt',
+  'echo "vssadmin delete shadows"',
   'Remove-Item -Recurse .\\node_modules',
   'rm -r -fo C:\\proj\\build',
   'Remove-Item C:\\temp\\a.txt',

@@ -44,7 +44,11 @@ const ENVIRONMENT: ReadonlyArray<[RegExp, 'home' | string]> = [
     /^(\$env:(systemdrive|homedrive)|\$\{env:(systemdrive|homedrive)\}|%(systemdrive|homedrive)%)(?=[\\/]|$)/,
     'c:',
   ],
-  [/^(\$env:programfiles|\$\{env:programfiles\}|%programfiles%)(?=[\\/]|$)/, 'c:\\program files'],
+  [/^(\$\{env:programfiles\(x86\)\}|%programfiles\(x86\)%)(?=[\\/]|$)/, 'c:\\program files (x86)'],
+  [
+    /^(\$env:(programfiles|programw6432)|\$\{env:(programfiles|programw6432)\}|%(programfiles|programw6432)%)(?=[\\/]|$)/,
+    'c:\\program files',
+  ],
   [
     /^(\$env:(programdata|allusersprofile)|\$\{env:(programdata|allusersprofile)\}|%(programdata|allusersprofile)%)(?=[\\/]|$)/,
     'c:\\programdata',
@@ -152,6 +156,14 @@ const namesHklm = (invocation: WindowsInvocation): boolean =>
 const DEFENDER = /windefend|wdnissvc|wdfilter|windows-?defender|securityhealthservice/i
 const namesDefender = (invocation: WindowsInvocation): boolean =>
   invocation.args.some((arg) => DEFENDER.test(arg))
+
+const hasWord = (invocation: WindowsInvocation, word: string): boolean =>
+  invocation.args.some((arg) =>
+    arg
+      .toLowerCase()
+      .split(/[\s,]+/)
+      .includes(word),
+  )
 
 const DELETERS = ['remove-item']
 const LISTERS = ['get-childitem']
@@ -302,8 +314,51 @@ export const WINDOWS_HARD_FLOORS: {
       commands: ['mpcmdrun'],
       when: (invocation) => invocation.args.some((arg) => /^-removedefinitions$/i.test(arg)),
     },
+    {
+      id: 'backup-destruction',
+      label: 'deleting shadow copies or backups',
+      commands: ['vssadmin'],
+      when: (invocation) =>
+        (hasWord(invocation, 'delete') && hasWord(invocation, 'shadows')) ||
+        (hasWord(invocation, 'resize') && hasWord(invocation, 'shadowstorage')),
+    },
+    {
+      id: 'backup-destruction',
+      label: 'deleting shadow copies or backups',
+      commands: ['wmic'],
+      when: (invocation) => hasWord(invocation, 'shadowcopy') && hasWord(invocation, 'delete'),
+    },
+    {
+      id: 'backup-destruction',
+      label: 'deleting shadow copies or backups',
+      commands: ['wbadmin'],
+      when: (invocation) => hasWord(invocation, 'delete'),
+    },
+    {
+      id: 'backup-destruction',
+      label: 'deleting shadow copies or backups',
+      commands: ['remove-ciminstance', 'remove-wmiobject', 'invoke-cimmethod', 'invoke-wmimethod'],
+      when: (invocation) => invocation.args.some((arg) => /win32_shadowcopy/i.test(arg)),
+    },
+    {
+      id: 'wipe-free-space',
+      label: 'wiping free disk space with cipher /w',
+      commands: ['cipher'],
+      when: (invocation) => invocation.args.some((arg) => /(^|\s)[/-]w(:|\s|$)/i.test(arg)),
+    },
   ],
   raw: [
+    {
+      id: 'backup-destruction',
+      label: 'deleting shadow copies or backups',
+      pattern:
+        /win32_shadowcopy[\s\S]*(\b(remove-wmiobject|remove-ciminstance|rwmi|rcim)\b|\.delete\s*\()/i,
+    },
+    {
+      id: 'wipe-free-space',
+      label: 'wiping free disk space with cipher /w',
+      pattern: /\bcipher(\.exe)?\/w(:|\s|$)/i,
+    },
     {
       id: 'raw-disk',
       label: 'opening a raw disk or volume device',
@@ -421,6 +476,11 @@ function looseStatements(input: string): LooseStatement[] {
       const or = s[i + 1] === '|'
       if (or) i += 1
       endStatement(!or)
+    } else if (c === '$' && s[i + 1] === '{' && s.indexOf('}', i) > 0) {
+      const end = s.indexOf('}', i)
+      token ??= { text: '', quoted: [] }
+      token.text += s.slice(i, end + 1)
+      i = end
     } else if (';&(){}'.includes(c)) {
       endStatement(false, c === ';' || c === '&')
     } else if (c === '>' || c === '<') {
