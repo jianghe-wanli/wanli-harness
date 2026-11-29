@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs'
+import { HarnessError } from './errors.ts'
 
 /**
  * Path primitives shared by every module, so that the permission engine, the
@@ -16,7 +17,6 @@ export function hostPathFlavour(): PathFlavour {
 }
 
 const RESERVED_DEVICE = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)$/i
-const ADMIN_SHARE = /^([a-z]|admin|ipc)\$$/i
 
 /** `\\?\C:\dir` names the same file as `C:\dir`; other paths are returned unchanged. */
 export function stripLongPathPrefix(
@@ -25,6 +25,19 @@ export function stripLongPathPrefix(
 ): string {
   if (flavour !== 'win32') return path
   return /^[\\/]{2}\?[\\/][A-Za-z]:[\\/]/.test(path) ? path.slice(4) : path
+}
+
+/**
+ * True when resolving the path could make Windows contact another machine:
+ * UNC in every spelling (`\\host\share`, `//host/share`, `\\?\UNC\…`,
+ * `\\host@SSL\…`) and the device namespaces that can name one. Opening or
+ * even stat-ing such a path sends the user's credentials to the host, so it
+ * must never reach the file system before a person has agreed.
+ */
+export function isNetworkPath(path: string, flavour: PathFlavour = hostPathFlavour()): boolean {
+  if (flavour !== 'win32') return false
+  const local = stripLongPathPrefix(path, flavour)
+  return /^[\\/]{2}/.test(local) || /^[\\/]\?\?[\\/]/.test(local)
 }
 
 /**
@@ -46,9 +59,9 @@ export function pathProblem(
     return 'it is a device namespace path (\\\\.\\ or \\\\?\\)'
   }
   if (/^[\\/]{2}/.test(path)) {
-    const [, share = ''] = path.slice(2).split(/[\\/]+/)
-    if (ADMIN_SHARE.test(share)) return 'it goes through an administrative share'
-  } else if (/^[A-Za-z]:/.test(path)) {
+    return 'it is a network (UNC) path; copy the file into the project or map a drive letter and use that'
+  }
+  if (/^[A-Za-z]:/.test(path)) {
     if (!/^[A-Za-z]:[\\/]/.test(path)) {
       return 'it is drive-relative; write the drive root, like C:\\dir\\file'
     }
@@ -105,5 +118,8 @@ export function toGlobPath(path: string, flavour: PathFlavour = hostPathFlavour(
  * which the portable implementation leaves as typed.
  */
 export function realpathExisting(path: string): string {
+  if (isNetworkPath(path)) {
+    throw new HarnessError('network_path', `${path} is a network path and is not resolved`)
+  }
   return hostPathFlavour() === 'win32' ? realpathSync.native(path) : realpathSync(path)
 }

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createSandbox, type Sandbox } from './testkit.ts'
+import { resolveReal } from './paths.ts'
 
 describe.skipIf(process.platform !== 'win32')('fs tools on Windows', () => {
   let box: Sandbox
@@ -22,6 +23,10 @@ describe.skipIf(process.platform !== 'win32')('fs tools on Windows', () => {
     ['C:a.txt'],
     ['\\\\.\\C:\\Windows\\win.ini'],
     ['\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\a'],
+    ['\\\\wanli-test.invalid\\share\\a.txt'],
+    ['//wanli-test.invalid/share/a.txt'],
+    ['\\\\wanli-test.invalid@SSL\\DavWWWRoot\\a.txt'],
+    ['\\\\?\\UNC\\wanli-test.invalid\\share\\a.txt'],
   ])('refuses the path %j before asking for permission', (path) => {
     box.file('a.txt', 'kept')
     for (const [name, args] of [
@@ -76,6 +81,12 @@ describe.skipIf(process.platform !== 'win32')('fs tools on Windows', () => {
     expect(globbed.content).toContain('App.TS')
     const grepped = await box.run('grep', { pattern: 'needle', glob: 'src\\*.ts' })
     expect(grepped.content).toContain('needle')
+  })
+
+  it('refuses to follow a path that leads to a network share', () => {
+    expect(() => resolveReal('\\\\wanli-test.invalid\\share\\a.txt')).toThrow(
+      /leads to a network \(UNC\) path/,
+    )
   })
 
   it('refuses a glob pattern that names a drive', () => {

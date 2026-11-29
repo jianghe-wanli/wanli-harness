@@ -1,6 +1,12 @@
 import { lstatSync, readlinkSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
-import { hostPathFlavour, pathKey, realpathExisting, type PathFlavour } from '../core/paths.ts'
+import {
+  hostPathFlavour,
+  isNetworkPath,
+  pathKey,
+  realpathExisting,
+  type PathFlavour,
+} from '../core/paths.ts'
 
 const MAX_LINK_HOPS = 40
 
@@ -23,6 +29,8 @@ export function normalisePath(path: string, userHome: string, base: string): str
  * links to where a write would land. Read-only on the file system.
  */
 export function resolveReal(path: string, hops = 0): string {
+  // A network path is judged as written: looking at it would already contact the host.
+  if (isNetworkPath(path)) return path
   try {
     return realpathExisting(path)
   } catch {
@@ -47,6 +55,7 @@ export function resolveReal(path: string, hops = 0): string {
  * later `..` is applied, so `link/../x` lands next to the link's target.
  */
 export function physicalPath(absolute: string): string {
+  if (isNetworkPath(absolute)) return absolute
   const root = parse(absolute).root
   let current = root === '' ? '/' : root
   const separator = hostPathFlavour() === 'win32' ? /[\\/]/ : '/'
@@ -61,7 +70,9 @@ export function physicalPath(absolute: string): string {
 export function allPathForms(path: string, userHome: string, base: string): string[] {
   const expanded = expandHome(path, userHome)
   const absolute = isAbsolute(expanded) ? expanded : `${base}/${expanded}`
-  const lexical = longForm(resolve(absolute))
+  const resolved = resolve(absolute)
+  if (isNetworkPath(resolved)) return [resolved]
+  const lexical = longForm(resolved)
   return [...new Set([lexical, resolveReal(lexical), physicalPath(absolute)])]
 }
 
@@ -71,7 +82,7 @@ export function allPathForms(path: string, userHome: string, base: string): stri
  * the lexical form of a path inside the project could look like one outside.
  */
 export function longForm(path: string): string {
-  if (hostPathFlavour() !== 'win32') return path
+  if (hostPathFlavour() !== 'win32' || isNetworkPath(path)) return path
   const root = parse(path).root
   let current = root
   const parts = path

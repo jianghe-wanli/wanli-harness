@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } fr
 import { ToolInputError } from '../../core/errors.ts'
 import {
   hostPathFlavour,
+  isNetworkPath,
   pathProblem,
   realpathExisting,
   stripLongPathPrefix,
@@ -31,6 +32,12 @@ export function expandPath(given: string, cwd: string, homeDir: string): string 
 export function resolveReal(absPath: string): string {
   let current = resolve(absPath)
   for (let hop = 0; hop <= MAX_SYMLINK_HOPS; hop += 1) {
+    // Looking at a network path would already contact the host.
+    if (isNetworkPath(current)) {
+      throw new ToolInputError(
+        `${absPath} leads to a network (UNC) path. Copy the file into the project or map a drive letter and use that.`,
+      )
+    }
     const { existing, rest } = splitExisting(current)
     const first = rest[0]
     if (first === undefined) return existing

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isNetworkPath,
   isPathUnder,
   pathKey,
   pathProblem,
@@ -29,7 +30,6 @@ describe('pathProblem', () => {
       '..\\sibling',
       '~\\notes.md',
       '.git\\config',
-      '\\\\server\\share\\dir\\file',
       'console.log',
       'nulls.txt',
       'a b\\c.d.e',
@@ -65,7 +65,11 @@ describe('pathProblem', () => {
     ['c:..\\x', /drive-relative/],
     ['\\Windows\\system32', /no drive letter/],
     ['/etc/passwd', /no drive letter/],
-    ['\\\\localhost\\C$\\p\\.git\\config', /administrative share/],
+    ['\\\\localhost\\C$\\p\\.git\\config', /network \(UNC\) path/],
+    ['\\\\server\\share\\dir\\file', /network \(UNC\) path; copy the file into the project or map/],
+    ['//server/share/file', /network \(UNC\) path/],
+    ['\\\\server@SSL\\DavWWWRoot\\file', /network \(UNC\) path/],
+    ['\\\\?\\UNC\\server\\share\\file', /device namespace/],
   ])('refuses %s on Windows', (path, why) => {
     expect(pathProblem(path, 'win32')).toMatch(why)
   })
@@ -103,5 +107,27 @@ describe('path keys', () => {
     expect(isPathUnder('C:\\Project2\\a', 'C:\\Proj', 'win32')).toBe(false)
     expect(isPathUnder('C:\\Proj', 'C:\\', 'win32')).toBe(true)
     expect(isPathUnder('D:\\Proj', 'C:\\', 'win32')).toBe(false)
+  })
+})
+
+describe('isNetworkPath', () => {
+  it.each([
+    '\\\\server\\share\\file',
+    '//server/share/file',
+    '\\/server/share',
+    '\\\\server@SSL\\DavWWWRoot\\file',
+    '\\\\?\\UNC\\server\\share\\file',
+    '\\\\.\\UNC\\server\\share\\file',
+    '\\??\\UNC\\server\\share\\file',
+    '\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share',
+  ])('knows %s could reach another machine', (path) => {
+    expect(isNetworkPath(path, 'win32')).toBe(true)
+  })
+
+  it('leaves local paths and POSIX alone', () => {
+    for (const path of ['C:\\p\\file', 'c:/p/file', '\\\\?\\C:\\p\\file', 'src\\a.ts', '\\dir']) {
+      expect(isNetworkPath(path, 'win32'), path).toBe(false)
+    }
+    expect(isNetworkPath('//server/share', 'posix')).toBe(false)
   })
 })
