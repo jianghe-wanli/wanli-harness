@@ -165,11 +165,25 @@ const hasWord = (invocation: WindowsInvocation, word: string): boolean =>
       .includes(word),
   )
 
-/** The words of a console program's arguments that are not switches: `-ArgumentList "delete shadows /all"` gives delete, shadows. */
-const verbs = (invocation: WindowsInvocation): string[] =>
-  invocation.args
+const plainWords = (args: readonly string[]): string[] =>
+  args
     .flatMap((arg) => arg.toLowerCase().split(/[\s,]+/))
     .filter((word) => word !== '' && !/^[-/]/.test(word))
+
+/**
+ * The readings of a console program's arguments without switches. A launcher's own options may
+ * sit before its argument list (`Start-Process x -WindowStyle Hidden -ArgumentList "delete shadows"`),
+ * so the words after each `-ArgumentList` are a reading too.
+ */
+function operations(invocation: WindowsInvocation): string[][] {
+  const readings = [plainWords(invocation.args)]
+  for (const [at, arg] of invocation.args.entries()) {
+    const list = /^-a\w*(?::(.*))?$/is.exec(arg)
+    if (list === null) continue
+    readings.push(plainWords([list[1] ?? '', ...invocation.args.slice(at + 1)]))
+  }
+  return readings
+}
 
 const SHADOW_COPY_FLOOR: FloorHit = {
   id: 'backup-destruction',
@@ -331,8 +345,8 @@ export const WINDOWS_HARD_FLOORS: {
       label: 'deleting shadow copies or backups',
       commands: ['vssadmin'],
       when: (invocation) =>
-        ['delete shadows', 'resize shadowstorage'].includes(
-          verbs(invocation).slice(0, 2).join(' '),
+        operations(invocation).some((words) =>
+          ['delete shadows', 'resize shadowstorage'].includes(words.slice(0, 2).join(' ')),
         ),
     },
     {
@@ -345,7 +359,7 @@ export const WINDOWS_HARD_FLOORS: {
       id: 'backup-destruction',
       label: 'deleting shadow copies or backups',
       commands: ['wbadmin'],
-      when: (invocation) => verbs(invocation)[0] === 'delete',
+      when: (invocation) => operations(invocation).some((words) => words[0] === 'delete'),
     },
     {
       id: 'backup-destruction',
@@ -353,13 +367,14 @@ export const WINDOWS_HARD_FLOORS: {
       commands: ['remove-ciminstance', 'remove-wmiobject', 'invoke-cimmethod', 'invoke-wmimethod'],
       when: (invocation) =>
         invocation.args.some((arg) => /win32_shadowcopy/i.test(arg)) &&
-        (invocation.name.startsWith('remove-') || hasWord(invocation, 'delete')),
+        (invocation.name.startsWith('remove-') ||
+          invocation.args.some((arg) => /\bdelete\b/i.test(arg))),
     },
     {
       id: 'wipe-free-space',
       label: 'wiping free disk space with cipher /w',
       commands: ['cipher'],
-      when: (invocation) => invocation.args.some((arg) => /(^|\s)[/-]w(:|\s|$)/i.test(arg)),
+      when: (invocation) => invocation.args.some((arg) => /(^|\s|\/[a-z])[/-]w(:|\s|$)/i.test(arg)),
     },
   ],
   raw: [
@@ -552,9 +567,10 @@ function scan(input: string, initial: Context, depth: number): FloorHit | undefi
     const texts = statement.tokens.map((token) => token.text)
     // cmd reads `rd/s/q` as `rd /s /q`.
     for (let at = texts.length - 1; at >= 0; at -= 1) {
-      const glued = /^(rd|rmdir|del|erase|format)((\/[a-z?])+)$|^(cipher(?:\.exe)?)(\/.+)$/i.exec(
-        texts[at] as string,
-      )
+      const glued =
+        /^(rd|rmdir|del|erase|format)((\/[a-z?])+)$|^(cipher(?:\.exe)?)((?:\/[a-z])*\/w(?::.*)?)$/i.exec(
+          texts[at] as string,
+        )
       if (glued !== null) {
         texts.splice(at, 1, (glued[1] ?? glued[4]) as string, (glued[2] ?? glued[5]) as string)
       }
