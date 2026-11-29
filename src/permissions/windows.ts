@@ -165,6 +165,18 @@ const hasWord = (invocation: WindowsInvocation, word: string): boolean =>
       .includes(word),
   )
 
+/** The words of a console program's arguments that are not switches: `-ArgumentList "delete shadows /all"` gives delete, shadows. */
+const verbs = (invocation: WindowsInvocation): string[] =>
+  invocation.args
+    .flatMap((arg) => arg.toLowerCase().split(/[\s,]+/))
+    .filter((word) => word !== '' && !/^[-/]/.test(word))
+
+const SHADOW_COPY_FLOOR: FloorHit = {
+  id: 'backup-destruction',
+  label: 'deleting shadow copies or backups',
+}
+const INSTANCE_REMOVERS = ['remove-wmiobject', 'remove-ciminstance', 'rwmi', 'rcim']
+
 const DELETERS = ['remove-item']
 const LISTERS = ['get-childitem']
 const MOVERS = ['set-location', 'push-location', 'pop-location']
@@ -319,8 +331,9 @@ export const WINDOWS_HARD_FLOORS: {
       label: 'deleting shadow copies or backups',
       commands: ['vssadmin'],
       when: (invocation) =>
-        (hasWord(invocation, 'delete') && hasWord(invocation, 'shadows')) ||
-        (hasWord(invocation, 'resize') && hasWord(invocation, 'shadowstorage')),
+        ['delete shadows', 'resize shadowstorage'].includes(
+          verbs(invocation).slice(0, 2).join(' '),
+        ),
     },
     {
       id: 'backup-destruction',
@@ -332,13 +345,15 @@ export const WINDOWS_HARD_FLOORS: {
       id: 'backup-destruction',
       label: 'deleting shadow copies or backups',
       commands: ['wbadmin'],
-      when: (invocation) => hasWord(invocation, 'delete'),
+      when: (invocation) => verbs(invocation)[0] === 'delete',
     },
     {
       id: 'backup-destruction',
       label: 'deleting shadow copies or backups',
       commands: ['remove-ciminstance', 'remove-wmiobject', 'invoke-cimmethod', 'invoke-wmimethod'],
-      when: (invocation) => invocation.args.some((arg) => /win32_shadowcopy/i.test(arg)),
+      when: (invocation) =>
+        invocation.args.some((arg) => /win32_shadowcopy/i.test(arg)) &&
+        (invocation.name.startsWith('remove-') || hasWord(invocation, 'delete')),
     },
     {
       id: 'wipe-free-space',
@@ -348,17 +363,6 @@ export const WINDOWS_HARD_FLOORS: {
     },
   ],
   raw: [
-    {
-      id: 'backup-destruction',
-      label: 'deleting shadow copies or backups',
-      pattern:
-        /win32_shadowcopy[\s\S]*(\b(remove-wmiobject|remove-ciminstance|rwmi|rcim)\b|\.delete\s*\()/i,
-    },
-    {
-      id: 'wipe-free-space',
-      label: 'wiping free disk space with cipher /w',
-      pattern: /\bcipher(\.exe)?\/w(:|\s|$)/i,
-    },
     {
       id: 'raw-disk',
       label: 'opening a raw disk or volume device',
@@ -531,6 +535,16 @@ function scan(input: string, initial: Context, depth: number): FloorHit | undefi
     return false
   })
 
+  // Shadow copies are removed through an object fetched earlier: `$s = gwmi Win32_ShadowCopy; $s | Remove-WmiObject`.
+  if (/win32_shadowcopy/i.test(text)) {
+    const removes = statements.some((statement, index) =>
+      (suspect[index] === true ? statement.tokens : statement.tokens.slice(0, 1)).some((token) =>
+        INSTANCE_REMOVERS.includes(looseCommandName(token.text)),
+      ),
+    )
+    if (removes || /win32_shadowcopy[\s\S]*\.delete\s*\(/i.test(text)) return SHADOW_COPY_FLOOR
+  }
+
   let listing = false
   let context = initial
   for (const [index, statement] of statements.entries()) {
@@ -538,8 +552,12 @@ function scan(input: string, initial: Context, depth: number): FloorHit | undefi
     const texts = statement.tokens.map((token) => token.text)
     // cmd reads `rd/s/q` as `rd /s /q`.
     for (let at = texts.length - 1; at >= 0; at -= 1) {
-      const glued = /^(rd|rmdir|del|erase|format)((\/[a-z?])+)$/i.exec(texts[at] as string)
-      if (glued !== null) texts.splice(at, 1, glued[1] as string, glued[2] as string)
+      const glued = /^(rd|rmdir|del|erase|format)((\/[a-z?])+)$|^(cipher(?:\.exe)?)(\/.+)$/i.exec(
+        texts[at] as string,
+      )
+      if (glued !== null) {
+        texts.splice(at, 1, (glued[1] ?? glued[4]) as string, (glued[2] ?? glued[5]) as string)
+      }
     }
     // Arguments in parentheses, which the split above set apart: `Remove-Item -Recurse (Resolve-Path C:\)`.
     const trailing: string[] = []
