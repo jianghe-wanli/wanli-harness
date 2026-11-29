@@ -34,7 +34,7 @@ describe.each(engines)('grep with $engine', ({ rgPath, available }) => {
       const strict: ToolContext['decide'] = (request) =>
         !('path' in request) || request.path.endsWith('secrets.ts')
           ? 'ask'
-          : request.path.includes('/private/')
+          : /[\\/]private[\\/]/.test(request.path)
             ? 'deny'
             : 'allow'
 
@@ -46,7 +46,7 @@ describe.each(engines)('grep with $engine', ({ rgPath, available }) => {
 
       // A verdict of "ask" for every file below the root shows nothing.
       const asking: ToolContext['decide'] = (request) =>
-        'path' in request && request.path.includes('/private/') ? 'deny' : 'ask'
+        'path' in request && /[\\/]private[\\/]/.test(request.path) ? 'deny' : 'ask'
       const unapproved = await search(asking, { pattern: 'alpha', glob: '**/*.ts' })
       expect(unapproved.content).not.toContain('alpha')
       expect(unapproved.content).toContain('files were left out')
@@ -207,22 +207,25 @@ describe.each(engines)('grep with $engine', ({ rgPath, available }) => {
   })
 })
 
-describe.skipIf(process.getuid?.() === 0)('grep on an unreadable file', () => {
-  it.each(engines.filter((engine) => engine.available))(
-    'is an error with $engine',
-    async ({ rgPath }) => {
-      const box = createSandbox({ rgPath })
-      try {
-        chmodSync(box.file('locked.txt', 'alpha\n'), 0o000)
-        const result = await box.run('grep', { pattern: 'alpha', path: 'locked.txt' })
-        expect(result.isError).toBe(true)
-        expect(result.content).toContain('locked.txt')
-      } finally {
-        box.cleanup()
-      }
-    },
-  )
-})
+describe.skipIf(process.getuid?.() === 0 || process.platform === 'win32')(
+  'grep on an unreadable file',
+  () => {
+    it.each(engines.filter((engine) => engine.available))(
+      'is an error with $engine',
+      async ({ rgPath }) => {
+        const box = createSandbox({ rgPath })
+        try {
+          chmodSync(box.file('locked.txt', 'alpha\n'), 0o000)
+          const result = await box.run('grep', { pattern: 'alpha', path: 'locked.txt' })
+          expect(result.isError).toBe(true)
+          expect(result.content).toContain('locked.txt')
+        } finally {
+          box.cleanup()
+        }
+      },
+    )
+  },
+)
 
 describe('grep arguments', () => {
   let box: Sandbox

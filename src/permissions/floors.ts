@@ -102,6 +102,11 @@ export function isCatastrophicTarget(text: string, invocation: Invocation): bool
     ? resolve(expanded)
     : resolve(invocation.cwd as string, expanded)
   if (hostPathFlavour() === 'win32') {
+    // A POSIX shell on Windows (Git Bash, MSYS) has its own `/` and `/etc`.
+    if (expanded.startsWith('/') && !expanded.startsWith('//')) {
+      const posix = expanded.replace(/\/+$/, '')
+      if (posix === '' || SYSTEM_DIRS.has(posix)) return true
+    }
     return (
       parse(path).root === path ||
       WINDOWS_SYSTEM_DIR.test(pathKey(path)) ||

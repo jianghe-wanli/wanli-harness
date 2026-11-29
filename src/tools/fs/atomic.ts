@@ -9,7 +9,15 @@ import { pathKey } from '../../core/paths.ts'
  */
 export async function writeFileAtomic(path: string, bytes: Uint8Array): Promise<void> {
   const dir = dirname(path)
-  await mkdir(dir, { recursive: true })
+  await mkdir(dir, { recursive: true }).catch((error: unknown) => {
+    // Windows reports a file in the way of a directory as EEXIST; POSIX says ENOTDIR.
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw Object.assign(new Error(`ENOTDIR: not a directory, mkdir '${dir}'`), {
+        code: 'ENOTDIR',
+      })
+    }
+    throw error
+  })
   const mode = await stat(path).then(
     (stats) => stats.mode & 0o7777,
     () => undefined,

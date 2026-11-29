@@ -165,19 +165,22 @@ describe('save', () => {
     expect(ws.warnings.join('\n')).toContain('data.bin')
   })
 
-  it.skipIf(isRoot)('skips a file it cannot read and still records the rest', async () => {
-    ws.write('a.txt', 'one')
-    ws.write('secret.key', 'secret', 0o000)
-    const checkpointer = ws.checkpointer()
+  it.skipIf(isRoot || process.platform === 'win32')(
+    'skips a file it cannot read and still records the rest',
+    async () => {
+      ws.write('a.txt', 'one')
+      ws.write('secret.key', 'secret', 0o000)
+      const checkpointer = ws.checkpointer()
 
-    const id = (await checkpointer.save()) as string
-    await checkpointer.save()
+      const id = (await checkpointer.save()) as string
+      await checkpointer.save()
 
-    expect([...ws.recorded(id).keys()]).toEqual(['a.txt'])
-    expect(ws.warnings).toHaveLength(1)
-    expect(ws.warnings[0]).toContain('secret.key')
-    expect(ws.warnings[0]).toContain('cannot be read')
-  })
+      expect([...ws.recorded(id).keys()]).toEqual(['a.txt'])
+      expect(ws.warnings).toHaveLength(1)
+      expect(ws.warnings[0]).toContain('secret.key')
+      expect(ws.warnings[0]).toContain('cannot be read')
+    },
+  )
 
   it('resolves undefined and warns once when git is not installed', async () => {
     ws.write('a.txt', 'one')
@@ -205,35 +208,41 @@ describe('save', () => {
     expect(ws.warnings).toHaveLength(1)
   })
 
-  it('resolves undefined when git fails, and when reporting the warning fails as well', async () => {
-    ws.write('a.txt', 'one')
-    const git = script(join(ws.base, 'bin', 'git'), 'echo "fatal: disk full" >&2\nexit 128')
-    const checkpointer = ws.checkpointer({
-      git,
-      onWarning: (warning: string) => {
-        ws.warnings.push(warning)
-        throw new Error('sink failed')
-      },
-    })
+  it.skipIf(process.platform === 'win32')(
+    'resolves undefined when git fails, and when reporting the warning fails as well',
+    async () => {
+      ws.write('a.txt', 'one')
+      const git = script(join(ws.base, 'bin', 'git'), 'echo "fatal: disk full" >&2\nexit 128')
+      const checkpointer = ws.checkpointer({
+        git,
+        onWarning: (warning: string) => {
+          ws.warnings.push(warning)
+          throw new Error('sink failed')
+        },
+      })
 
-    expect(await checkpointer.save()).toBeUndefined()
-    expect(ws.warnings).toHaveLength(1)
-    expect(ws.warnings[0]).toContain('disk full')
-  })
+      expect(await checkpointer.save()).toBeUndefined()
+      expect(ws.warnings).toHaveLength(1)
+      expect(ws.warnings[0]).toContain('disk full')
+    },
+  )
 
-  it('gives up a save that takes too long and stops checkpointing for the run', async () => {
-    ws.write('a.txt', 'one')
-    const git = script(join(ws.base, 'bin', 'git'), 'exec sleep 30')
-    const checkpointer = ws.checkpointer({ git, saveTimeoutMs: 300 })
+  it.skipIf(process.platform === 'win32')(
+    'gives up a save that takes too long and stops checkpointing for the run',
+    async () => {
+      ws.write('a.txt', 'one')
+      const git = script(join(ws.base, 'bin', 'git'), 'exec sleep 30')
+      const checkpointer = ws.checkpointer({ git, saveTimeoutMs: 300 })
 
-    const started = Date.now()
-    expect(await checkpointer.save()).toBeUndefined()
-    expect(await checkpointer.save()).toBeUndefined()
+      const started = Date.now()
+      expect(await checkpointer.save()).toBeUndefined()
+      expect(await checkpointer.save()).toBeUndefined()
 
-    expect(Date.now() - started).toBeLessThan(10_000)
-    expect(ws.warnings).toHaveLength(1)
-    expect(ws.warnings[0]).toContain('Checkpoints are off')
-  })
+      expect(Date.now() - started).toBeLessThan(10_000)
+      expect(ws.warnings).toHaveLength(1)
+      expect(ws.warnings[0]).toContain('Checkpoints are off')
+    },
+  )
 
   it('recovers from a lock file left behind by a process that died', async () => {
     ws.write('a.txt', 'one')
@@ -308,29 +317,32 @@ describe('restore', () => {
     expect(ws.read('b.txt')).toBe('b')
   })
 
-  it('keeps the executable bit and the other permission bits of a file', async () => {
-    ws.write('run.sh', '#!/bin/sh\n', 0o755)
-    ws.write('plain.txt', 'plain', 0o644)
-    ws.write('private.txt', 'private', 0o600)
-    const checkpointer = ws.checkpointer()
-    const id = (await checkpointer.save()) as string
-    expect(ws.recorded(id).get('run.sh')).toBe('100755')
+  it.skipIf(process.platform === 'win32')(
+    'keeps the executable bit and the other permission bits of a file',
+    async () => {
+      ws.write('run.sh', '#!/bin/sh\n', 0o755)
+      ws.write('plain.txt', 'plain', 0o644)
+      ws.write('private.txt', 'private', 0o600)
+      const checkpointer = ws.checkpointer()
+      const id = (await checkpointer.save()) as string
+      expect(ws.recorded(id).get('run.sh')).toBe('100755')
 
-    chmodSync(join(ws.root, 'run.sh'), 0o644)
-    chmodSync(join(ws.root, 'plain.txt'), 0o755)
-    ws.write('private.txt', 'changed')
-    ws.remove('run.sh')
-    ws.write('run.sh', 'changed', 0o644)
+      chmodSync(join(ws.root, 'run.sh'), 0o644)
+      chmodSync(join(ws.root, 'plain.txt'), 0o755)
+      ws.write('private.txt', 'changed')
+      ws.remove('run.sh')
+      ws.write('run.sh', 'changed', 0o644)
 
-    const changed = await checkpointer.restore(id)
+      const changed = await checkpointer.restore(id)
 
-    expect(changed.sort()).toEqual(['plain.txt', 'private.txt', 'run.sh'])
-    expect(mode('run.sh') & 0o111).not.toBe(0)
-    expect(ws.read('run.sh')).toBe('#!/bin/sh\n')
-    expect(mode('plain.txt') & 0o111).toBe(0)
-    expect(mode('private.txt')).toBe(0o600)
-    expect(ws.read('private.txt')).toBe('private')
-  })
+      expect(changed.sort()).toEqual(['plain.txt', 'private.txt', 'run.sh'])
+      expect(mode('run.sh') & 0o111).not.toBe(0)
+      expect(ws.read('run.sh')).toBe('#!/bin/sh\n')
+      expect(mode('plain.txt') & 0o111).toBe(0)
+      expect(mode('private.txt')).toBe(0o600)
+      expect(ws.read('private.txt')).toBe('private')
+    },
+  )
 
   it('restores symbolic links as links', async () => {
     ws.write('target.txt', 'target')
@@ -356,30 +368,33 @@ describe('restore', () => {
     expect(ws.read('was-file')).toBe('file')
   })
 
-  it('handles file names with spaces, glob characters, dashes, newlines and non-ASCII text', async () => {
-    const names = [
-      'a b.txt',
-      '*.txt',
-      '[x].txt',
-      '-rf',
-      'line\nbreak',
-      '文件.txt',
-      ':(top)x',
-      'd/?',
-    ]
-    for (const name of names) ws.write(name, `content of ${name}`)
-    const checkpointer = ws.checkpointer()
-    const id = (await checkpointer.save()) as string
+  it.skipIf(process.platform === 'win32')(
+    'handles file names with spaces, glob characters, dashes, newlines and non-ASCII text',
+    async () => {
+      const names = [
+        'a b.txt',
+        '*.txt',
+        '[x].txt',
+        '-rf',
+        'line\nbreak',
+        '文件.txt',
+        ':(top)x',
+        'd/?',
+      ]
+      for (const name of names) ws.write(name, `content of ${name}`)
+      const checkpointer = ws.checkpointer()
+      const id = (await checkpointer.save()) as string
 
-    for (const name of names) ws.remove(name)
-    ws.write('other*.txt', 'new')
+      for (const name of names) ws.remove(name)
+      ws.write('other*.txt', 'new')
 
-    const changed = await checkpointer.restore(id)
+      const changed = await checkpointer.restore(id)
 
-    expect(changed.sort()).toEqual([...names, 'other*.txt'].sort())
-    for (const name of names) expect(ws.read(name)).toBe(`content of ${name}`)
-    expect(ws.exists('other*.txt')).toBe(false)
-  })
+      expect(changed.sort()).toEqual([...names, 'other*.txt'].sort())
+      for (const name of names) expect(ws.read(name)).toBe(`content of ${name}`)
+      expect(ws.exists('other*.txt')).toBe(false)
+    },
+  )
 
   it('leaves ignored files alone', async () => {
     ws.write('.gitignore', 'cache/\n*.log\n')
@@ -677,31 +692,34 @@ describe('untrusted workspace', () => {
     expect(fingerprint(other)).toBe(otherBefore)
   })
 
-  it('gives the git process no variable of the host but PATH', async () => {
-    const dump = join(ws.base, 'env.txt')
-    const git = script(join(ws.base, 'bin', 'git'), `env >> ${dump}\nexit 1`)
-    const checkpointer = ws.checkpointer({
-      git,
-      env: {
-        PATH: process.env.PATH,
-        DEEPSEEK_API_KEY: 'sk-secret-model-key',
-        OPENAI_API_KEY: 'sk-other-secret',
-        HOME: '/home/someone',
-        SSH_AUTH_SOCK: '/tmp/agent.sock',
-      },
-    })
+  it.skipIf(process.platform === 'win32')(
+    'gives the git process no variable of the host but PATH',
+    async () => {
+      const dump = join(ws.base, 'env.txt')
+      const git = script(join(ws.base, 'bin', 'git'), `env >> ${dump}\nexit 1`)
+      const checkpointer = ws.checkpointer({
+        git,
+        env: {
+          PATH: process.env.PATH,
+          DEEPSEEK_API_KEY: 'sk-secret-model-key',
+          OPENAI_API_KEY: 'sk-other-secret',
+          HOME: '/home/someone',
+          SSH_AUTH_SOCK: '/tmp/agent.sock',
+        },
+      })
 
-    await checkpointer.save()
+      await checkpointer.save()
 
-    const seen = readFileSync(dump, 'utf8')
-    expect(seen).not.toContain('sk-secret-model-key')
-    expect(seen).not.toContain('sk-other-secret')
-    expect(seen).not.toContain('SSH_AUTH_SOCK')
-    expect(seen).not.toMatch(/^HOME=/m)
-    expect(seen).toMatch(/^GIT_CONFIG_GLOBAL=\/dev\/null$/m)
-    expect(seen).toMatch(/^GIT_CONFIG_SYSTEM=\/dev\/null$/m)
-    expect(seen).toContain(`GIT_DIR=${ws.storeDir}`)
-  })
+      const seen = readFileSync(dump, 'utf8')
+      expect(seen).not.toContain('sk-secret-model-key')
+      expect(seen).not.toContain('sk-other-secret')
+      expect(seen).not.toContain('SSH_AUTH_SOCK')
+      expect(seen).not.toMatch(/^HOME=/m)
+      expect(seen).toMatch(/^GIT_CONFIG_GLOBAL=\/dev\/null$/m)
+      expect(seen).toMatch(/^GIT_CONFIG_SYSTEM=\/dev\/null$/m)
+      expect(seen).toContain(`GIT_DIR=${ws.storeDir}`)
+    },
+  )
 
   it('stores and restores bytes unchanged whatever .gitattributes asks for', async () => {
     ws.write(
@@ -728,26 +746,29 @@ describe('untrusted workspace', () => {
     expect(ws.warnings).toEqual([])
   })
 
-  it('records a link that points out of the project as a link, not its target', async () => {
-    const outside = join(ws.base, 'outside')
-    mkdirSync(outside)
-    writeFileSync(join(outside, 'secret.txt'), 'outside secret')
-    symlinkSync(outside, join(ws.root, 'out'))
-    symlinkSync(join(outside, 'secret.txt'), join(ws.root, 'secret-link'))
-    const checkpointer = ws.checkpointer()
+  it.skipIf(process.platform === 'win32')(
+    'records a link that points out of the project as a link, not its target',
+    async () => {
+      const outside = join(ws.base, 'outside')
+      mkdirSync(outside)
+      writeFileSync(join(outside, 'secret.txt'), 'outside secret')
+      symlinkSync(outside, join(ws.root, 'out'))
+      symlinkSync(join(outside, 'secret.txt'), join(ws.root, 'secret-link'))
+      const checkpointer = ws.checkpointer()
 
-    const id = (await checkpointer.save()) as string
+      const id = (await checkpointer.save()) as string
 
-    const recorded = ws.recorded(id)
-    expect([...recorded.keys()].sort()).toEqual(['out', 'secret-link'])
-    expect(recorded.get('out')).toBe('120000')
-    expect(recorded.get('secret-link')).toBe('120000')
-    const blob = execFileSync('git', ['cat-file', '-p', `${id}:secret-link`], {
-      env: { PATH: process.env.PATH ?? '', GIT_DIR: ws.storeDir },
-      encoding: 'utf8',
-    })
-    expect(blob).toBe(join(outside, 'secret.txt'))
-  })
+      const recorded = ws.recorded(id)
+      expect([...recorded.keys()].sort()).toEqual(['out', 'secret-link'])
+      expect(recorded.get('out')).toBe('120000')
+      expect(recorded.get('secret-link')).toBe('120000')
+      const blob = execFileSync('git', ['cat-file', '-p', `${id}:secret-link`], {
+        env: { PATH: process.env.PATH ?? '', GIT_DIR: ws.storeDir },
+        encoding: 'utf8',
+      })
+      expect(blob).toBe(join(outside, 'secret.txt'))
+    },
+  )
 
   it('does not write or delete through a link that replaced a directory', async () => {
     const outside = join(ws.base, 'outside')
@@ -981,12 +1002,15 @@ describe('concurrency and long-term use', () => {
     }
   })
 
-  it('keeps the shadow directory closed to other users', async () => {
-    ws.write('private.txt', 'secret', 0o600)
-    await ws.checkpointer().save()
+  it.skipIf(process.platform === 'win32')(
+    'keeps the shadow directory closed to other users',
+    async () => {
+      ws.write('private.txt', 'secret', 0o600)
+      await ws.checkpointer().save()
 
-    expect(lstatSync(ws.storeDir).mode & 0o077).toBe(0)
-  })
+      expect(lstatSync(ws.storeDir).mode & 0o077).toBe(0)
+    },
+  )
 
   it('keeps every checkpoint restorable when the shadow directory is packed and pruned', async () => {
     const checkpointer = ws.checkpointer()
@@ -1154,52 +1178,58 @@ describe('revert', () => {
     expect(ws.read('a')).toBe('file')
   })
 
-  it('leaves alone a file somebody else changes while the revert is being worked out', async () => {
-    ws.write('mine.txt', 'one')
-    ws.write('theirs.txt', 'one')
-    const first = ws.checkpointer()
-    const before = (await first.save()) as string
-    ws.write('mine.txt', 'two')
-    const after = (await first.save()) as string
-    // Stands in for another session that writes in the middle of the revert.
-    const git = script(
-      join(ws.base, 'bin', 'git'),
-      `case " $* " in *" write-tree "*) printf two > '${join(ws.root, 'theirs.txt')}' ;; esac\nexec git "$@"`,
-    )
+  it.skipIf(process.platform === 'win32')(
+    'leaves alone a file somebody else changes while the revert is being worked out',
+    async () => {
+      ws.write('mine.txt', 'one')
+      ws.write('theirs.txt', 'one')
+      const first = ws.checkpointer()
+      const before = (await first.save()) as string
+      ws.write('mine.txt', 'two')
+      const after = (await first.save()) as string
+      // Stands in for another session that writes in the middle of the revert.
+      const git = script(
+        join(ws.base, 'bin', 'git'),
+        `case " $* " in *" write-tree "*) printf two > '${join(ws.root, 'theirs.txt')}' ;; esac\nexec git "$@"`,
+      )
 
-    expect(await ws.checkpointer({ git }).revert([{ from: before, to: after }])).toEqual([
-      'mine.txt',
-    ])
-    expect(ws.read('mine.txt')).toBe('one')
-    expect(ws.read('theirs.txt')).toBe('two')
-  })
+      expect(await ws.checkpointer({ git }).revert([{ from: before, to: after }])).toEqual([
+        'mine.txt',
+      ])
+      expect(ws.read('mine.txt')).toBe('one')
+      expect(ws.read('theirs.txt')).toBe('two')
+    },
+  )
 
-  it('works its target out where another undo in the same store cannot reach it', async () => {
-    ws.write('a.txt', 'one')
-    const checkpointer = ws.checkpointer()
-    const before = (await checkpointer.save()) as string
-    ws.write('a.txt', 'two')
-    const after = (await checkpointer.save()) as string
-    const seen = join(ws.base, 'indexes')
-    const git = script(
-      join(ws.base, 'bin', 'git'),
-      `case " $* " in *" write-tree "*) echo "$GIT_INDEX_FILE" >> '${seen}' ;; esac\nexec git "$@"`,
-    )
-    const logged = (): string[] =>
-      readFileSync(seen, 'utf8')
-        .split('\n')
-        .filter((line) => line.includes('revert'))
+  it.skipIf(process.platform === 'win32')(
+    'works its target out where another undo in the same store cannot reach it',
+    async () => {
+      ws.write('a.txt', 'one')
+      const checkpointer = ws.checkpointer()
+      const before = (await checkpointer.save()) as string
+      ws.write('a.txt', 'two')
+      const after = (await checkpointer.save()) as string
+      const seen = join(ws.base, 'indexes')
+      const git = script(
+        join(ws.base, 'bin', 'git'),
+        `case " $* " in *" write-tree "*) echo "$GIT_INDEX_FILE" >> '${seen}' ;; esac\nexec git "$@"`,
+      )
+      const logged = (): string[] =>
+        readFileSync(seen, 'utf8')
+          .split('\n')
+          .filter((line) => line.includes('revert'))
 
-    await ws.checkpointer({ git }).revert([{ from: before, to: after }])
-    ws.write('a.txt', 'two')
-    await ws.checkpointer({ git }).revert([{ from: before, to: after }])
+      await ws.checkpointer({ git }).revert([{ from: before, to: after }])
+      ws.write('a.txt', 'two')
+      await ws.checkpointer({ git }).revert([{ from: before, to: after }])
 
-    const [first, second] = logged()
-    expect(logged()).toHaveLength(2)
-    expect(first).not.toBe(second)
-    expect(existsSync(first as string)).toBe(false)
-    expect(existsSync(second as string)).toBe(false)
-  })
+      const [first, second] = logged()
+      expect(logged()).toHaveLength(2)
+      expect(first).not.toBe(second)
+      expect(existsSync(first as string)).toBe(false)
+      expect(existsSync(second as string)).toBe(false)
+    },
+  )
 
   it('changes nothing for no spans and refuses an id that is not a checkpoint', async () => {
     ws.write('a.txt', 'one')

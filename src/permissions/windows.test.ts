@@ -56,7 +56,7 @@ describe.skipIf(process.platform !== 'win32')('on Windows', () => {
   })
 
   afterEach(() => {
-    rmSync(root, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
 
   const engine = (rules: PermissionRule[] = []): Promise<RuleBasedPermissionEngine> =>
@@ -164,7 +164,7 @@ describe.skipIf(process.platform !== 'win32')('on Windows', () => {
     ])
     expect(subject.evaluate(read('SRC\\Secret\\key.txt')).decision).toBe('deny')
     expect(subject.evaluate(read(join(root.toLowerCase(), 'VAULT', 'k'))).decision).toBe('deny')
-    expect(subject.evaluate(read('src\\a.ts')).decision).toBe('allow')
+    expect(subject.evaluate(read(join(project, 'src', 'a.ts'))).decision).toBe('allow')
   })
 
   it('compares directories without regard to case or separator', () => {

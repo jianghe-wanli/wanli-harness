@@ -58,7 +58,7 @@ describe.skipIf(process.platform !== 'win32')('fs tools on Windows', () => {
         other.cleanup()
       }
     } finally {
-      rmSync(typed, { recursive: true, force: true })
+      rmSync(typed, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 

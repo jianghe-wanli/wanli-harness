@@ -98,7 +98,7 @@ export function createWorkspace(): Workspace {
       } catch {
         // Best effort.
       }
-      rmSync(base, { recursive: true, force: true })
+      rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     },
   }
   return workspace

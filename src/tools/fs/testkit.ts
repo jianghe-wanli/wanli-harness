@@ -62,7 +62,7 @@ export function createSandbox(options: Partial<FsToolsOptions> = {}): Sandbox {
       return tool(name).permissions(tool(name).parse(args), ctx())
     },
     cleanup() {
-      rmSync(base, { recursive: true, force: true })
+      rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     },
   }
 }

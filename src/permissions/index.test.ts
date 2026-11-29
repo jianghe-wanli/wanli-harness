@@ -31,7 +31,7 @@ let outside: string
 let rememberedFile: string
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'wanli-perm-')))
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wanli-perm-')))
   userHome = join(root, 'user')
   home = join(userHome, '.wanli')
   project = join(root, 'project')
@@ -44,7 +44,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 function engine(
@@ -62,10 +62,14 @@ function engine(
 
 const read = (path: string, tool = 'read'): PermissionRequest => ({ kind: 'read', tool, path })
 const write = (path: string, tool = 'write'): PermissionRequest => ({ kind: 'write', tool, path })
+// In a POSIX shell on Windows a path is written with `/`: a backslash there is an escape.
 const exec = (command: string, cwd = project): PermissionRequest => ({
   kind: 'exec',
   tool: 'bash',
-  command,
+  command:
+    process.platform === 'win32'
+      ? command.replaceAll(root, root.replace(/\\/g, '/')).replace(/(?<=[\w.~-])\\(?=[\w.])/g, '/')
+      : command,
   cwd,
 })
 
@@ -770,23 +774,26 @@ describe('remembered answers', () => {
     expect(subject.evaluate(write(join(outside, 'no.txt'))).decision).toBe('ask')
   })
 
-  it('persists project answers across engines, atomically and with mode 0600', async () => {
-    const first = await engine()
-    await first.remember(exec('npm test -- --run'), 'allow', 'project')
-    await first.remember(write(join(project, 'a.ts')), 'allow', 'project')
-    await first.remember(exec('make deploy'), 'deny', 'project')
+  it.skipIf(process.platform === 'win32')(
+    'persists project answers across engines, atomically and with mode 0600',
+    async () => {
+      const first = await engine()
+      await first.remember(exec('npm test -- --run'), 'allow', 'project')
+      await first.remember(write(join(project, 'a.ts')), 'allow', 'project')
+      await first.remember(exec('make deploy'), 'deny', 'project')
 
-    expect(statSync(rememberedFile).mode & 0o777).toBe(0o600)
-    expect(readdirSync(join(rememberedFile, '..'))).toEqual(['permissions.yaml'])
-    expect(readFileSync(rememberedFile, 'utf8')).toContain('version: 1')
+      expect(statSync(rememberedFile).mode & 0o777).toBe(0o600)
+      expect(readdirSync(join(rememberedFile, '..'))).toEqual(['permissions.yaml'])
+      expect(readFileSync(rememberedFile, 'utf8')).toContain('version: 1')
 
-    const second = await engine()
-    expect(second.rememberedAnswers()).toEqual(first.rememberedAnswers())
-    expect(second.evaluate(exec('npm test')).decision).toBe('allow')
-    expect(second.evaluate(write(join(project, 'a.ts'))).decision).toBe('allow')
-    expect(second.evaluate(exec('make deploy')).decision).toBe('deny')
-    expect(second.evaluate(exec('make build')).decision).toBe('ask')
-  })
+      const second = await engine()
+      expect(second.rememberedAnswers()).toEqual(first.rememberedAnswers())
+      expect(second.evaluate(exec('npm test')).decision).toBe('allow')
+      expect(second.evaluate(write(join(project, 'a.ts'))).decision).toBe('allow')
+      expect(second.evaluate(exec('make deploy')).decision).toBe('deny')
+      expect(second.evaluate(exec('make build')).decision).toBe('ask')
+    },
+  )
 
   it('keeps answers written by another engine and serialises concurrent writes', async () => {
     const first = await engine()
@@ -940,7 +947,7 @@ describe('remembered answers', () => {
     await expect(engine()).rejects.toMatchObject({ code: 'permissions_invalid' })
   })
 
-  it.skipIf(process.getuid?.() === 0)(
+  it.skipIf(process.getuid?.() === 0 || process.platform === 'win32')(
     'reports a failed save with a coded error and keeps the answer for the session',
     async () => {
       const subject = await engine()

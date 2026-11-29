@@ -24,13 +24,13 @@ let dir: string
 let hubs: McpHub[]
 
 beforeEach(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), 'wanli-mcp-')))
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'wanli-mcp-')))
   hubs = []
 })
 
 afterEach(async () => {
   await Promise.all(hubs.map((hub) => hub.close()))
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 /** A fake stdio server configured by a scenario; see `testing.ts`. */

@@ -1,6 +1,6 @@
 import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { projectMessages } from '../core/projection.ts'
 import type { Message, Session, SessionEventBody } from '../core/types.ts'
@@ -15,7 +15,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true })
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 const msg = (message: Message): SessionEventBody => ({ type: 'message', message })
@@ -382,7 +382,7 @@ describe('logs of other versions', () => {
     JSON.stringify({
       format: 'wanli-session',
       version: SESSION_FORMAT_VERSION,
-      meta: { id, cwd: '/work', createdAt: '2026-01-01T00:00:00.000Z' },
+      meta: { id, cwd: resolve('/work'), createdAt: '2026-01-01T00:00:00.000Z' },
     })
   const ts = '2026-01-01T00:00:01.000Z'
 
@@ -468,7 +468,7 @@ describe('logs of other versions', () => {
       code: 'session_corrupt',
       message: expect.stringMatching(/line 3.*unknown event type "hologram"/),
     })
-    expect((await store.list('/work')).map((meta) => meta.id)).toEqual(['from-the-future'])
+    expect((await store.list(resolve('/work'))).map((meta) => meta.id)).toEqual(['from-the-future'])
   })
 
   it('refuses malformed events of the newer types', async () => {

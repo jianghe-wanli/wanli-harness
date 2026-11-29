@@ -61,8 +61,34 @@ export function physicalPath(absolute: string): string {
 export function allPathForms(path: string, userHome: string, base: string): string[] {
   const expanded = expandHome(path, userHome)
   const absolute = isAbsolute(expanded) ? expanded : `${base}/${expanded}`
-  const lexical = resolve(absolute)
+  const lexical = longForm(resolve(absolute))
   return [...new Set([lexical, resolveReal(lexical), physicalPath(absolute)])]
+}
+
+/**
+ * The path as the directory entries spell it, links not followed. On Windows a
+ * typed path may use any case and 8.3 short names (`PROGRA~1`); without this
+ * the lexical form of a path inside the project could look like one outside.
+ */
+export function longForm(path: string): string {
+  if (hostPathFlavour() !== 'win32') return path
+  const root = parse(path).root
+  let current = root
+  const parts = path
+    .slice(root.length)
+    .split(/[\\/]/)
+    .filter((part) => part !== '')
+  for (const [index, part] of parts.entries()) {
+    const next = join(current, part)
+    try {
+      // Below a link the names belong to its target; they are left as typed.
+      if (lstatSync(next).isSymbolicLink()) return join(next, ...parts.slice(index + 1))
+      current = realpathExisting(next)
+    } catch {
+      return join(current, ...parts.slice(index))
+    }
+  }
+  return current
 }
 
 /** The lexical path and, when different, where it really points. */

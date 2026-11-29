@@ -13,7 +13,7 @@ let project: string
 let rememberedFile: string
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'wanli-perm-fetch-')))
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wanli-perm-fetch-')))
   project = join(root, 'project')
   rememberedFile = join(root, 'user', '.wanli', 'projects', 'abc', 'permissions.yaml')
   mkdirSync(project, { recursive: true })
@@ -21,7 +21,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 function engine(

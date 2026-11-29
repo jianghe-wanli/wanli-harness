@@ -25,7 +25,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true })
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 function options(steps: ScriptedStep[]): AppOptions {
@@ -139,42 +139,45 @@ describe('hooks', () => {
     await writeFile(join(root, 'home', 'config.yaml'), JSON.stringify({ hooks }))
   }
 
-  it('logs every run and shows the model exactly the feedback it logs', async () => {
-    await userHooks({
-      UserPromptSubmit: [{ command: `echo '{"feedback":"Branch: main"}'` }],
-      PreToolUse: [{ command: 'exit 0', tools: ['write'] }],
-      PostToolUse: [{ command: `echo '{"feedback":"lint: 1 error"}'`, tools: ['write'] }],
-      Stop: [{ command: `cat > ${join(root, 'stop.json')}` }],
-    })
-    const llm = new ScriptedLLM(writeCall)
-    const app = await createApp({ ...options([]), llm })
-    const session = await app.newSession()
+  it.skipIf(process.platform === 'win32')(
+    'logs every run and shows the model exactly the feedback it logs',
+    async () => {
+      await userHooks({
+        UserPromptSubmit: [{ command: `echo '{"feedback":"Branch: main"}'` }],
+        PreToolUse: [{ command: 'exit 0', tools: ['write'] }],
+        PostToolUse: [{ command: `echo '{"feedback":"lint: 1 error"}'`, tools: ['write'] }],
+        Stop: [{ command: `cat > ${join(root, 'stop.json')}` }],
+      })
+      const llm = new ScriptedLLM(writeCall)
+      const app = await createApp({ ...options([]), llm })
+      const session = await app.newSession()
 
-    await app.run(session, 'change a.txt')
+      await app.run(session, 'change a.txt')
 
-    const runs = session.events().flatMap((event) => (event.type === 'hook' ? [event] : []))
-    expect(runs.map((event) => [event.run.event, event.run.outcome, event.toolCallId])).toEqual([
-      ['UserPromptSubmit', 'ok', undefined],
-      ['PreToolUse', 'ok', 'call-1'],
-      ['PostToolUse', 'ok', 'call-1'],
-      ['Stop', 'ok', undefined],
-    ])
-    const sent = llm.requests.at(-1)?.messages ?? []
-    const user = sent.find((message) => message.role === 'user')
-    const tool = sent.find((message) => message.role === 'tool')
-    expect(user?.content).toBe(`change a.txt\n\n${runs[0]?.run.feedback}`)
-    expect(runs[0]?.run.feedback).toContain('Branch: main')
-    expect(tool?.content.endsWith(`\n\n${runs[2]?.run.feedback}`)).toBe(true)
-    expect(runs[2]?.run.feedback).toContain('lint: 1 error')
-    expect(session.messages().slice(0, -1)).toEqual(sent)
-    expect(JSON.parse(readFileSync(join(root, 'stop.json'), 'utf8'))).toMatchObject({
-      event: 'Stop',
-      reason: 'done',
-      text: 'done',
-    })
-    await session.close()
-    await app.close()
-  })
+      const runs = session.events().flatMap((event) => (event.type === 'hook' ? [event] : []))
+      expect(runs.map((event) => [event.run.event, event.run.outcome, event.toolCallId])).toEqual([
+        ['UserPromptSubmit', 'ok', undefined],
+        ['PreToolUse', 'ok', 'call-1'],
+        ['PostToolUse', 'ok', 'call-1'],
+        ['Stop', 'ok', undefined],
+      ])
+      const sent = llm.requests.at(-1)?.messages ?? []
+      const user = sent.find((message) => message.role === 'user')
+      const tool = sent.find((message) => message.role === 'tool')
+      expect(user?.content).toBe(`change a.txt\n\n${runs[0]?.run.feedback}`)
+      expect(runs[0]?.run.feedback).toContain('Branch: main')
+      expect(tool?.content.endsWith(`\n\n${runs[2]?.run.feedback}`)).toBe(true)
+      expect(runs[2]?.run.feedback).toContain('lint: 1 error')
+      expect(session.messages().slice(0, -1)).toEqual(sent)
+      expect(JSON.parse(readFileSync(join(root, 'stop.json'), 'utf8'))).toMatchObject({
+        event: 'Stop',
+        reason: 'done',
+        text: 'done',
+      })
+      await session.close()
+      await app.close()
+    },
+  )
 
   it('does not run a tool whose PreToolUse hook fails, even in yolo mode', async () => {
     await userHooks({ PreToolUse: [{ command: 'echo not-json' }] })
@@ -231,21 +234,24 @@ describe('hooks', () => {
     await app.close()
   })
 
-  it('runs no UserPromptSubmit hook when another writer holds the session', async () => {
-    const marker = join(root, 'hook-ran')
-    await userHooks({ UserPromptSubmit: [{ command: `touch ${marker}` }] })
-    const app = await createApp(options([{ text: 'one' }]))
-    const owner = await app.newSession()
-    await app.run(owner, 'first')
-    await rm(marker)
-    const intruder = await app.sessions.open(owner.meta.id)
+  it.skipIf(process.platform === 'win32')(
+    'runs no UserPromptSubmit hook when another writer holds the session',
+    async () => {
+      const marker = join(root, 'hook-ran')
+      await userHooks({ UserPromptSubmit: [{ command: `touch ${marker}` }] })
+      const app = await createApp(options([{ text: 'one' }]))
+      const owner = await app.newSession()
+      await app.run(owner, 'first')
+      await rm(marker)
+      const intruder = await app.sessions.open(owner.meta.id)
 
-    await expect(app.run(intruder, 'second')).rejects.toMatchObject({ code: 'session_locked' })
+      await expect(app.run(intruder, 'second')).rejects.toMatchObject({ code: 'session_locked' })
 
-    expect(existsSync(marker)).toBe(false)
-    await owner.close()
-    await app.close()
-  })
+      expect(existsSync(marker)).toBe(false)
+      await owner.close()
+      await app.close()
+    },
+  )
 
   it('ignores hooks a project file defines', async () => {
     const marker = join(root, 'project-hook-ran')
