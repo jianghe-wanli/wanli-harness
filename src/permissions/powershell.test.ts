@@ -593,6 +593,8 @@ const NOT_FLOORED = [
   'Remove-Item -Recurse build',
   'Remove-Item -Recurse D:\\work\\Windows',
   'vssadmin list shadows',
+  'wbadmin start backup -allCritical "-include:C:\\x delete y"',
+  'Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create -ComputerName backup-delete-worker',
   'Copy-Item notes.txt cipher/Windows',
   'Set-Content cipher/Windows/x.txt hi',
   'Start-Process wbadmin -ArgumentList "get versions"',

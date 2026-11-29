@@ -178,7 +178,7 @@ const plainWords = (args: readonly string[]): string[] =>
 function operations(invocation: WindowsInvocation): string[][] {
   const readings = [plainWords(invocation.args)]
   for (const [at, arg] of invocation.args.entries()) {
-    const list = /^-a\w*(?::(.*))?$/is.exec(arg)
+    const list = /^-(?:a|ar|arg\w*)(?::(.*))?$/is.exec(arg)
     if (list === null) continue
     readings.push(plainWords([list[1] ?? '', ...invocation.args.slice(at + 1)]))
   }
@@ -368,7 +368,12 @@ export const WINDOWS_HARD_FLOORS: {
       when: (invocation) =>
         invocation.args.some((arg) => /win32_shadowcopy/i.test(arg)) &&
         (invocation.name.startsWith('remove-') ||
-          invocation.args.some((arg) => /\bdelete\b/i.test(arg))),
+          invocation.args.some((arg) =>
+            arg
+              .toLowerCase()
+              .split(/[\s,:=]+/)
+              .includes('delete'),
+          )),
     },
     {
       id: 'wipe-free-space',
