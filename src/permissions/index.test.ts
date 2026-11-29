@@ -427,7 +427,7 @@ describe('config rules', () => {
       'Config rule #1 (deny exec "curl *") matched: curl https://example.com',
     )
     expect(subject.evaluate(write(join(project, 'a.ts'))).reason).toBe(
-      `Writing inside the project needs approval in "default" mode: ${project}/a.ts`,
+      `Writing inside the project needs approval in "default" mode: ${join(project, 'a.ts')}`,
     )
   })
 })
@@ -537,7 +537,7 @@ describe('read rules and shell commands that read files', () => {
     await subject.remember(command, 'allow', 'session')
     expect(subject.evaluate(command)).toMatchObject({ decision: 'allow', answered: true })
     expect(subject.rememberedAnswers()).toEqual([
-      { action: 'allow', kind: 'read', path: `${project}/drafts/plan.md` },
+      { action: 'allow', kind: 'read', path: join(project, 'drafts/plan.md') },
     ])
   })
 })
@@ -710,7 +710,7 @@ describe('path normalisation', () => {
     expect(subject.evaluate(read(`${project}/sub/../notes.txt`)).decision).toBe('ask')
     expect(subject.evaluate(write(`${project}/sub/../notes.txt`)).decision).toBe('ask')
     expect(subject.evaluate(write(join(project, 'link-out/a.ts'))).reason).toContain(
-      `resolves to ${outside}/a.ts`,
+      `resolves to ${join(outside, 'a.ts')}`,
     )
   })
 

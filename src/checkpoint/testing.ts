@@ -98,7 +98,16 @@ export function createWorkspace(): Workspace {
       } catch {
         // Best effort.
       }
-      rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      // On Windows a background `git gc` may still hold the shadow directory.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+          return
+        } catch (error) {
+          if (process.platform !== 'win32' || attempt === 20) throw error
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250)
+        }
+      }
     },
   }
   return workspace

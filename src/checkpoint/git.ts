@@ -118,7 +118,12 @@ export function createGit(input: {
           })
         }
         const child = spawn(input.program, [...configArgs, ...args], {
-          cwd: workTree ?? input.gitDir,
+          // Windows cannot rename or remove the working directory of a live process:
+          // a background git must not sit in the project.
+          cwd:
+            options.detached === true && process.platform === 'win32'
+              ? input.gitDir
+              : (workTree ?? input.gitDir),
           env,
           stdio: options.detached === true ? 'ignore' : ['pipe', 'pipe', 'pipe'],
           detached: options.detached === true,
