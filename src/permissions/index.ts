@@ -19,7 +19,15 @@ import {
   type PathAccess,
 } from './floors.ts'
 import { allPathForms, escapeGlob, expandHome, isUnder, pathForms } from './paths.ts'
-import { isHarmlessRedirect, readOnlyShape } from './readonly.ts'
+import {
+  hostPathText,
+  isPowerShellCommand,
+  looseCommandName,
+  parsePowerShell,
+  powerShellReadOnlyShape,
+  ruleTexts,
+} from './powershell.ts'
+import { isHarmlessRedirect, readOnlyShape, type ReadOnlyShape } from './readonly.ts'
 import {
   answerMatchesCommand,
   describeAnswer,
@@ -42,8 +50,11 @@ import {
   type ShellRedirect,
   type SimpleCommand,
 } from './shell.ts'
+import { windowsFloorHit } from './windows.ts'
 
 export { HARD_FLOORS } from './floors.ts'
+export { POWERSHELL_READ_ONLY } from './powershell.ts'
+export { WINDOWS_HARD_FLOORS } from './windows.ts'
 export { READ_ONLY_COMMANDS } from './readonly.ts'
 export type { RememberedAnswer } from './remembered.ts'
 
@@ -178,6 +189,35 @@ interface Segment {
   command: SimpleCommand
   /** Directory the command runs in; unknown after a `cd` we cannot follow. */
   cwd: string | undefined
+}
+
+function isKnownShell(shell: unknown): boolean {
+  return shell === undefined || shell === 'bash' || shell === 'powershell'
+}
+
+/** Whether the command can only read, by the list of the shell it was written for. */
+function shapeOf(command: SimpleCommand): ReadOnlyShape {
+  return isPowerShellCommand(command) ? powerShellReadOnlyShape(command) : readOnlyShape(command)
+}
+
+/** The words of a command as texts that may be paths. */
+function pathTexts(command: SimpleCommand): string[] {
+  const texts = command.words.map((word) => word.text)
+  return isPowerShellCommand(command) ? texts.map(hostPathText) : texts
+}
+
+/** `cd`, `pushd` or `popd`, whichever way the shell spells it. */
+function directoryChange(command: SimpleCommand): string | undefined {
+  if (!isPowerShellCommand(command)) return commandName(command)
+  const head = command.words[0]
+  if (head === undefined || head.dynamic) return undefined
+  const names: Record<string, string> = {
+    'set-location': 'cd',
+    'push-location': 'pushd',
+    'pop-location': 'popd',
+  }
+  const name = looseCommandName(head.text)
+  return Object.hasOwn(names, name) ? names[name] : undefined
 }
 
 function strictest<T extends Outcome>(outcomes: readonly T[]): T {
@@ -451,13 +491,15 @@ export async function createPermissionEngine(
     for (const command of commands) {
       if (command.depth === 0 && moved && command.before !== '&&') cwd = undefined
       segments.push({ command, cwd })
-      const name = commandName(command)
+      const name = directoryChange(command)
       if (name !== 'cd' && name !== 'pushd' && name !== 'popd') continue
       moved = true
       const targets = command.words.slice(1).filter((word) => !/^-[LPe@]+$/.test(word.text))
       const target = targets[0]
+      // A PowerShell location is not followed: its path forms are not ours to resolve here.
       const followable =
         name === 'cd' &&
+        !isPowerShellCommand(command) &&
         command.depth === 0 &&
         command.after === '&&' &&
         (command.before === '' || command.before === '&&' || command.before === ';') &&
@@ -478,7 +520,7 @@ export async function createPermissionEngine(
 
   /** A known read-only command whose operands all stay inside the project and off sensitive files. */
   function isKnownReadOnly({ command, cwd }: Segment): boolean {
-    const shape = readOnlyShape(command)
+    const shape = shapeOf(command)
     if (!shape.readOnly) return false
     if (!shape.readsFiles) return true
     if (cwd === undefined || !insideProject(pathForms(cwd))) return false
@@ -493,7 +535,7 @@ export async function createPermissionEngine(
 
   /** The files a known read-only command names, as far as the command line tells. */
   function operandPaths({ command, cwd }: Segment): string[] {
-    const shape = readOnlyShape(command)
+    const shape = shapeOf(command)
     if (!shape.readOnly || !shape.readsFiles || cwd === undefined) return []
     return shape.operands
       .filter((operand) => operand !== '-')
@@ -517,17 +559,21 @@ export async function createPermissionEngine(
     parsed: ParsedCommand,
     segments: readonly Segment[],
     requestCwd: string | undefined,
+    powershell: boolean,
   ): PermissionVerdict | undefined {
-    const rawHit = rawFloorHit(raw)
+    const rawHit = powershell
+      ? windowsFloorHit(raw, { cwd: requestCwd, userHome })
+      : rawFloorHit(raw)
     if (rawHit !== undefined) return floorVerdict(rawHit, 'in the command line')
 
     for (const segment of segments) {
       const { command } = segment
       const cwd = segment.cwd ?? requestCwd
-      const texts = command.words.map((word) => word.text)
+      const texts = pathTexts(command)
       const head = texts[0]
       const wrapped = head !== undefined && WRAPPERS.has(baseName(head))
-      const starts = wrapped ? texts.map((_, index) => index) : [0]
+      // The Windows floors read the whole line themselves, above.
+      const starts = powershell ? [] : wrapped ? texts.map((_, index) => index) : [0]
       for (const start of starts) {
         const name = texts[start]
         if (name === undefined) continue
@@ -552,7 +598,7 @@ export async function createPermissionEngine(
         if (hit !== undefined) return floorVerdict(hit, `${hit.path}, in: ${command.source}`)
       }
 
-      const access: PathAccess[] = readOnlyShape(command).readOnly ? ['read'] : ['read', 'write']
+      const access: PathAccess[] = shapeOf(command).readOnly ? ['read'] : ['read', 'write']
       for (const text of texts.slice(1)) {
         const hit = pathFloorHit(floors, wordPaths(text, cwd), access)
         if (hit !== undefined) return floorVerdict(hit, `${hit.path}, in: ${command.source}`)
@@ -561,7 +607,8 @@ export async function createPermissionEngine(
 
     if (!parsed.confident) {
       for (const token of raw.split(/[\s;&|()<>`'"${},=]+/)) {
-        const hit = pathFloorHit(floors, wordPaths(token, requestCwd), ['read', 'write'])
+        const text = powershell ? hostPathText(token) : token
+        const hit = pathFloorHit(floors, wordPaths(text, requestCwd), ['read', 'write'])
         if (hit !== undefined) return floorVerdict(hit, `${hit.path}, in the command line`)
       }
     }
@@ -572,9 +619,10 @@ export async function createPermissionEngine(
     const raw = typeof request.command === 'string' ? request.command : ''
     const cwd =
       typeof request.cwd === 'string' && isAbsolute(request.cwd) ? resolve(request.cwd) : undefined
-    const parsed = parseShell(raw)
+    const powershell = request.shell === 'powershell'
+    const parsed: ParsedCommand = powershell ? parsePowerShell(raw) : parseShell(raw)
     const segments = trackDirectories(parsed.commands, cwd)
-    return { raw, cwd, parsed, segments }
+    return { raw, cwd, parsed, segments, powershell }
   }
 
   function segmentOutcome(
@@ -587,10 +635,14 @@ export async function createPermissionEngine(
     const readOnly = confident && isKnownReadOnly(segment)
     const base = modeDefault(readOnly ? 'exec-read-only' : 'exec-other')
     const texts = new Set([command.source, command.words.map((word) => word.text).join(' ')])
+    // Windows finds `GIT.EXE` and `C:\tools\git` where a rule says `git`; only rules that tighten read it that way.
+    const loose = isPowerShellCommand(command) ? ruleTexts(command) : []
     const ruled = applyRules(
       base,
       request,
-      (rule) => [...texts].some((text) => rule.matchesCommand(text)),
+      (rule) =>
+        [...texts].some((text) => rule.matchesCommand(text)) ||
+        (rule.rule.action !== 'allow' && loose.some((text) => rule.matchesCommand(text))),
       confident,
     )
     if (!withAnswers) return ruled
@@ -598,8 +650,11 @@ export async function createPermissionEngine(
   }
 
   function evaluateExec(request: Extract<PermissionRequest, { kind: 'exec' }>): PermissionVerdict {
-    const { raw, cwd, parsed, segments } = analyse(request)
-    const floor = execFloor(raw, parsed, segments, cwd)
+    if (!isKnownShell(request.shell)) {
+      return { decision: 'deny', reason: 'The exec request names a shell that cannot be analysed.' }
+    }
+    const { raw, cwd, parsed, segments, powershell } = analyse(request)
+    const floor = execFloor(raw, parsed, segments, cwd, powershell)
     if (floor !== undefined) return floor
 
     const whole = raw.trim()
@@ -821,6 +876,7 @@ export async function createPermissionEngine(
       const forms = allPathForms(request.path, userHome, projectRoot)
       return forms.map((path) => ({ action: decision, kind: request.kind, path }))
     }
+    if (!isKnownShell(request.shell)) return []
     const { raw, cwd, parsed, segments } = analyse(request)
     if (decision === 'deny') {
       return raw.trim() === '' ? [] : [{ action: 'deny', kind: 'exec', exact: raw.trim() }]

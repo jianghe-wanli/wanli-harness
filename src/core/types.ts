@@ -98,7 +98,8 @@ export interface LLMProvider {
 export type PermissionRequest =
   | { kind: 'read'; tool: string; path: string }
   | { kind: 'write'; tool: string; path: string; preview?: string }
-  | { kind: 'exec'; tool: string; command: string; cwd: string }
+  /** `shell` names the shell that will run `command`, so the engine reads its syntax; absent means a POSIX shell. */
+  | { kind: 'exec'; tool: string; command: string; cwd: string; shell?: 'bash' | 'powershell' }
   /** A call to tool `name` of the MCP server `server`. `arguments` is the JSON text of the call, for display. */
   | { kind: 'mcp'; tool: string; server: string; name: string; arguments: string }
   /** A GET of `url`, sent to `host`: the URL's lower-case host name or IP literal, which rules match. */
