@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { removeTempDir } from '../testing/temp.ts'
 import type { PermissionMode, PermissionRule } from '../core/config.ts'
 import type { PermissionRequest } from '../core/types.ts'
 import { createPermissionEngine, type RuleBasedPermissionEngine } from './index.ts'
@@ -15,7 +16,7 @@ let project: string
 let rememberedFile: string
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'wanli-ps-')))
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'wanli-ps-')))
   userHome = join(root, 'user')
   home = join(userHome, '.wanli')
   project = join(root, 'project')
@@ -25,7 +26,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true })
+  removeTempDir(root)
 })
 
 function engine(

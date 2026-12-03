@@ -1,4 +1,5 @@
 import { win32 } from 'node:path'
+import { isPathUnder } from '../core/paths.ts'
 import type { FloorHit, RawFloor } from './floors.ts'
 import { looseCommandName } from './powershell.ts'
 
@@ -104,7 +105,7 @@ export function isCatastrophicWindowsTarget(word: string, invocation: Context): 
   if (/^[a-z]:\\$/.test(path) || /^\\\\[^\\]+\\[^\\]+\\?$/.test(path)) return true
   if (SYSTEM_DIRECTORIES.test(path)) return true
   const home = absolute(invocation.userHome)
-  return home === path || home.startsWith(path.endsWith('\\') ? path : `${path}\\`)
+  return isPathUnder(home, path, 'win32')
 }
 
 function isUnderWindowsDirectory(word: string, invocation: Context): boolean {

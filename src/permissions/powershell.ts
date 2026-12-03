@@ -1,4 +1,5 @@
 import { sep } from 'node:path'
+import { isNetworkPath, pathProblem } from '../core/paths.ts'
 import { readOnlyShape, type ReadOnlyShape } from './readonly.ts'
 import { SUBCOMMAND_TOOLS } from './remembered.ts'
 import type { Separator, ShellRedirect, ShellWord, SimpleCommand } from './shell.ts'
@@ -457,6 +458,15 @@ export function parsePowerShell(input: string): ParsedPowerShell {
     }
   }
   endCommand('', s.length)
+  const names = commands.flatMap((command) => [
+    ...command.words.map((word) => word.text),
+    ...command.redirects.map((redirect) => redirect.target.text),
+  ])
+  if (names.some(namesNetworkPath)) problems.push('network (UNC) path')
+  // The engine resolves a redirect target it takes for static; a network one must not be resolved.
+  for (const { redirects } of commands) {
+    for (const { target } of redirects) if (namesNetworkPath(target.text)) target.dynamic = true
+  }
   return { commands, confident: problems.length === 0, problems }
 }
 
@@ -506,7 +516,13 @@ function nameOf(command: PowerShellCommand, problems: string[]): string | undefi
   return name
 }
 
-const DOS_DEVICE = /^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\..*)?$/i
+/** True when an argument, bare or as a `-Name:value`, names a path on another machine. */
+export function namesNetworkPath(text: string): boolean {
+  const value = text
+    .replace(/^-[A-Za-z]+:/, '')
+    .replace(/^(microsoft\.powershell\.core\\)?filesystem::/i, '')
+  return isNetworkPath(value, 'win32')
+}
 
 /**
  * A literal path in the form the host's path functions read, or nothing when
@@ -516,19 +532,16 @@ const DOS_DEVICE = /^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\..*)?$/i
  */
 export function plainPath(text: string): string | undefined {
   if (text === '' || /[$`%~*?[\]<>|"]/.test(text)) return undefined
-  if (/^[\\/]{2}/.test(text)) return undefined
-  const drive = /^[A-Za-z]:[\\/]/.test(text)
-  if (text.slice(drive ? 2 : 0).includes(':')) return undefined
-  if (drive && sep === '/') return undefined
-  for (const part of text.split(/[\\/]/)) {
-    if (part === '.' || part === '..') continue
-    if (/[. ]$/.test(part) || DOS_DEVICE.test(part)) return undefined
-  }
+  if (isNetworkPath(text, 'win32')) return undefined
+  // A rooted path without a drive is judged by its segments: on a POSIX host it is an absolute path.
+  if (pathProblem(text.replace(/^[\\/](?![\\/])/, ''), 'win32') !== undefined) return undefined
+  if (/^[A-Za-z]:/.test(text) && sep === '/') return undefined
   return sep === '/' ? text.replaceAll('\\', '/') : text
 }
 
-/** Path-like text as the engine's path functions read it; unlike `plainPath` it refuses nothing. */
+/** Path-like text as the engine's path functions read it; unlike `plainPath` it refuses nothing but a network path, which must not be resolved. */
 export function hostPathText(text: string): string {
+  if (text.split(/[\s'"]+/).some(namesNetworkPath)) return ''
   const value = text.replace(/^-[A-Za-z]+:/, '').replace(/^~\\/, '~/')
   return sep === '/' ? value.replaceAll('\\', '/') : value
 }
