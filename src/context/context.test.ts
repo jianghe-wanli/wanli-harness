@@ -35,7 +35,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await rm(base, { recursive: true, force: true })
+  await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 async function put(path: string, content: string): Promise<string> {

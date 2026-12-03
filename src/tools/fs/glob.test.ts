@@ -147,7 +147,7 @@ describe('glob', () => {
       decide: (request) =>
         !('path' in request) || request.path.endsWith('secrets.ts')
           ? 'ask'
-          : request.path.includes('/private/')
+          : /[\\/]private[\\/]/.test(request.path)
             ? 'deny'
             : 'allow',
     })

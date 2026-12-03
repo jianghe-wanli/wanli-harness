@@ -1,6 +1,7 @@
 export * from './config.ts'
 export * from './errors.ts'
 export * from './loop.ts'
+export * from './paths.ts'
 export * from './projection.ts'
 export * from './protocol.ts'
 export * from './tokens.ts'

@@ -1,3 +1,4 @@
+import { removeTempDir } from '../testing/temp.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -380,7 +381,7 @@ class Capture extends Writable {
 const tempDirs: string[] = []
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const dir of tempDirs.splice(0)) removeTempDir(dir)
 })
 
 export function tempDir(): string {

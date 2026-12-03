@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { App, AppOptions, UndoResult } from '../app.ts'
 import { DEFAULT_CONFIG, resolvePaths, type Config } from '../core/config.ts'
@@ -250,7 +251,7 @@ export interface Harness {
   readonly exit: Promise<number>
 }
 
-export const CWD = '/workspace/project'
+export const CWD = resolve('/workspace/project')
 
 export function startServer(world: FakeWorld, argv: string[] = [], cwd = CWD): Harness {
   const stdin = new PassThrough()

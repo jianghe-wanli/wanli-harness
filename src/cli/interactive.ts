@@ -1,6 +1,7 @@
 import type { App } from '../app.ts'
 import type { PermissionMode } from '../core/config.ts'
 import { HarnessError } from '../core/errors.ts'
+import { samePath } from '../core/paths.ts'
 import { undoTarget } from '../core/undo.ts'
 import type { Session } from '../core/types.ts'
 import { createInteractiveApprover } from './approval.ts'
@@ -125,7 +126,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
 
   const announceSession = (resumed: Session): void => {
     out.line(style.dim(`resumed session ${resumed.meta.id} (${messageCount(resumed)} messages)`))
-    if (resumed.meta.cwd !== runtime.cwd) {
+    if (!samePath(resumed.meta.cwd, runtime.cwd)) {
       out.line(
         style.yellow(
           `! this session was created in ${resumed.meta.cwd}; its tools keep running there`,

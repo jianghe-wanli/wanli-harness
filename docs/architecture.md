@@ -350,6 +350,13 @@ src/testing/      测试用内存替身
 
 桌面端是一个 Electron 应用，自己不含 agent 逻辑：每打开一个会话就启动一个 `wanli serve` 进程，通过 `src/core/protocol.ts` 的协议驱动它。Windows 上这些进程跑在 WSL2 里（`wsl.exe`），沙箱仍是 Linux 的 bubblewrap，内核的路径和权限判断不需要为 Windows 改写；检测不到 WSL2 时应用拒绝启动任何进程，不退化成无沙箱。Windows 原生后端（MXC）是之后的事，所以沙箱先整理成可替换的后端。
 
+内核本身也要能在 Windows 原生运行（原生沙箱计划的第一步，见 #33、#63）：
+
+- `src/core/paths.ts` 是各模块共用的路径原语。`pathProblem` 说明一个外来路径为什么必须拒绝；`pathKey`、`samePath`、`isPathUnder` 用于比较和做 map 的键（win32 上不分大小写、统一成 `/`）；`realpathExisting` 在 win32 上用 `realpathSync.native`，得到磁盘上的大小写并解开 8.3 短名。POSIX 上这些函数不改变路径。
+- win32 上在工具边界和权限边界都拒绝：NUL、ADS、以点或空格结尾的路径段、设备命名空间（`\\.\`、`\\?\`、`\??\`）、保留设备名、盘符相对路径（`C:foo`）、没有盘符的根路径、一切 UNC／远程路径（`\\\\host\\share`、`//host/share`、`\\\\?\\UNC\\…`、`\\\\host@SSL\\…`）。访问 UNC 路径会让 Windows 向对方主机发起 SMB/WebDAV 连接并送出用户的 NTLM 凭据，所以权限引擎的路径函数对这类路径只做字面判断，绝不调用文件系统（`isNetworkPath`）；项目本身在 UNC 路径上时启动即拒绝，提示映射盘符或拷到本地。硬底线按 `/` 分隔、不分大小写匹配，`.GIT\config`、`GIT~1\config`、`C:\…\.git\config` 都命中。
+- 原生 Windows 还没有沙箱后端：bash 工具拒绝执行（fail closed），不退化成无沙箱。hooks 需要 POSIX shell，在原生 Windows 上同样不可用。
+- CI 的 `check-windows` 在 `windows-latest` 上跑 `npm run check` 和 `npm run build`，不上传 artifact。依赖 bubblewrap、POSIX shell、Unix 权限位的测试在 win32 上跳过（见 `vitest.config.ts` 和各测试里的 `skipIf`）。
+
 契约（冻结）：`src/core/protocol.ts`（协议）、`desktop/src/shared/api.ts`（主进程与渲染进程之间的接口）、`desktop/README.md` 的目录归属。
 
 ### server（`src/server/`）
