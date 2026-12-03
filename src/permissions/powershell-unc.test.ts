@@ -132,4 +132,15 @@ describe('PowerShell commands that name a network path', () => {
     expect(subject.evaluate(ps('Get-Content x', '//attacker/share')).decision).not.toBe('allow')
     expect(remoteTouches()).toEqual([])
   })
+
+  it.each([
+    ['Remove-Item -Recurse -Force *', '\\\\attacker\\share'],
+    ['Remove-Item -Recurse -Force .', '//attacker/share'],
+    ['rd /s /q .', '\\\\attacker\\share\\'],
+  ])('keeps the floor for %s run from the share root %s', async (command, cwd) => {
+    const subject = await engine('yolo')
+    touched.length = 0
+    expect(subject.evaluate(ps(command, cwd)).decision).toBe('deny')
+    expect(remoteTouches()).toEqual([])
+  })
 })

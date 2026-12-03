@@ -603,9 +603,10 @@ export async function createPermissionEngine(
     segments: readonly Segment[],
     requestCwd: string | undefined,
     powershell: boolean,
+    windowsCwd: string | undefined,
   ): PermissionVerdict | undefined {
     const rawHit = powershell
-      ? windowsFloorHit(raw, { cwd: requestCwd, userHome })
+      ? windowsFloorHit(raw, { cwd: windowsCwd, userHome })
       : rawFloorHit(raw)
     if (rawHit !== undefined) return floorVerdict(rawHit, 'in the command line')
 
@@ -663,14 +664,15 @@ export async function createPermissionEngine(
     const raw = typeof request.command === 'string' ? request.command : ''
     const powershell = request.shell === 'powershell'
     // PowerShell reads `//host/share` as a share on any host, and a share is never resolved.
-    const local =
-      typeof request.cwd === 'string' &&
-      isAbsolute(request.cwd) &&
-      !(powershell && isNetworkPath(request.cwd, 'win32'))
+    const remote =
+      powershell && typeof request.cwd === 'string' && isNetworkPath(request.cwd, 'win32')
+    const local = typeof request.cwd === 'string' && isAbsolute(request.cwd) && !remote
     const cwd = local ? resolve(request.cwd) : undefined
     const parsed: ParsedCommand = powershell ? parsePowerShell(raw) : parseShell(raw)
     const segments = trackDirectories(parsed.commands, cwd)
-    return { raw, cwd, parsed, segments, powershell }
+    // The Windows floors read a directory as text only, so they may still know the share.
+    const windowsCwd = remote ? request.cwd : cwd
+    return { raw, cwd, windowsCwd, parsed, segments, powershell }
   }
 
   function segmentOutcome(
@@ -701,8 +703,8 @@ export async function createPermissionEngine(
     if (!isKnownShell(request.shell)) {
       return { decision: 'deny', reason: 'The exec request names a shell that cannot be analysed.' }
     }
-    const { raw, cwd, parsed, segments, powershell } = analyse(request)
-    const floor = execFloor(raw, parsed, segments, cwd, powershell)
+    const { raw, cwd, windowsCwd, parsed, segments, powershell } = analyse(request)
+    const floor = execFloor(raw, parsed, segments, cwd, powershell, windowsCwd)
     if (floor !== undefined) return floor
 
     const whole = raw.trim()
