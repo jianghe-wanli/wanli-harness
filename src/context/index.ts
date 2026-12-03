@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
+import { pathKey } from '../core/paths.ts'
 import type { ContextLoader } from '../core/types.ts'
 import {
   contextFilePath,
@@ -47,7 +48,7 @@ export function createContextLoader(options: ContextLoaderOptions): ContextLoade
 
   /** Returns the rendered file the first time it is asked for, else `undefined`. */
   async function take(path: string, confineTo: string | undefined): Promise<string | undefined> {
-    if (delivered.has(path)) return undefined
+    if (delivered.has(pathKey(path))) return undefined
     const outcome = await readCapped(path, maxBytes, confineTo)
     if (outcome.kind === 'absent') return undefined
     if (outcome.kind === 'skipped') {
@@ -56,9 +57,9 @@ export function createContextLoader(options: ContextLoaderOptions): ContextLoade
     }
     // Absent, unreadable and empty files stay eligible: they may gain content later.
     if (outcome.file.content.trim() === '') return undefined
-    if (delivered.has(outcome.realPath)) return undefined
-    delivered.add(path)
-    delivered.add(outcome.realPath)
+    if (delivered.has(pathKey(outcome.realPath))) return undefined
+    delivered.add(pathKey(path))
+    delivered.add(pathKey(outcome.realPath))
     if (outcome.file.truncated) {
       warnings.add(`${path}: truncated to ${maxBytes} of ${outcome.file.totalBytes} bytes`)
     }

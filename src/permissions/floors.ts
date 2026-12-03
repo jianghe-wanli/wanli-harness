@@ -1,5 +1,6 @@
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, parse, resolve } from 'node:path'
 import picomatch from 'picomatch'
+import { hostPathFlavour, pathKey, toGlobPath } from '../core/paths.ts'
 import { escapeGlob, expandHome, isUnder, resolveReal } from './paths.ts'
 
 /**
@@ -29,7 +30,7 @@ export interface PathFloor {
   access: readonly PathAccess[]
   /** Everything inside these places is covered. */
   places?: ReadonlyArray<keyof FloorPlaces>
-  /** Globs over the absolute path; `~/` means the user's home. Case-insensitive. */
+  /** Globs over the absolute path with `/` separators; `~/` means the user's home. Case-insensitive. */
   globs?: readonly string[]
   /** Globs carved out of `globs`. */
   except?: readonly string[]
@@ -70,8 +71,15 @@ const SYSTEM_DIRS = new Set(
     .map((name) => `/${name}`),
 )
 
+/** `\\.\PhysicalDrive0`, `\\.\C:` and volume devices: a write goes to the disk, past the file system. */
+const WINDOWS_RAW_DEVICE =
+  /^[\\/]{2}[.?][\\/](physicaldrive\d|harddisk\d|harddiskvolume\d|volume\{|cdrom\d|[a-z]:[\\/]*$)/i
+
+const WINDOWS_SYSTEM_DIR =
+  /^[a-z]:\/(windows|program files|program files \(x86\)|programdata|users|system volume information|\$recycle\.bin)$/
+
 export function isBlockDevice(text: string): boolean {
-  return BLOCK_DEVICE.test(text)
+  return BLOCK_DEVICE.test(text) || (hostPathFlavour() === 'win32' && WINDOWS_RAW_DEVICE.test(text))
 }
 
 function isRecursive(args: string[]): boolean {
@@ -93,6 +101,18 @@ export function isCatastrophicTarget(text: string, invocation: Invocation): bool
   const path = isAbsolute(expanded)
     ? resolve(expanded)
     : resolve(invocation.cwd as string, expanded)
+  if (hostPathFlavour() === 'win32') {
+    // A POSIX shell on Windows (Git Bash, MSYS) has its own `/` and `/etc`.
+    if (expanded.startsWith('/') && !expanded.startsWith('//')) {
+      const posix = expanded.replace(/\/+$/, '')
+      if (posix === '' || SYSTEM_DIRS.has(posix)) return true
+    }
+    return (
+      parse(path).root === path ||
+      WINDOWS_SYSTEM_DIR.test(pathKey(path)) ||
+      isUnder(invocation.userHome, path)
+    )
+  }
   return path === '/' || SYSTEM_DIRS.has(path) || isUnder(invocation.userHome, path)
 }
 
@@ -258,7 +278,7 @@ function homeGlobs(home: string, rest: string): string[] {
   const fixed = meta === -1 ? rest : rest.slice(0, rest.lastIndexOf('/', meta))
   const tail = rest.slice(fixed.length)
   const real = resolveReal(home + fixed)
-  return [...new Set([home + fixed, real])].map((prefix) => escapeGlob(prefix) + tail)
+  return [...new Set([home + fixed, real])].map((prefix) => escapeGlob(toGlobPath(prefix)) + tail)
 }
 
 export function compilePathFloors(places: FloorPlaces): CompiledPathFloor[] {
@@ -270,15 +290,20 @@ export function compilePathFloors(places: FloorPlaces): CompiledPathFloor[] {
           ? places.userHome.flatMap((home) => homeGlobs(home, glob.slice(1)))
           : [glob],
       )
-    const options = { dot: true, nocase: true }
+    // Paths are handed over with `/` separators on every platform.
+    const options = { dot: true, nocase: true, windows: false }
     const included = expand(floor.globs)
     const excluded = expand(floor.except)
     const matches = included.length > 0 ? picomatch(included, options) : () => false
     const carvedOut = excluded.length > 0 ? picomatch(excluded, options) : () => false
     return {
       floor,
-      test: (path) =>
-        roots.some((root) => isUnder(path, root, true)) || (matches(path) && !carvedOut(path)),
+      test: (path) => {
+        const text = toGlobPath(path)
+        return (
+          roots.some((root) => isUnder(path, root, true)) || (matches(text) && !carvedOut(text))
+        )
+      },
     }
   })
 }

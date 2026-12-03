@@ -261,8 +261,9 @@ function isStale(holder: LockHolder): boolean {
   const namespace = pidNamespace()
   if (
     holder.pidNamespace !== undefined &&
-    namespace !== undefined &&
-    holder.pidNamespace !== namespace
+    holder.pidNamespace !== namespace &&
+    // Windows has no PID namespaces: a lock that names one was taken inside WSL, whose pids cannot be checked from here.
+    (namespace !== undefined || process.platform === 'win32')
   ) {
     return false
   }

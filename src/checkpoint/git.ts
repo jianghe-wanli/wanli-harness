@@ -1,5 +1,10 @@
 import { spawn } from 'node:child_process'
-import { devNull } from 'node:os'
+
+/**
+ * The empty file, as git wants it named. Node's `os.devNull` is `\\.\nul` on
+ * Windows, which Git for Windows cannot open; it maps `/dev/null` itself.
+ */
+export const GIT_NULL = '/dev/null'
 
 /** Environment variables of the host that a git child process may see. */
 const PASSED_ENV =
@@ -12,13 +17,13 @@ const PASSED_ENV =
  * config file of the shadow directory was lost or edited.
  */
 export const SAFE_CONFIG: ReadonlyArray<readonly [string, string]> = [
-  ['core.hooksPath', devNull],
+  ['core.hooksPath', GIT_NULL],
   ['core.fsmonitor', 'false'],
   ['core.untrackedCache', 'false'],
   ['core.autocrlf', 'false'],
   ['core.safecrlf', 'false'],
-  ['core.attributesFile', devNull],
-  ['core.excludesFile', devNull],
+  ['core.attributesFile', GIT_NULL],
+  ['core.excludesFile', GIT_NULL],
   ['core.symlinks', 'true'],
   ['core.fileMode', 'true'],
   ['core.quotePath', 'false'],
@@ -73,8 +78,8 @@ export function createGit(input: {
   }
   Object.assign(base, {
     GIT_DIR: input.gitDir,
-    GIT_CONFIG_GLOBAL: devNull,
-    GIT_CONFIG_SYSTEM: devNull,
+    GIT_CONFIG_GLOBAL: GIT_NULL,
+    GIT_CONFIG_SYSTEM: GIT_NULL,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_ATTR_NOSYSTEM: '1',
     GIT_TERMINAL_PROMPT: '0',
@@ -113,7 +118,12 @@ export function createGit(input: {
           })
         }
         const child = spawn(input.program, [...configArgs, ...args], {
-          cwd: workTree ?? input.gitDir,
+          // Windows cannot rename or remove the working directory of a live process:
+          // a background git must not sit in the project.
+          cwd:
+            options.detached === true && process.platform === 'win32'
+              ? input.gitDir
+              : (workTree ?? input.gitDir),
           env,
           stdio: options.detached === true ? 'ignore' : ['pipe', 'pipe', 'pipe'],
           detached: options.detached === true,

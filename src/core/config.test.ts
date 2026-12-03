@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_CONFIG, loadConfig } from './config.ts'
+import { DEFAULT_CONFIG, loadConfig, resolvePaths } from './config.ts'
 
 function workspace(files: { user?: string; project?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'wanli-config-'))
@@ -296,5 +296,24 @@ describe('fetch rules in config files', () => {
       { action: 'ask', tool: 'fetch', match: 'docs.python.org', fromProject: true },
     ])
     expect(warnings.join('\n')).toMatch(/allow/)
+  })
+})
+
+describe('a project on a network path', () => {
+  it('is refused on Windows before the path is looked at', () => {
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      for (const cwd of ['\\\\wanli-test.invalid\\share\\project', '//wanli-test.invalid/share']) {
+        expect(() => resolvePaths({ cwd, env: { WANLI_HOME: tmpdir() } })).toThrow(
+          expect.objectContaining({
+            code: 'config_invalid',
+            message: expect.stringMatching(/network \(UNC\) path.*Map it to a drive letter/),
+          }),
+        )
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform })
+    }
   })
 })

@@ -1,4 +1,5 @@
 import { stat, lstat } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import picomatch from 'picomatch'
 import { ToolInputError } from '../../core/errors.ts'
 import { asObject, defineTool, optionalString, requireString } from '../../core/tool.ts'
@@ -14,7 +15,7 @@ import {
   stillAuthorised,
   type FsEnv,
 } from './common.ts'
-import { displayPath } from './paths.ts'
+import { displayPath, globOptions, globPattern } from './paths.ts'
 import { walkFiles, type WalkState } from './walk.ts'
 
 export const MAX_GLOB_RESULTS = 200
@@ -46,9 +47,9 @@ export function createGlobTool(env: FsEnv): Tool {
     },
     parse(raw) {
       const args = asObject(raw)
-      const pattern = requireString(args, 'pattern').replace(/^\.\//, '')
+      const pattern = globPattern(requireString(args, 'pattern')).replace(/^\.\//, '')
       if (pattern.trim() === '') throw new ToolInputError('"pattern" must not be empty.')
-      if (pattern.startsWith('/') || pattern.startsWith('~')) {
+      if (pattern.startsWith('/') || pattern.startsWith('~') || isAbsolute(pattern)) {
         throw new ToolInputError(
           '"pattern" must be relative. Put the directory in "path" and the rest in "pattern".',
         )
@@ -72,7 +73,7 @@ export function createGlobTool(env: FsEnv): Tool {
 
       let matches: (rel: string) => boolean
       try {
-        matches = picomatch(args.pattern, { dot: false })
+        matches = picomatch(args.pattern, { dot: false, ...globOptions() })
       } catch (error) {
         return fail(`Invalid glob pattern "${args.pattern}": ${String(error)}. Fix the pattern.`)
       }

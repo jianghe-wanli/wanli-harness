@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, open, rename, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { pathKey } from '../../core/paths.ts'
 
 /**
  * Replaces `path` through a temp file in the same directory, so readers never
@@ -8,7 +9,15 @@ import { basename, dirname, join } from 'node:path'
  */
 export async function writeFileAtomic(path: string, bytes: Uint8Array): Promise<void> {
   const dir = dirname(path)
-  await mkdir(dir, { recursive: true })
+  await mkdir(dir, { recursive: true }).catch((error: unknown) => {
+    // Windows reports a file in the way of a directory as EEXIST; POSIX says ENOTDIR.
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw Object.assign(new Error(`ENOTDIR: not a directory, mkdir '${dir}'`), {
+        code: 'ENOTDIR',
+      })
+    }
+    throw error
+  })
   const mode = await stat(path).then(
     (stats) => stats.mode & 0o7777,
     () => undefined,
@@ -33,7 +42,8 @@ export async function writeFileAtomic(path: string, bytes: Uint8Array): Promise<
 const locks = new Map<string, Promise<unknown>>()
 
 /** Runs `fn` after every earlier call for the same path has settled. */
-export function withPathLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+export function withPathLock<T>(target: string, fn: () => Promise<T>): Promise<T> {
+  const path = pathKey(target)
   const run = (locks.get(path) ?? Promise.resolve()).then(fn, fn)
   const settled = run.then(
     () => {},

@@ -18,3 +18,19 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
+
+  # The kernel on native Windows. Tests that need bubblewrap or a POSIX shell skip
+  # themselves there; everything else runs. No artifacts are uploaded.
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      # The format check compares against LF line endings.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build

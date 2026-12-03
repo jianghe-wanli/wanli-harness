@@ -510,7 +510,7 @@ describe('compact', () => {
       expect(rebuilt.filter((request) => request.maxOutputTokens === 800)).toHaveLength(1)
       expect(rebuilt.filter((request) => request.overflowed)).toHaveLength(1)
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 
@@ -602,7 +602,7 @@ describe('compact', () => {
       expect(reopened.messages()).toEqual(projectMessages(reopened.events()))
       expectWellFormed(reopened.messages())
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 })
@@ -828,7 +828,7 @@ describe('rebuilding summary requests from the log', () => {
       )
       expect(reopened.events().filter((event) => event.type === 'compaction')).toHaveLength(3)
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 
@@ -895,7 +895,7 @@ describe('a resumed session', () => {
       expect(reopened.events().filter((event) => event.type === 'compaction')).toHaveLength(1)
       expect(llm.requests.at(-1)?.messages[0]?.content).toContain('SUMMARY')
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 })

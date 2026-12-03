@@ -18,7 +18,22 @@ import {
   type FloorHit,
   type PathAccess,
 } from './floors.ts'
-import { allPathForms, escapeGlob, expandHome, isUnder, pathForms } from './paths.ts'
+import {
+  hostPathFlavour,
+  isNetworkPath,
+  pathProblem,
+  samePath,
+  stripLongPathPrefix,
+  toGlobPath,
+} from '../core/paths.ts'
+import {
+  allPathForms,
+  escapeGlob,
+  expandHome,
+  isUnder,
+  pathForms,
+  withoutWindowsAliases,
+} from './paths.ts'
 import {
   hostPathText,
   isPowerShellCommand,
@@ -256,9 +271,15 @@ export async function createPermissionEngine(
     userHome: userHomes,
   })
 
-  const sensitive = picomatch([...SENSITIVE_GLOBS], { dot: true, nocase: true })
-  const notSensitive = picomatch([...NOT_SENSITIVE_GLOBS], { dot: true, nocase: true })
-  const isSensitive = (path: string): boolean => sensitive(path) && !notSensitive(path)
+  const windows = hostPathFlavour() === 'win32'
+  // Paths are handed to globs with `/` separators on every platform.
+  const globOptions = { dot: true, nocase: true, windows: false }
+  const sensitive = picomatch([...SENSITIVE_GLOBS], globOptions)
+  const notSensitive = picomatch([...NOT_SENSITIVE_GLOBS], globOptions)
+  const isSensitive = (path: string): boolean => {
+    const text = toGlobPath(path)
+    return sensitive(text) && !notSensitive(text)
+  }
   const insideProject = (paths: readonly string[]): boolean =>
     paths.every((path) => projectRoots.some((root) => isUnder(path, root)))
 
@@ -270,17 +291,23 @@ export async function createPermissionEngine(
     const pattern = rule.match.trim()
     let globs: string[]
     if (pattern === '~' || pattern.startsWith('~/')) {
-      globs = userHomes.map((home) => escapeGlob(home) + pattern.slice(1))
+      globs = userHomes.map((home) => escapeGlob(toGlobPath(home)) + pattern.slice(1))
+    } else if (windows && /^[A-Za-z]:[\\/]/.test(pattern)) {
+      // `C:\Users\me\**`: in a drive path a backslash is a separator, not a glob escape.
+      globs = [toGlobPath(pattern)]
     } else if (pattern.startsWith('/') || pattern.startsWith('**')) {
       globs = [pattern]
     } else {
-      globs = projectRoots.map((root) => `${escapeGlob(root)}/${pattern.replace(/^\.\//, '')}`)
+      globs = projectRoots.map(
+        (root) => `${escapeGlob(toGlobPath(root))}/${pattern.replace(/^\.\//, '')}`,
+      )
     }
+    const matchesGlob = picomatch(globs, { dot: true, nocase: windows, windows: false })
     const filter = [rule.kind, rule.tool].filter((part) => part !== undefined).join(' ')
     return {
       rule,
       label: `config rule #${index + 1} (${rule.action}${filter === '' ? '' : ` ${filter}`} "${rule.match}")`,
-      matchesPath: picomatch(globs, { dot: true }),
+      matchesPath: (path) => matchesGlob(toGlobPath(path)),
       matchesCommand: commandGlob(pattern),
       matchesMcp: picomatch(pattern, { dot: true }),
       matchesHost: commandGlob(pattern.toLowerCase().replace(/\.$/, '')),
@@ -422,9 +449,17 @@ export async function createPermissionEngine(
     withAnswers = true,
     approved: readonly PermissionRequest[] = [],
   ) {
-    const raw = request.path
-    if (typeof raw !== 'string' || raw === '' || raw.includes('\0')) {
+    const given = request.path
+    if (typeof given !== 'string' || given === '' || given.includes('\0')) {
       return { decision: 'deny', reason: 'The path is empty or malformed.' } as PermissionVerdict
+    }
+    const raw = stripLongPathPrefix(given)
+    const problem = pathProblem(expandHome(raw, userHome))
+    if (problem !== undefined) {
+      return {
+        decision: 'deny',
+        reason: `The path cannot be checked: ${problem}. Use a plain path.`,
+      } as PermissionVerdict
     }
     const forms = allPathForms(raw, userHome, projectRoot)
     const lexical = forms[0] as string
@@ -438,7 +473,7 @@ export async function createPermissionEngine(
         if (!withAnswers) return ruled
         return applyAnswers(
           ruled,
-          (answer) => answer.kind === request.kind && answer.path === form,
+          (answer) => answer.kind === request.kind && samePath(answer.path, form),
           true,
         )
       }),
@@ -480,7 +515,14 @@ export async function createPermissionEngine(
       if (value === '' || value.startsWith('-') || /[$`]/.test(value)) return []
       const expanded = expandHome(value, userHome)
       if (!isAbsolute(expanded) && cwd === undefined) return []
-      return allPathForms(value, userHome, cwd ?? '/')
+      const base = cwd ?? (windows ? projectRoot : '/')
+      if (pathProblem(expanded) === undefined) return allPathForms(value, userHome, base)
+      // Not a spelling a tool would accept, but a program may still open it: test what it would open.
+      const lexical = isAbsolute(expanded) ? resolve(expanded) : resolve(base, expanded)
+      const opened = withoutWindowsAliases(stripLongPathPrefix(lexical))
+      return pathProblem(opened) === undefined
+        ? [...new Set([lexical, ...allPathForms(opened, userHome, base)])]
+        : [lexical]
     })
   }
 
@@ -595,7 +637,8 @@ export async function createPermissionEngine(
           return floorVerdict(hit, command.source)
         }
         const access: PathAccess[] = writes ? ['read', 'write'] : ['read']
-        const hit = pathFloorHit(floors, wordPaths(redirect.target.text, cwd), access)
+        const target = powershell ? hostPathText(redirect.target.text) : redirect.target.text
+        const hit = pathFloorHit(floors, wordPaths(target, cwd), access)
         if (hit !== undefined) return floorVerdict(hit, `${hit.path}, in: ${command.source}`)
       }
 
@@ -618,9 +661,13 @@ export async function createPermissionEngine(
 
   function analyse(request: Extract<PermissionRequest, { kind: 'exec' }>) {
     const raw = typeof request.command === 'string' ? request.command : ''
-    const cwd =
-      typeof request.cwd === 'string' && isAbsolute(request.cwd) ? resolve(request.cwd) : undefined
     const powershell = request.shell === 'powershell'
+    // PowerShell reads `//host/share` as a share on any host, and a share is never resolved.
+    const local =
+      typeof request.cwd === 'string' &&
+      isAbsolute(request.cwd) &&
+      !(powershell && isNetworkPath(request.cwd, 'win32'))
+    const cwd = local ? resolve(request.cwd) : undefined
     const parsed: ParsedCommand = powershell ? parsePowerShell(raw) : parseShell(raw)
     const segments = trackDirectories(parsed.commands, cwd)
     return { raw, cwd, parsed, segments, powershell }

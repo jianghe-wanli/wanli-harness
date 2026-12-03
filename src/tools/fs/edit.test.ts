@@ -94,14 +94,17 @@ describe('edit', () => {
     expect(text('a.txt')).toBe('1 2 three\n')
   })
 
-  it('keeps permission bits, CRLF line endings and the byte order mark', async () => {
-    const path = await seeded('win.txt', '\uFEFFone\r\ntwo\r\nthree\r\n')
-    chmodSync(path, 0o640)
-    const result = await edit('win.txt', 'one\ntwo', 'uno\ndos\ntres')
-    expect(result.isError).toBeUndefined()
-    expect(readFileSync(path)).toEqual(Buffer.from('\uFEFFuno\r\ndos\r\ntres\r\nthree\r\n'))
-    expect(statSync(path).mode & 0o777).toBe(0o640)
-  })
+  it.skipIf(process.platform === 'win32')(
+    'keeps permission bits, CRLF line endings and the byte order mark',
+    async () => {
+      const path = await seeded('win.txt', '\uFEFFone\r\ntwo\r\nthree\r\n')
+      chmodSync(path, 0o640)
+      const result = await edit('win.txt', 'one\ntwo', 'uno\ndos\ntres')
+      expect(result.isError).toBeUndefined()
+      expect(readFileSync(path)).toEqual(Buffer.from('\uFEFFuno\r\ndos\r\ntres\r\nthree\r\n'))
+      expect(statSync(path).mode & 0o777).toBe(0o640)
+    },
+  )
 
   describe('fuzzy fallback', () => {
     it('ignores trailing whitespace differences', async () => {

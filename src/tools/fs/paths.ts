@@ -1,13 +1,25 @@
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs'
+import { lstatSync, readlinkSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { ToolInputError } from '../../core/errors.ts'
+import {
+  hostPathFlavour,
+  isNetworkPath,
+  pathProblem,
+  realpathExisting,
+  stripLongPathPrefix,
+} from '../../core/paths.ts'
 
 const MAX_SYMLINK_HOPS = 40
 
 /** Expands `~` and resolves against `cwd`, without touching the filesystem. */
-export function expandPath(input: string, cwd: string, homeDir: string): string {
-  if (input.trim() === '') throw new ToolInputError('"path" must not be empty.')
-  if (input.includes('\0')) throw new ToolInputError('"path" must not contain NUL bytes.')
+export function expandPath(given: string, cwd: string, homeDir: string): string {
+  if (given.trim() === '') throw new ToolInputError('"path" must not be empty.')
+  if (given.includes('\0')) throw new ToolInputError('"path" must not contain NUL bytes.')
+  const input = stripLongPathPrefix(given)
+  const problem = pathProblem(input)
+  if (problem !== undefined) {
+    throw new ToolInputError(`"path" cannot be used: ${problem}. Pass a plain path.`)
+  }
   if (input === '~') return resolve(homeDir)
   if (input.startsWith('~/') || input.startsWith(`~${sep}`)) return resolve(homeDir, input.slice(2))
   return resolve(cwd, input)
@@ -20,6 +32,12 @@ export function expandPath(input: string, cwd: string, homeDir: string): string 
 export function resolveReal(absPath: string): string {
   let current = resolve(absPath)
   for (let hop = 0; hop <= MAX_SYMLINK_HOPS; hop += 1) {
+    // Looking at a network path would already contact the host.
+    if (isNetworkPath(current)) {
+      throw new ToolInputError(
+        `${absPath} leads to a network (UNC) path. Copy the file into the project or map a drive letter and use that.`,
+      )
+    }
     const { existing, rest } = splitExisting(current)
     const first = rest[0]
     if (first === undefined) return existing
@@ -37,7 +55,7 @@ function splitExisting(absPath: string): { existing: string; rest: string[] } {
   const root = parse(absPath).root
   for (;;) {
     try {
-      return { existing: realpathSync(current), rest }
+      return { existing: realpathExisting(current), rest }
     } catch {
       if (current === root) return { existing: root, rest }
       rest.unshift(basename(current))
@@ -70,4 +88,14 @@ export function displayPath(absPath: string, cwd: string): string {
   if (!isInside(realCwd, absPath)) return absPath
   const rel = relative(realCwd, absPath)
   return rel === '' ? '.' : rel.split(sep).join('/')
+}
+
+/** A model on Windows may write a glob with `\\`; globs are matched against `/` paths. */
+export function globPattern(pattern: string): string {
+  return hostPathFlavour() === 'win32' ? pattern.replace(/\\/g, '/') : pattern
+}
+
+/** Options for globs over `/`-separated relative paths; names differ only by case on Windows. */
+export function globOptions(): { nocase: boolean; windows: false } {
+  return { nocase: hostPathFlavour() === 'win32', windows: false }
 }

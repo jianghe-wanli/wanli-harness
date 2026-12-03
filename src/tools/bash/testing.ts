@@ -15,7 +15,8 @@ export function tempDir(prefix = 'wanli-bash-test-', parent = tmpdir()): string 
 }
 
 export function removeTempDirs(): void {
-  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const dir of created.splice(0))
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 
 export function baseOptions(

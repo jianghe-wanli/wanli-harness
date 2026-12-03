@@ -91,13 +91,16 @@ describe('write', () => {
     expect(result.isError).toBeUndefined()
   })
 
-  it('keeps the permission bits of the file it replaces', async () => {
-    const path = box.file('run.sh', '#!/bin/sh\n')
-    chmodSync(path, 0o754)
-    await box.run('read', { path: 'run.sh' })
-    await box.run('write', { path: 'run.sh', content: '#!/bin/sh\necho hi\n' })
-    expect(statSync(path).mode & 0o777).toBe(0o754)
-  })
+  it.skipIf(process.platform === 'win32')(
+    'keeps the permission bits of the file it replaces',
+    async () => {
+      const path = box.file('run.sh', '#!/bin/sh\n')
+      chmodSync(path, 0o754)
+      await box.run('read', { path: 'run.sh' })
+      await box.run('write', { path: 'run.sh', content: '#!/bin/sh\necho hi\n' })
+      expect(statSync(path).mode & 0o777).toBe(0o754)
+    },
+  )
 
   it('keeps CRLF line endings and the byte order mark', async () => {
     const path = box.file('win.txt', '\uFEFFone\r\ntwo\r\n')
@@ -129,7 +132,7 @@ describe('write', () => {
     expect(readdirSync(join(box.project, 'd'))).toEqual(['a.txt'])
   })
 
-  it.skipIf(process.getuid?.() === 0)(
+  it.skipIf(process.getuid?.() === 0 || process.platform === 'win32')(
     'leaves the original intact when the directory cannot be written',
     async () => {
       const path = box.file('locked/a.txt', 'old')

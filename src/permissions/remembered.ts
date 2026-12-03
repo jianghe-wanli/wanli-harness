@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { chmod, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { HarnessError, errorMessage } from '../core/errors.ts'
 import { isHarmlessRedirect } from './readonly.ts'
@@ -200,7 +200,8 @@ function parseAnswer(raw: unknown, file: string, index: number): RememberedAnswe
     throw invalid(file, `${at} has "server" or "name", which only kind mcp takes`)
   }
   if (kind === 'read' || kind === 'write') {
-    if (typeof path !== 'string' || !path.startsWith('/') || given !== 1) {
+    // On POSIX `isAbsolute` is exactly "starts with /"; on Windows it also takes `C:\dir`.
+    if (typeof path !== 'string' || !isAbsolute(path) || given !== 1) {
       throw invalid(file, `${at} must have exactly an absolute "path"`)
     }
     return { action, kind, path }
