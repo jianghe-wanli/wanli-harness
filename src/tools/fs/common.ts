@@ -1,8 +1,10 @@
+import { readFileSync, statSync } from 'node:fs'
 import { errorMessage } from '../../core/errors.ts'
 import { sameFile } from '../../core/paths.ts'
 import type { ToolContext, ToolResult } from '../../core/types.ts'
 import { displayPath, resolveToolPath } from './paths.ts'
-import type { ReadTracker } from './state.ts'
+import { freshnessError, type ReadTracker } from './state.ts'
+import { isBinary } from './text.ts'
 
 /** Shared by the five tools of one `createFsTools` call. */
 export interface FsEnv {
@@ -43,6 +45,41 @@ export function stillAuthorised(
   if (ctx.granted.some((request) => request.kind === kind && sameFile(request.path, path)))
     return true
   return ctx.decide?.({ kind, tool, path }) === 'allow'
+}
+
+/**
+ * The refusal `execute` is bound to give because the session has not read the
+ * current content of the file at `path`; `undefined` when that is not known.
+ * `permissions` uses it to spare a person a question whose answer cannot matter.
+ */
+export function unreadRefusal(
+  env: FsEnv,
+  ctx: ToolContext,
+  target: Target,
+  options: { verb: 'edit' | 'write'; maxBytes: number },
+): string | undefined {
+  try {
+    const stats = statSync(target.path, { throwIfNoEntry: false })
+    if (stats === undefined || !stats.isFile() || stats.size > options.maxBytes) return undefined
+    const bytes = readFileSync(target.path)
+    if (options.verb === 'edit' && isBinary(bytes)) return undefined
+    const freshness = env.tracker.check(ctx.sessionId, target.path, bytes)
+    return freshness === 'fresh' ? undefined : freshnessError(freshness, target.shown, options.verb)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * True when a write that is bound to be refused for unread content would
+ * otherwise wait for a person. A denial, such as a hard floor, is still reported first.
+ */
+export function wouldOnlyAsk(ctx: ToolContext, tool: 'edit' | 'write', path: string): boolean {
+  // Saying that a file is unread tells that it exists, which is for files the session may read.
+  return (
+    ctx.decide?.({ kind: 'write', tool, path }) === 'ask' &&
+    ctx.decide({ kind: 'read', tool: 'read', path }) === 'allow'
+  )
 }
 
 export function movedTarget(shown: string): ToolResult {

@@ -45,6 +45,14 @@ const LOST =
 const CUT_OFF =
   'Not run: the response hit the output limit, so the arguments of this tool call may be incomplete. Call the tool again with a shorter payload, for example by writing a large file in several steps.'
 
+/**
+ * Logged when a turn is stopped while the model has not answered. Without it
+ * the request stays open in the history and the model takes it up again on
+ * the next turn, although whoever stopped it wanted it dropped.
+ */
+export const UNANSWERED_NOTE =
+  'The turn above was stopped before you replied. Do not go back to it unless the user asks again.'
+
 /** Sent once per turn when the model returns neither text nor a tool call. */
 export const EMPTY_REPLY_REMINDER =
   'Your last reply had no text and no tool call. Continue the task: call a tool through the tool-calling interface, or give your final answer as text.'
@@ -84,6 +92,11 @@ export async function runTurn(
   const finish = (reason: TurnEndReason): TurnResult => {
     emit({ type: 'turn_end', reason })
     return { reason, text, steps, usage }
+  }
+
+  const stopUnanswered = async (): Promise<TurnResult> => {
+    await session.append({ type: 'message', message: { role: 'user', content: UNANSWERED_NOTE } })
+    return finish('aborted')
   }
 
   const budgetSpent = (): boolean => {
@@ -152,7 +165,7 @@ export async function runTurn(
   lastUsage = usageFromLog(session, deps.llm.model)
 
   while (steps < deps.limits.maxSteps) {
-    if (signal.aborted) return finish('aborted')
+    if (signal.aborted) return stopUnanswered()
 
     const messages = session.messages()
     const contextWindow = deps.llm.contextWindow
@@ -180,7 +193,7 @@ export async function runTurn(
           ...(abortedRequest.estimated ? { estimated: true as const } : {}),
         })
       }
-      return finish('aborted')
+      return stopUnanswered()
     }
 
     lastUsage = response.usage

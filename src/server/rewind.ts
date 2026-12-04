@@ -1,4 +1,4 @@
-import { EMPTY_REPLY_REMINDER } from '../core/loop.ts'
+import { EMPTY_REPLY_REMINDER, UNANSWERED_NOTE } from '../core/loop.ts'
 import type { SessionEvent } from '../core/types.ts'
 
 /** A user turn of a session log, as a point the conversation can go back to. */
@@ -20,7 +20,8 @@ const UNDO_NOTE_HEAD = 'The user undid the file changes of your last turn'
 
 /**
  * The turns a person started, oldest first. User messages the harness wrote
- * itself (the note after an undo, the reminder after an empty reply) start no turn.
+ * itself (the note after an undo, the reminder after an empty reply, the note after a
+ * turn stopped before a reply) start no turn.
  */
 export function turnPoints(events: readonly SessionEvent[]): TurnPoint[] {
   const turns: TurnPoint[] = []
@@ -30,7 +31,8 @@ export function turnPoints(events: readonly SessionEvent[]): TurnPoint[] {
       event.type === 'message' &&
       event.message.role === 'user' &&
       !(previous?.type === 'restore' && event.message.content.startsWith(UNDO_NOTE_HEAD)) &&
-      event.message.content !== EMPTY_REPLY_REMINDER
+      event.message.content !== EMPTY_REPLY_REMINDER &&
+      event.message.content !== UNANSWERED_NOTE
     ) {
       const checkpointSeq =
         previous?.type === 'checkpoint' && previous.turnStart === true ? previous.seq : undefined

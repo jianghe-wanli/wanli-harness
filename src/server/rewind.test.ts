@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createApp } from '../app.ts'
-import { EMPTY_REPLY_REMINDER } from '../core/loop.ts'
+import { EMPTY_REPLY_REMINDER, UNANSWERED_NOTE } from '../core/loop.ts'
 import type { SessionEvent, SessionEventBody } from '../core/types.ts'
 import { MemorySession, ScriptedLLM, type ScriptedStep } from '../testing/fakes.ts'
 import { restoreProblem, turnPoints } from './rewind.ts'
@@ -42,6 +42,7 @@ describe('turnPoints', () => {
       assistant(''),
       user(EMPTY_REPLY_REMINDER),
       assistant('two'),
+      user(UNANSWERED_NOTE),
       { type: 'restore', checkpointSeq: 2, files: ['a.txt'] },
       user('The user undid the file changes of your last turn: the files it changed are back.'),
     ])

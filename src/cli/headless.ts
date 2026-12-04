@@ -172,7 +172,8 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
     const render = createRenderer({ out: err, style, showText: false, transient: false })
     const onEvent = (event: AgentEvent): void => {
       if (options.json) stdout.write(`${JSON.stringify(event)}\n`)
-      render(event)
+      // The run stopped itself: nobody interrupted it, and the cost line already says why.
+      if (!(overBudget && event.type === 'turn_end' && event.reason === 'aborted')) render(event)
       checkCost(event)
     }
     /** The closing summary goes to stderr, so stdout stays the answer (or one event per line). */

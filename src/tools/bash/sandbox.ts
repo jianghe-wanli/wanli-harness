@@ -17,6 +17,29 @@ export interface SandboxLayout {
   userHome?: string
 }
 
+/**
+ * Variables added to a sandboxed command so that npm can work: its cache is in
+ * the home directory, which commands cannot write, and `npm install` fails on
+ * it with EROFS. The cache moves to the command's own `/tmp` unless the user
+ * chose one or made the usual one writable.
+ */
+export function cacheEnv(
+  layout: SandboxLayout,
+  env: Record<string, string>,
+): Record<string, string> {
+  const chosen = Object.entries(env).some(
+    ([name, value]) => name.toLowerCase() === 'npm_config_cache' && value !== '',
+  )
+  if (chosen || layout.userHome === undefined) return {}
+  const cache = join(layout.userHome, '.npm')
+  const writable = [layout.projectRoot, ...layout.sandbox.writableRoots]
+  // A root that does not exist is not mounted, so it makes nothing writable.
+  const usable =
+    layout.sandbox.mode === 'workspace-write' &&
+    writable.some((root) => isDirectory(root) && isInside(cache, root))
+  return usable ? {} : { npm_config_cache: '/tmp/.npm' }
+}
+
 /** A path the sandbox hides, and an entry that was in it on the host, used to check that it is gone. */
 export interface HiddenPath {
   path: string

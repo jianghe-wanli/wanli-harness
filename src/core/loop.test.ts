@@ -11,7 +11,7 @@ import {
 } from '../testing/fakes.ts'
 import { DEFAULT_CONFIG } from './config.ts'
 import { ContextOverflowError, RequestAbortedError, RunLimitError } from './errors.ts'
-import { EMPTY_REPLY_REMINDER, runTurn, type LoopDeps } from './loop.ts'
+import { EMPTY_REPLY_REMINDER, UNANSWERED_NOTE, runTurn, type LoopDeps } from './loop.ts'
 import { estimateTokens } from './tokens.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from './tool.ts'
 import type { AgentEvent, Compactor, Message, PermissionVerdict, Tool, ToolCall } from './types.ts'
@@ -603,6 +603,30 @@ describe('runTurn', () => {
     expect(compactions).toBe(1)
     expect(events.some((event) => event.type === 'compaction')).toBe(true)
     expect(llm.requests[0]!.messages[0]!.content).toContain('earlier work')
+  })
+
+  it('notes a turn stopped before the model replied, so the next turn does not take it up', async () => {
+    const controller = new AbortController()
+    const { run, session, llm } = setup([
+      () => {
+        controller.abort()
+        return { error: new Error('request aborted') }
+      },
+      { text: 'second answer' },
+    ])
+
+    expect(await run('write an essay', controller.signal)).toMatchObject({ reason: 'aborted' })
+    expect(session.messages().map((message) => message.content)).toEqual([
+      'write an essay',
+      UNANSWERED_NOTE,
+    ])
+
+    await run('what time is it')
+    expect(llm.requests[1]!.messages.map((message) => message.content)).toEqual([
+      'write an essay',
+      UNANSWERED_NOTE,
+      'what time is it',
+    ])
   })
 
   it('ends the turn as aborted when the signal fires during compaction', async () => {

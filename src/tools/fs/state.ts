@@ -7,9 +7,16 @@ export function contentHash(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
+/**
+ * One per process, not per tracker: the CLI builds the tools again when the
+ * permission mode changes (`/plan`, `/go`), and what a session has read must
+ * survive that. A hash only ever matches content the model was shown.
+ */
+const SESSIONS = new Map<string, Map<string, string>>()
+
 /** Remembers, per session, the content of each file as the model last saw it. */
 export class ReadTracker {
-  readonly #sessions = new Map<string, Map<string, string>>()
+  readonly #sessions = SESSIONS
 
   record(sessionId: string, realPath: string, bytes: Uint8Array): void {
     let files = this.#sessions.get(sessionId)

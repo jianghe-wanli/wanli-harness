@@ -159,6 +159,8 @@ export async function createApp(options: AppOptions): Promise<App> {
       home: paths.home,
       rememberedRulesFile: join(paths.projectStateDir, 'permissions.yaml'),
       memory: { user: memory.dir('user'), project: memory.dir('project') },
+      // Only the user's file and the command line can set it: `loadConfig` ignores it in a project file.
+      writableRoots: config.sandbox.writableRoots,
     })
     const sessions = createSessionStore({
       sessionsDir: paths.sessionsDir,

@@ -73,7 +73,7 @@ src/testing/      测试用内存替身
 
 撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。撤销只还原这个回合改过的文件（`undoSpans`）：从一个 `beforeTools: true` 的快照到日志里的下一个快照是一段，段内有差异的文件恢复成该段开始时的样子，其余文件不动，所以别的会话或用户在模型作答时、等审批时、回合之后做的改动不受影响。后面没有快照的一段（进程在工具执行中被杀，结果还没来得及记）算到当前工作区为止；进程在等审批时被杀则没有段，因为什么都没执行。旧版本写的日志里快照不带 `beforeTools`（回合开始那条没有这个字段即按旧规则处理）：每批调用从它的结果之前最后一个快照算到下一个快照，会把两批之间别人的改动也算进来。`App.undo` 调 `checkpointer.revert`、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被恢复了。只恢复文件，不回退对话。
 
-不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）；`onPathAccess` 返回的文本在截断之后追加，不会被截掉。压缩或请求期间被中止，回合以 `aborted` 结束。非 allow 的权限判定会写入日志。
+不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）；`onPathAccess` 返回的文本在截断之后追加，不会被截掉。压缩或请求期间被中止，回合以 `aborted` 结束，并追加一条 user 消息（`UNANSWERED_NOTE`）说明上面的请求在模型回复前被停止：否则未答复的请求留在历史里，模型会在下一回合接着做它。这条消息和撤销说明、空回复提醒一样由 harness 写入，不算用户回合。非 allow 的权限判定会写入日志。
 
 钩子反馈：`ToolResult.hooks`（`HookRun[]`）是工具执行期间运行过的钩子。循环在追加 tool 消息之前为每一项追加一条 `hook` 事件（带 `toolCallId`），并把各项的 `feedback` 按顺序追加到工具结果后面（在截断之后，不会被截掉）。所以模型在工具结果里看到的钩子文字，逐字等于日志里对应 `hook` 事件的 `run.feedback`。循环本身不运行钩子，也不知道钩子的配置。
 
@@ -129,7 +129,9 @@ src/testing/      测试用内存替身
 - **grep**：`pattern`（正则）、`path`、`glob`、`output_mode`（`content` | `files_with_matches` | `count`）、大小写、上下文行数、结果上限。优先调用 `rg`，不可用时用 JS 实现；遵守 `.gitignore`。
 - **glob**：`pattern`、`path`。按修改时间倒序，结果有上限，遵守 `.gitignore`。
 
-「本会话读过哪些文件」的状态保存在工具实例内，按 `ctx.sessionId` 区分。
+「本会话读过哪些文件」的状态按 `ctx.sessionId` 区分，进程内所有工具实例共用：CLI 在 `/plan`、`/go` 切换权限模式时会重建工具，计划阶段读过的文件在实施阶段不必重读。状态只是内容哈希，文件内容与模型看到的不一致时仍判为过期。进程重启（`--continue`、`/resume` 到另一进程写过的会话、`wanli serve` 重启）后状态为空，需要重读。
+
+`write`、`edit` 的目标文件未读或已过期、而权限判定为 `ask` 时，`permissions` 不提请求，`execute` 直接返回「先读后改」的错误：这次调用必然失败，不让人去批准它。判定为 `deny`（含硬底线）时照常提请求，拒绝理由优先。
 
 - grep 和 glob 只为搜索根目录声明权限请求；执行中发现的每个文件再用 `ctx.decide` 询问权限引擎，只返回判定为 allow 的，其余不返回，并在结果里说明略过了几个。循环把这次调用里由人批准的请求（当场批准或记住的答案）一并交给引擎：人批准了一个目录，只回答了引擎针对这个目录问的那一个问题，所以目录下因同一原因需要审批的文件算已批准；原因不同的仍需单独审批，例如项目外目录下的 `.env`、另有 ask 规则的子目录、指向目录之外的符号链接。
 
@@ -160,6 +162,7 @@ src/testing/      测试用内存替身
   - `sandbox.network` 为 false 时断网（`--unshare-net`）。
   - 出口白名单（`sandbox.allowedDomains`，`egress.ts`、`network.ts`）：`sandbox.network` 为 false 且名单非空时，命令仍在独立的网络命名空间里（`--unshare-net` 不变），另外得到一个只放行名单内主机的 HTTP(S) 代理。`sandbox.network` 为 true 时命令有完整网络，名单不起作用并给出警告；名单为空就是断网。
     - 匹配：条目是精确主机名或 `*.example.com`。`*.github.com` 匹配任意层级的子域名，不匹配 `github.com` 本身；两者都要用时两条都写。
+    - npm 缓存：沙箱里家目录只读，npm 默认缓存 `~/.npm` 写不进去，`npm install` 会报 `EROFS`。沙箱内的命令因此带上 `npm_config_cache=/tmp/.npm`（每条命令自己的 `/tmp`，不跨命令保留）；用户环境里已设置非空的 `npm_config_cache`，或 `~/.npm` 位于一个存在的 `sandbox.writableRoots` 目录之内时不改。环境变量优先于项目 `.npmrc`，项目在 `.npmrc` 里指定的 `cache` 因此不生效（harness 不在宿主机上读项目文件来判断），需要时在命令里写 `--cache`。
     - 状态显示：名单生效时，CLI 启动信息和协议的 `SandboxInfo.allowedDomains`（条目数，桌面端据此显示）报告 `network: allowlist (N domains)`；退回断网时，`SandboxInfo.networkUnavailable` 和 CLI 的启动警告给出原因。完整网络和断网的显示不变。
     - 通路：代理是 harness 进程里的一个 HTTP 服务器，监听一个 Unix 套接字，每条命令一个，放在只有本用户能进的临时目录（0700）里。这个目录只读挂到沙箱的 `/tmp/.wanli-net`，harness 自己的 node 可执行文件只读挂到 `/tmp/.wanli-net/node`。沙箱里的第一个进程是转发器（这个 node 运行的一小段脚本）：在沙箱的 `127.0.0.1` 上监听一个端口，把每个连接原样转到套接字，设好 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`（及小写）、`NO_PROXY`、`NODE_USE_ENV_PROXY`，再启动命令，并以命令的退出码退出。没有额外的宿主机进程，也不依赖 socat。
     - 不理会代理变量的程序、非 HTTP 协议：命名空间里只有回环接口，没有路由，连接直接失败。任何情况下都不退回宿主机网络。
@@ -199,11 +202,14 @@ src/testing/      测试用内存替身
 | 读项目外                 | ask       | ask            | ask         | allow  |
 | 读敏感文件（`.env*` 等） | ask       | ask            | ask         | allow  |
 | 写项目内                 | ask       | allow          | deny        | allow  |
-| 写项目外                 | ask       | ask            | deny        | allow  |
+| 写项目外                 | ask       | ask            | deny        | ask    |
+| 写用户配置的可写目录     | ask       | ask            | deny        | allow  |
+| 命令重定向写到项目外     | ask       | ask            | deny        | allow  |
 | 执行已知只读命令         | allow     | allow          | allow       | allow  |
 | 执行其他命令             | ask       | ask            | deny        | allow  |
 | 访问网页（`fetch`）      | ask       | ask            | ask         | allow  |
 
+- **`yolo` 下工具写项目外要问。** 沙箱里的命令只能写项目和 `sandbox.writableRoots`，`write`/`edit` 与它一致：目标的每一种形式（字面路径和符号链接指向的真实路径）都在项目内才算项目内；在项目外但落在用户配置的 `sandbox.writableRoots` 某一项之下的，`yolo` 直接放行（引擎的 `writableRoots` 选项，由 `app.ts` 传入；项目文件设不了 `sandbox.writableRoots`，不是绝对路径的条目不算；每次判断时和沙箱一样重新解析：先规范化、再跟随符号链接，结果不是目录的不算，写入目标按它真实落到的位置比较）；其余一律 ask，无界面模式下即拒绝。可写目录不放宽其他模式，也不越过硬性底线。用户配置里的 allow 规则和记住的回答照常能回答这个 ask（项目文件里的 allow 规则本来就被忽略）。命令里的重定向（`> 文件`）不受这一条影响：命令能写到哪里由沙箱决定。
 - 规则的 `match` 是 glob：对 read/write 匹配绝对路径（支持 `~` 和相对项目根的写法），对 exec 匹配命令行。`kind`、`tool` 为可选过滤条件。
 - 复合命令（`&&`、`||`、`;`、`|`、子 shell、`$()`、反引号）：`allow` 要求每个简单命令段都被允许；`deny` 和硬性底线只要任一段命中就生效。解析没有把握时不视为 allow。
 - **`read-only` 的 deny 不能被放宽。** `read-only` 模式下，项目内写入、项目外写入、执行其他命令、MCP 调用这四类的 deny 是最终结论：配置里的 allow 和 ask 规则、记住的批准（`session` 和 `project` 两种范围）都不能把它变成 allow 或 ask；写到无法确定的文件的重定向同样 deny。deny 规则照常生效；读和已知只读命令不变（规则仍可收紧它们）。计划模式靠的就是这一条。
@@ -308,7 +314,7 @@ src/testing/      测试用内存替身
 
 `createWebTools(options): Tool[]`，返回一个工具 `fetch`。只在 `src/app.ts` 里接线；不引用 `src/tools/bash`。
 
-- 参数：`url`（必填，绝对的 http/https 网址）、`max_length`（可选，返回内容的最大字符数，默认 20000，上限是 `limits.maxToolResultChars` 减去外框的 1500）。只发 GET，不带 cookie、凭据或请求体。
+- 参数：`url`（必填，绝对的 http/https 网址）、`max_length`（可选，返回内容的最大字符数，默认 20000，上限是 `limits.maxToolResultChars` 减去外框的 1500）、`start_index`（可选，从内容的第几个字符开始返回，默认 0；内容被截断时结果里给出下一次调用该用的 `start_index`，长页面由此分多次读完，每次重新抓取）。只发 GET，不带 cookie、凭据或请求体。
 - `permissions()` 返回一条 `{ kind: 'fetch', tool: 'fetch', url, host }`，`host` 是网址里小写的主机名（或 IP 字面量）。网址本身不合格（协议、端口、带用户名密码、被禁地址的 IP 字面量、超过 2000 字符）时在 `parse` 就报错，不会走到审批。
 - **权限（`src/permissions/` 里的 `fetch` 类型）**：
   - 模式默认值：`default`/`accept-edits`/`read-only` 都是 `ask`，`yolo` 是 `allow`。**`fetch` 不算读也不算写**：它不改工作区，所以只读模式（计划模式）不像写那样一律 deny；但整个网址会发给对方服务器（可以带出数据），所以也不像项目内的读那样直接 allow。因为只读模式下的默认值是 ask 而不是 deny，「`read-only` 的 deny 不能被放宽」这一条对它不适用：用户配置里的 allow 规则和记住的批准在只读模式下照常生效。无界面模式下 ask 照旧即拒绝。

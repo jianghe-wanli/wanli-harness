@@ -382,6 +382,24 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
     expect(result.content).toContain('TMPDIR=/tmp')
   })
 
+  it('gives npm a cache it can write, unless the user chose one', async () => {
+    const { root, tool } = sandboxed({ env: { PATH: process.env.PATH } })
+    const result = await run(tool, root, {
+      command: 'mkdir -p "$npm_config_cache/_cacache" && echo "cache=$npm_config_cache"',
+    })
+    expect(result.content).toContain('cache=/tmp/.npm')
+
+    const chosen = sandboxed({ env: { PATH: process.env.PATH, NPM_CONFIG_CACHE: '/elsewhere' } })
+    const kept = await run(chosen.tool, chosen.root, {
+      command: 'echo "cache=[$npm_config_cache]"',
+    })
+    expect(kept.content).toContain('cache=[]')
+
+    const empty = sandboxed({ env: { PATH: process.env.PATH, npm_config_cache: '' } })
+    const filled = await run(empty.tool, empty.root, { command: 'echo "cache=$npm_config_cache"' })
+    expect(filled.content).toContain('cache=/tmp/.npm')
+  })
+
   it('kills the whole process group on timeout', async () => {
     const { root, tool } = sandboxed()
     const ticks = join(root, 'ticks')

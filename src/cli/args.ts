@@ -76,7 +76,7 @@ On Windows, "wanli native-sandbox" shows and records the notice that the opt-in
 native sandbox (sandbox.windows: mxc in the user config) needs; see its --help.
 
 Interactive commands: /help /new /resume [id] /compact /undo /rewind [n] /fork [n]
-                      /plan [task] /go /status /mcp /exit
+                      /plan [task] /go /status /mcp /memory /exit
 Ctrl-C interrupts the running turn; press it twice when idle to exit.
 
 Exit codes: 0 completed, 1 error, 2 usage error, 3 stopped at a limit (steps,
