@@ -1,5 +1,13 @@
 import { execFile } from 'node:child_process'
-import { accessSync, constants, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs'
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { SandboxConfig } from '../../core/config.ts'
 import { errorMessage } from '../../core/errors.ts'
@@ -27,14 +35,23 @@ export function cacheEnv(
   layout: SandboxLayout,
   env: Record<string, string>,
 ): Record<string, string> {
-  if (Object.keys(env).some((name) => name.toLowerCase() === 'npm_config_cache')) return {}
-  if (layout.userHome === undefined) return {}
+  const chosen = Object.entries(env).some(
+    ([name, value]) => name.toLowerCase() === 'npm_config_cache' && value !== '',
+  )
+  if (chosen || layout.userHome === undefined) return {}
+  // The variable would win over a cache the project's own .npmrc names.
+  try {
+    if (/^\s*cache\s*=/m.test(readFileSync(join(layout.projectRoot, '.npmrc'), 'utf8'))) return {}
+  } catch {
+    // No .npmrc in the project.
+  }
   const cache = join(layout.userHome, '.npm')
   const writable = [layout.projectRoot, ...layout.sandbox.writableRoots]
-  if (layout.sandbox.mode === 'workspace-write' && writable.some((root) => isInside(cache, root))) {
-    return {}
-  }
-  return { npm_config_cache: '/tmp/.npm' }
+  // A root that does not exist is not mounted, so it makes nothing writable.
+  const usable =
+    layout.sandbox.mode === 'workspace-write' &&
+    writable.some((root) => isDirectory(root) && isInside(cache, root))
+  return usable ? {} : { npm_config_cache: '/tmp/.npm' }
 }
 
 /** A path the sandbox hides, and an entry that was in it on the host, used to check that it is gone. */

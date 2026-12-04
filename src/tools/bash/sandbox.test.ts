@@ -394,6 +394,17 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
       command: 'echo "cache=[$npm_config_cache]"',
     })
     expect(kept.content).toContain('cache=[]')
+
+    const empty = sandboxed({ env: { PATH: process.env.PATH, npm_config_cache: '' } })
+    const filled = await run(empty.tool, empty.root, { command: 'echo "cache=$npm_config_cache"' })
+    expect(filled.content).toContain('cache=/tmp/.npm')
+
+    const project = sandboxed({ env: { PATH: process.env.PATH } })
+    writeFileSync(join(project.root, '.npmrc'), 'cache=.npm-cache\n')
+    const own = await run(project.tool, project.root, {
+      command: 'echo "cache=[$npm_config_cache]"',
+    })
+    expect(own.content).toContain('cache=[]')
   })
 
   it('kills the whole process group on timeout', async () => {
