@@ -57,7 +57,8 @@ function SandboxChip(props: { sandbox: ServerInfo['sandbox']; engine: SandboxEng
   const ok = sandbox.active && sandbox.networkUnavailable === undefined && refused === undefined
   return (
     <span
-      className={ok ? 'chip shrink first' : 'chip shrink first warn'}
+      // The engine name is never squeezed out of the bar; the plain sandbox chip gives way first.
+      className={`chip ${engine.name === '沙箱' ? 'shrink first' : 'engine'}${ok ? '' : ' warn'}`}
       title={
         refused !== undefined
           ? `原生 MXC 沙箱没有启用，命令会被拒绝，不会不受限制地运行。${refused}`

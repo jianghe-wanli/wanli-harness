@@ -1252,7 +1252,7 @@ html.mock .shade {
   z-index: 60;
 }
 .dlg.notice {
-  width: 560px;
+  width: 690px;
   max-height: calc(100% - 64px);
   display: flex;
   flex-direction: column;
@@ -1298,9 +1298,9 @@ html.mock .shade {
   border-radius: 8px;
   border: 1px solid var(--line2);
   background: var(--inset);
-  font: 11.5px/1.6 var(--mono);
+  font: 11px/1.6 var(--mono);
   color: var(--text2);
-  white-space: pre-wrap;
+  white-space: pre;
   user-select: text;
 }
 .ackline {
