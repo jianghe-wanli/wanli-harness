@@ -472,6 +472,31 @@ describe('long-term memory', () => {
     await app.close()
   })
 
+  it("a session resumed from another project cannot reach this project's memory", async () => {
+    await seed()
+    const other = join(root, 'other')
+    await mkdir(other)
+    execFileSync('git', ['init', '-q', other])
+    const app = await createApp(
+      options([
+        memoryCall('m1', { action: 'write', scope: 'project', content: '- for the other project' }),
+        memoryCall('m2', { action: 'read', scope: 'project' }),
+        memoryCall('m3', { action: 'read', scope: 'user' }),
+        { text: 'done' },
+      ]),
+    )
+    const foreign = await app.sessions.create({ cwd: other })
+    await app.run(foreign, 'remember this')
+
+    const results = toolResults(foreign).map((message) => String(message.content))
+    expect(results[0]).toContain('another project')
+    expect(results[1]).toContain('another project')
+    expect(results[2]).toBe('- USER-NOTE\n')
+    expect(readFileSync(join(projectMemoryDir(), 'MEMORY.md'), 'utf8')).toBe('- PROJECT-NOTE\n')
+    await foreign.close()
+    await app.close()
+  })
+
   it('a subagent gets neither the memory tool nor memory in its prompt', async () => {
     await seed()
     const llm = new ScriptedLLM([

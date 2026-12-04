@@ -2,7 +2,14 @@ import { join } from 'node:path'
 import { createCheckpointer } from './checkpoint/index.ts'
 import { createContextLoader } from './context/index.ts'
 import { HarnessError } from './core/errors.ts'
-import { loadConfig, type Config, type ConfigOverrides, type Paths } from './core/config.ts'
+import {
+  loadConfig,
+  resolvePaths,
+  type Config,
+  type ConfigOverrides,
+  type Paths,
+} from './core/config.ts'
+import { samePath } from './core/paths.ts'
 import { answerUnansweredCalls, runTurn, type RunOptions } from './core/loop.ts'
 import { ToolRegistry } from './core/tool.ts'
 import { undoSpans, undoTarget } from './core/undo.ts'
@@ -137,7 +144,9 @@ export async function createApp(options: AppOptions): Promise<App> {
     const tools = new ToolRegistry(baseTools)
     const memory = createMemoryStore({ home: paths.home, projectStateDir: paths.projectStateDir })
     // Not in `baseTools`: subagents get neither the memory tool nor memory in their prompt.
-    tools.register(hooks.wrapTool(createMemoryTool(memory)))
+    const ownsProject = (cwd: string): boolean =>
+      samePath(resolvePaths({ cwd, env }).projectStateDir, paths.projectStateDir)
+    tools.register(hooks.wrapTool(createMemoryTool(memory, { ownsProject })))
     const permissions: PermissionEngine = await createPermissionEngine({
       config: config.permissions,
       projectRoot: paths.projectRoot,
