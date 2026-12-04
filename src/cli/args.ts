@@ -40,6 +40,7 @@ const SANDBOX_MODES = ['off', 'read-only', 'workspace-write'] as const
 export const HELP_TEXT = `Usage: wanli [options]
        wanli -p <prompt> [options]
        echo <prompt> | wanli -p [options]
+       wanli native-sandbox <notice|acknowledge|revoke|status>
 
 Starts an interactive session, or runs one prompt headless with -p.
 
@@ -70,6 +71,9 @@ Options:
                          subagents. No rule, mode or approval lifts it.
   -v, --version          Print the version.
   -h, --help             Print this help.
+
+On Windows, "wanli native-sandbox" shows and records the notice that the opt-in
+native sandbox (sandbox.windows: mxc in the user config) needs; see its --help.
 
 Interactive commands: /help /new /resume [id] /compact /undo /rewind [n] /fork [n]
                       /plan [task] /go /status /mcp /exit

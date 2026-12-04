@@ -24,6 +24,14 @@
     "picomatch": "^4.0.2",
     "yaml": "^2.6.0"
   },
+  "peerDependencies": {
+    "@microsoft/mxc-sdk": "1.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@microsoft/mxc-sdk": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/picomatch": "^4.0.0",

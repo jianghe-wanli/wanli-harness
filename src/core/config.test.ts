@@ -72,6 +72,23 @@ describe('loadConfig', () => {
     expect(warnings).toHaveLength(4)
   })
 
+  it('lets only the user file turn on the native Windows sandbox', () => {
+    expect(DEFAULT_CONFIG.sandbox.windows).toBe('wsl2')
+
+    const fromProject = workspace({ project: 'sandbox:\n  windows: mxc\n' })
+    const loaded = loadConfig({ cwd: fromProject.project, env: fromProject.env })
+    expect(loaded.config.sandbox.windows).toBe('wsl2')
+    expect(loaded.warnings).toEqual([expect.stringContaining('sandbox.windows: ignored')])
+
+    const fromUser = workspace({ user: 'sandbox:\n  windows: mxc\n' })
+    expect(loadConfig({ cwd: fromUser.project, env: fromUser.env }).config.sandbox.windows).toBe(
+      'mxc',
+    )
+
+    const wrong = workspace({ user: 'sandbox:\n  windows: appcontainer\n' })
+    expect(() => loadConfig({ cwd: wrong.project, env: wrong.env })).toThrow(/sandbox.windows/)
+  })
+
   it('takes sandbox.readableRoots from the user file and never from the project file', () => {
     const { project, env } = workspace({
       user: 'sandbox:\n  readableRoots: [/mnt/d/shared]\n',

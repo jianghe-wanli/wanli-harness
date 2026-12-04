@@ -60,6 +60,12 @@ export interface SandboxConfig {
    * `*.example.com` covers subdomains only, not `example.com` itself: list both to allow both.
    */
   allowedDomains: string[]
+  /**
+   * How commands are confined on native Windows: `wsl2` (run wanli inside WSL2, the default) or
+   * `mxc` (PowerShell in a Microsoft MXC process container). User-level only, and `mxc` also
+   * needs the recorded acknowledgement of its notice.
+   */
+  windows?: 'wsl2' | 'mxc'
 }
 
 export interface LimitsConfig {
@@ -182,6 +188,7 @@ export const DEFAULT_CONFIG: Config = {
     writableRoots: [],
     readableRoots: [],
     allowedDomains: [],
+    windows: 'wsl2',
   },
   limits: { maxSteps: 100, maxTurnTokens: 0, maxToolResultChars: 50_000 },
   compaction: { thresholdRatio: 0.8, keepRecentTokens: 20_000 },
@@ -224,6 +231,7 @@ const SCHEMA: { [S in keyof Config]: Record<string, FieldType> } = {
     writableRoots: 'string[]',
     readableRoots: 'string[]',
     allowedDomains: 'string[]',
+    windows: ['wsl2', 'mxc'],
   },
   limits: { maxSteps: 'number', maxTurnTokens: 'number', maxToolResultChars: 'number' },
   compaction: { thresholdRatio: 'number', keepRecentTokens: 'number' },

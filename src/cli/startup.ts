@@ -63,6 +63,11 @@ export function startupWarnings(app: App, status: SandboxReport): string[] {
       `NETWORK ALLOWLIST NOT ACTIVE (${reason}). Commands have no network until this is fixed.`,
     )
   }
+  if (mode !== 'off' && status.native?.requested === true && !status.native.acknowledged) {
+    warnings.push(
+      'NATIVE WINDOWS SANDBOX NOT ACKNOWLEDGED: sandbox.windows is mxc, but its notice (programs in it can capture the screen, and more) was not accepted. Read and accept it with `wanli native-sandbox acknowledge`, or run wanli inside WSL2.',
+    )
+  }
   if (app.config.permissions.mode === 'yolo') {
     warnings.push('Permission mode yolo: nothing asks for approval except hard safety floors.')
   }

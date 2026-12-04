@@ -350,7 +350,7 @@ export function buildBwrapArgs(
  * config. Commits, branches and the index stay writable. A `.git` file
  * (worktree or submodule) is kept as it is so it cannot be pointed elsewhere.
  */
-function gitTargets(projectRoot: string): string[] {
+export function gitTargets(projectRoot: string): string[] {
   const git = join(projectRoot, '.git')
   const kind = entryKind(git)
   if (kind === 'file') return [git]
@@ -392,7 +392,7 @@ function listDir(dir: string): string[] {
   }
 }
 
-function entryKind(path: string): 'file' | 'directory' | undefined {
+export function entryKind(path: string): 'file' | 'directory' | undefined {
   try {
     const stat = lstatSync(path)
     return stat.isFile() ? 'file' : stat.isDirectory() ? 'directory' : undefined
@@ -478,7 +478,9 @@ const OFF_HINT =
 /** Why bubblewrap cannot be used on a platform other than Linux. */
 export function unsupportedPlatform(platform: string): string {
   const windows =
-    platform === 'win32' ? ' On Windows, run wanli from the desktop app or inside WSL2.' : ''
+    platform === 'win32'
+      ? ' On Windows, run wanli from the desktop app or inside WSL2; a native sandbox is opt-in (`wanli native-sandbox notice`).'
+      : ''
   return `the bubblewrap sandbox needs Linux and this host is ${platform}.${windows} ${OFF_HINT}`
 }
 
