@@ -144,7 +144,8 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
     /** Cost of subagent requests not in the log yet, by the `task` call they run in. */
     const unlogged = new Map<string, number>()
     const checkCost = (event: AgentEvent): void => {
-      if (options.maxCost === undefined || overBudget) return
+      // What an interrupted run still logs did not stop it.
+      if (options.maxCost === undefined || overBudget || controller.signal.aborted) return
       if (event.type === 'subagent') {
         const inner = innermost(event)
         if (inner.type !== 'assistant_message') return
