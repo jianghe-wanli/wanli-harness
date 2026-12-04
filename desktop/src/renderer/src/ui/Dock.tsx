@@ -176,10 +176,15 @@ function Composer(props: {
   const popover = app.popover
   // A mode picked in a session reconnects it, and the box cannot take the focus until that is over.
   const disabled = props.disabled
+  const owed = useRef(false)
   useEffect(() => {
-    if (popover === undefined && !disabled && document.activeElement === document.body) {
-      area.current?.focus()
+    if (popover !== undefined) {
+      owed.current = true
+      return
     }
+    if (!owed.current || disabled) return
+    owed.current = false
+    if (document.activeElement === document.body) area.current?.focus()
   }, [popover, disabled])
 
   const submit = (value: string): void => {
