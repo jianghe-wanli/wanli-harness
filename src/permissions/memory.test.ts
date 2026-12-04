@@ -103,10 +103,12 @@ describe('memory tool requests', () => {
           expect(verdict.hardFloor).toBe(true)
         }
       }
+      // In a POSIX shell on Windows a path is written with `/`: a backslash there is an escape.
+      const sh = (path: string): string => path.replace(/\\/g, '/')
       for (const command of [
-        `echo x > ${userIndex}`,
-        `rm ${projectIndex}`,
-        `tee ${projectTopic}`,
+        `echo x > ${sh(userIndex)}`,
+        `rm ${sh(projectIndex)}`,
+        `tee ${sh(projectTopic)}`,
       ]) {
         const verdict = permissions.evaluate({ kind: 'exec', tool: 'bash', command, cwd: project })
         expect(verdict.decision).toBe('deny')
