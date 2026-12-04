@@ -10,7 +10,7 @@ import {
   type ScriptedStep,
 } from '../testing/fakes.ts'
 import { DEFAULT_CONFIG } from './config.ts'
-import { ContextOverflowError } from './errors.ts'
+import { ContextOverflowError, RequestAbortedError } from './errors.ts'
 import { EMPTY_REPLY_REMINDER, runTurn, type LoopDeps } from './loop.ts'
 import { estimateTokens } from './tokens.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from './tool.ts'
@@ -429,6 +429,80 @@ describe('runTurn', () => {
     })
     expect(await run('go')).toMatchObject({ reason: 'token_budget', steps: 1 })
     expect(session.messages().map((message) => message.role)).toEqual(['user', 'assistant'])
+  })
+
+  it('records what an aborted model request used, marked when it is an estimate', async () => {
+    for (const estimated of [true, false]) {
+      const controller = new AbortController()
+      const { run, session } = setup([
+        () => {
+          controller.abort()
+          return {
+            error: new RequestAbortedError(undefined, {
+              usage: { inputTokens: 40, outputTokens: 6 },
+              estimated,
+            }),
+          }
+        },
+      ])
+      const result = await run('go', controller.signal)
+
+      expect(result).toMatchObject({
+        reason: 'aborted',
+        usage: { inputTokens: 40, outputTokens: 6 },
+      })
+      const logged = session.events().filter((event) => event.type === 'usage')
+      expect(logged).toMatchObject([{ usage: { inputTokens: 40, outputTokens: 6 } }])
+      expect((logged[0] as { estimated?: true }).estimated).toBe(estimated ? true : undefined)
+    }
+  })
+
+  it('records no usage for an aborted request that reports none', async () => {
+    const controller = new AbortController()
+    const { run, session } = setup([
+      () => {
+        controller.abort()
+        return { error: new RequestAbortedError() }
+      },
+    ])
+    expect(await run('go', controller.signal)).toMatchObject({ reason: 'aborted' })
+    expect(session.events().filter((event) => event.type === 'usage')).toEqual([])
+  })
+
+  it('times a tool without the wait for approval', async () => {
+    const { run, events } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }],
+      {
+        permissions: new StaticPermissions('ask'),
+        approver: {
+          ask: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 150))
+            return { decision: 'allow' }
+          },
+        },
+      },
+    )
+    await run('go')
+    const end = events.find((event) => event.type === 'tool_end')
+    expect(end).toMatchObject({ result: { content: 'echo:a' } })
+    expect((end as { durationMs: number }).durationMs).toBeLessThan(100)
+  })
+
+  it('reports no duration for a tool call that was refused', async () => {
+    const { run, events } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }],
+      {
+        permissions: new StaticPermissions('ask'),
+        approver: {
+          ask: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 30))
+            return { decision: 'deny' }
+          },
+        },
+      },
+    )
+    await run('go')
+    expect(events.find((event) => event.type === 'tool_end')).toMatchObject({ durationMs: 0 })
   })
 
   it('answers every pending tool call when aborted mid-turn', async () => {

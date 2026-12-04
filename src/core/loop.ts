@@ -1,5 +1,5 @@
 import type { LimitsConfig } from './config.ts'
-import { ContextOverflowError, errorMessage } from './errors.ts'
+import { ContextOverflowError, errorMessage, RequestAbortedError } from './errors.ts'
 import { addUsage, emptyUsage, estimateTokens } from './tokens.ts'
 import type { ToolRegistry } from './tool.ts'
 import type {
@@ -77,6 +77,8 @@ export async function runTurn(
   let steps = 0
   let text = ''
   let remindedOfEmptyReply = false
+  /** How long the tool call being handled ran; the wait for approval is not part of it. */
+  let executionMs = 0
 
   const finish = (reason: TurnEndReason): TurnResult => {
     emit({ type: 'turn_end', reason })
@@ -156,8 +158,18 @@ export async function runTurn(
         response = await requestModel()
       }
     } catch (error) {
-      if (signal.aborted) return finish('aborted')
-      throw error
+      if (!signal.aborted) throw error
+      // The provider bills what an interrupted request had used; nothing else would record it.
+      if (error instanceof RequestAbortedError && error.usage !== undefined) {
+        usage = addUsage(usage, error.usage)
+        await session.append({
+          type: 'usage',
+          usage: error.usage,
+          model: deps.llm.model,
+          ...(error.estimated ? { estimated: true as const } : {}),
+        })
+      }
+      return finish('aborted')
     }
 
     lastUsage = response.usage
@@ -187,7 +199,7 @@ export async function runTurn(
     const cutOff = response.finishReason === 'length'
     for (const call of calls) {
       emit({ type: 'tool_start', call })
-      const startedAt = Date.now()
+      executionMs = 0
       const result = signal.aborted
         ? failure(INTERRUPTED)
         : cutOff
@@ -212,7 +224,7 @@ export async function runTurn(
         usage = addUsage(usage, spend.usage)
         await session.append({ ...spend, type: 'usage', source: 'subagent' })
       }
-      emit({ type: 'tool_end', call, result, durationMs: Date.now() - startedAt })
+      emit({ type: 'tool_end', call, result, durationMs: executionMs })
     }
     await toolsPause()
 
@@ -251,6 +263,7 @@ export async function runTurn(
 
     await toolsStart()
     let result: ToolResult
+    const startedAt = Date.now()
     try {
       result = capResult(
         await tool.execute(args, {
@@ -264,6 +277,8 @@ export async function runTurn(
     } catch (error) {
       if (signal.aborted) return fail(INTERRUPTED)
       return fail(`Tool "${call.name}" failed: ${errorMessage(error)}`)
+    } finally {
+      executionMs = Date.now() - startedAt
     }
 
     const notes: string[] = []
@@ -347,7 +362,8 @@ function usageFromLog(session: Session, model: string): Usage | undefined {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
     if (event === undefined || event.type === 'compaction') return undefined
-    if (event.type !== 'usage' || event.source !== undefined) continue
+    // An estimate for a request that was cut short measures nothing.
+    if (event.type !== 'usage' || event.source !== undefined || event.estimated === true) continue
     if (event.model !== model) return undefined
     const later = events
       .slice(index + 1)

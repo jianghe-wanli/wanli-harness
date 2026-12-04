@@ -335,10 +335,17 @@ describe('memoryDiff', () => {
     expect(diff).toContain('-line 10\n+changed')
     expect(diff).toContain(' line 7')
     expect(diff).not.toContain('line 6')
-    expect(diff).toContain('@@ -8 +8 @@')
+    expect(diff).toContain('@@ -8,7 +8,7 @@')
   })
 
   it('shows a new file as additions', () => {
-    expect(memoryDiff('f', '', 'a\nb\n')).toBe('--- f\n+++ f\n@@ -1 +1 @@\n+a\n+b')
+    expect(memoryDiff('f', '', 'a\nb\n')).toBe('--- f\n+++ f\n@@ -0,0 +1,2 @@\n+a\n+b')
+  })
+
+  it('shows an emptied file and a pure insertion with the line before them', () => {
+    expect(memoryDiff('f', 'a\nb\n', '')).toBe('--- f\n+++ f\n@@ -1,2 +0,0 @@\n-a\n-b')
+    const before = Array.from({ length: 10 }, (_, i) => `line ${i}`).join('\n')
+    const diff = memoryDiff('f', before, `${before}\nlast`)
+    expect(diff).toContain('@@ -8,3 +8,4 @@')
   })
 })

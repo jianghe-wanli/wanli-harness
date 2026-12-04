@@ -1,5 +1,5 @@
 import type { ProviderConfig } from '../core/config.ts'
-import { HarnessError, ProviderError } from '../core/errors.ts'
+import { HarnessError, ProviderError, RequestAbortedError } from '../core/errors.ts'
 import type { ChatDelta, ChatRequest, ChatResponse, LLMProvider } from '../core/types.ts'
 import {
   RetryableProviderError,
@@ -177,6 +177,11 @@ export function createProvider(options: ProviderOptions): LLMProvider {
         try {
           result = await raceAbort(reader.read(), signal)
         } catch (error) {
+          if (request.signal?.aborted) {
+            throw new RequestAbortedError(undefined, assembler.usageSoFar(request), {
+              cause: request.signal.reason,
+            })
+          }
           throw transport('The model stream was interrupted', error)
         }
         if (result.done) {

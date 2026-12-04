@@ -292,6 +292,11 @@ export type SessionEventBody =
        */
       source?: 'compaction' | 'subagent'
       /**
+       * The request was aborted before the provider reported its usage: the
+       * figures are an estimate from the text sent and received by then.
+       */
+      estimated?: true
+      /**
        * Only with `source: 'compaction'`, on a summary request whose reply held
        * no summary: no `compaction` or `compaction_part` event follows to record it.
        */
@@ -468,7 +473,13 @@ export type AgentEvent =
   | { type: 'reasoning_delta'; text: string }
   | { type: 'assistant_message'; message: AssistantMessage; usage: Usage }
   | { type: 'tool_start'; call: ToolCall }
-  | { type: 'tool_end'; call: ToolCall; result: ToolResult; durationMs: number }
+  | {
+      type: 'tool_end'
+      call: ToolCall
+      result: ToolResult
+      /** How long the tool ran, without the wait for a person's approval; 0 when it did not run. */
+      durationMs: number
+    }
   | {
       type: 'permission'
       request: PermissionRequest

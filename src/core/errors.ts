@@ -1,3 +1,5 @@
+import type { Usage } from './types.ts'
+
 /** Base class for expected, coded failures. */
 export class HarnessError extends Error {
   readonly code: string
@@ -14,6 +16,25 @@ export class ContextOverflowError extends HarnessError {
   constructor(message = 'The request exceeds the model context window.', options?: ErrorOptions) {
     super('context_overflow', message, options)
     this.name = 'ContextOverflowError'
+  }
+}
+
+/** A model request stopped by its abort signal, with what it had used by then when that is known. */
+export class RequestAbortedError extends HarnessError {
+  /** Absent when nothing of the response had arrived. */
+  readonly usage: Usage | undefined
+  /** True when `usage` was counted from the text instead of reported by the provider. */
+  readonly estimated: boolean
+
+  constructor(
+    message = 'The model request was aborted.',
+    details: { usage?: Usage; estimated?: boolean } = {},
+    options?: ErrorOptions,
+  ) {
+    super('aborted', message, options)
+    this.name = 'RequestAbortedError'
+    this.usage = details.usage
+    this.estimated = details.estimated ?? false
   }
 }
 
