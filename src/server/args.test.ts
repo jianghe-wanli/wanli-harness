@@ -27,9 +27,9 @@ it('takes the native Windows engine as the user config would', () => {
   expect(serveOverrides(parseServeArgs(['--windows-sandbox', 'mxc']))).toEqual({
     sandbox: { windows: 'mxc' },
   })
-  expect(
-    serveOverrides(parseServeArgs(['--sandbox=read-only', '--windows-sandbox=wsl2'])),
-  ).toEqual({ sandbox: { mode: 'read-only', windows: 'wsl2' } })
+  expect(serveOverrides(parseServeArgs(['--sandbox=read-only', '--windows-sandbox=wsl2']))).toEqual(
+    { sandbox: { mode: 'read-only', windows: 'wsl2' } },
+  )
 })
 
 it('rejects what it does not know', () => {

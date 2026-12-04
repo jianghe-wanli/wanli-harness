@@ -432,6 +432,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - 启动器按平台分：Linux 直接启动；Windows 经 `wsl.exe -d <发行版> --cd <路径> --exec ...` 启动，Windows 路径换成 WSL 路径，`wsl.exe -l` 的 UTF-16 输出要正确解码。`environment()` 检查 WSL2、发行版、发行版里的 bubblewrap 和 ripgrep、打包自带的运行环境是否已装进发行版，缺什么给出修复步骤。
 - 运行环境：安装包在 `resources/runtime/` 里带 Linux 版 Node 和构建好的内核（由 packaging 模块准备，布局见其规格）；首次启动或版本变化时复制到发行版的 `~/.wanli/desktop-runtime/<版本>/`。开发时（未打包）用仓库里的 `dist/` 和发行版或本机的 `node`。
 - 密钥：用 Electron `safeStorage` 加密存在用户数据目录，只通过环境变量交给 harness 进程（Windows 上经 `WSLENV` 传入 WSL），不写进任何配置文件、日志或命令行参数，不发给渲染进程。provider 的地址、模型和密钥变量名作为 `wanli serve` 的参数传入；桌面端不设 `WANLI_HOME`，不读写用户在 WSL 里的 `~/.wanli/`（运行环境目录除外），所以会话、MCP 配置、已记住的批准与同一发行版里的命令行共用。
+- Windows 原生沙箱（MXC）：设置里的 `sandboxEngine`（`wsl2` 默认 | `native`，只在 win32 上能存成 `native`）只由用户在设置里改，应用从不自己选原生，也不自己改回 WSL2。选 `native` 时启动器不经 `wsl.exe`，直接用 `resources/runtime-win/` 里的 Windows 版 Node 启动内核并传 `--windows-sandbox mxc`（不写用户的 `config.yaml`）；运行环境缺失、Node 版本不够或不是 Windows 时拒绝启动并给出原因。告知与确认只走内核自己的命令：主进程执行自带内核的 `native-sandbox notice|acknowledge --yes|revoke|status --json`，确认文件与 CLI 是同一个；渲染进程只能经 `nativeSandbox` / `acknowledgeNativeSandbox` / `revokeNativeSandbox` 三个 IPC 方法请求，`setSettings` 在确认状态不是已确认时拒绝存 `native`。改回 WSL2 不撤回确认，撤回确认会同时把引擎改回 WSL2。`Connection.engine` 告诉界面这个连接用的是哪个引擎。
 - 无边框窗口加自绘标题栏（设计稿），`windowControl` 实现最小化、最大化、关闭。
 - 启动器、协议客户端、路径转换、设置存储都要有不依赖 Electron 的单元测试。
 
@@ -449,6 +450,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 
 - `electron-builder` 生成 Windows x64 的 NSIS 安装包和 Linux 的 AppImage。
 - `scripts/` 里的脚本准备 `resources/runtime/`：下载并校验（SHA-256）固定版本的 Linux x64 Node 发行包，放入根目录 `npm run build` 的 `dist/` 和只含运行时依赖的 `node_modules`，写清单 `manifest.json`（`version`、`node.binary`、`kernel.entry`、`executables`、每个文件的 SHA-256）；desktop-main 读其中的版本和两个路径。
+- `resources/runtime-win/`（只进 Windows 安装包）：固定版本并校验 SHA-256 的 Windows 版 `node.exe`（24.23.0，满足 MXC 对 Node 的要求）、同一份内核和运行时依赖、裁剪过的 `@microsoft/mxc-sdk@1.1.0`（只留它的 JS、目标架构的 `mxc_ffi.dll` 和 `wxc-exec.exe`、`koffi` 的一个二进制和 `semver`；由 `scripts/native-sdk/` 的锁文件安装），同样有 `manifest.json` 并在打包后校验。`native-windows` 任务在 `windows-11-arm` 上准备这个目录并对着真实的 MXC 跑 `desktop/src/main/native.real.test.ts`，不上传 artifact。
 - GitHub Actions：在 `windows-latest` 上构建安装包并作为 artifact 上传；在 `ubuntu-latest` 上跑 `desktop` 的 `npm run check`。不做代码签名，不自动发布。
 - 文档：`desktop/README.md` 追加如何本地打包、安装包里有什么。
 
