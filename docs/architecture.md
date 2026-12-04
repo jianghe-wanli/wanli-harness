@@ -305,7 +305,7 @@ src/testing/      测试用内存替身
 
 `createWebTools(options): Tool[]`，返回一个工具 `fetch`。只在 `src/app.ts` 里接线；不引用 `src/tools/bash`。
 
-- 参数：`url`（必填，绝对的 http/https 网址）、`max_length`（可选，返回内容的最大字符数，默认 20000，上限是 `limits.maxToolResultChars` 减去外框的 1500）。只发 GET，不带 cookie、凭据或请求体。
+- 参数：`url`（必填，绝对的 http/https 网址）、`max_length`（可选，返回内容的最大字符数，默认 20000，上限是 `limits.maxToolResultChars` 减去外框的 1500）、`start_index`（可选，从内容的第几个字符开始返回，默认 0；内容被截断时结果里给出下一次调用该用的 `start_index`，长页面由此分多次读完，每次重新抓取）。只发 GET，不带 cookie、凭据或请求体。
 - `permissions()` 返回一条 `{ kind: 'fetch', tool: 'fetch', url, host }`，`host` 是网址里小写的主机名（或 IP 字面量）。网址本身不合格（协议、端口、带用户名密码、被禁地址的 IP 字面量、超过 2000 字符）时在 `parse` 就报错，不会走到审批。
 - **权限（`src/permissions/` 里的 `fetch` 类型）**：
   - 模式默认值：`default`/`accept-edits`/`read-only` 都是 `ask`，`yolo` 是 `allow`。**`fetch` 不算读也不算写**：它不改工作区，所以只读模式（计划模式）不像写那样一律 deny；但整个网址会发给对方服务器（可以带出数据），所以也不像项目内的读那样直接 allow。因为只读模式下的默认值是 ask 而不是 deny，「`read-only` 的 deny 不能被放宽」这一条对它不适用：用户配置里的 allow 规则和记住的批准在只读模式下照常生效。无界面模式下 ask 照旧即拒绝。
