@@ -217,6 +217,8 @@ export function buildMxcPolicy(layout: SandboxLayout, cwd: string, places: MxcPl
     )
     const targets = [join(projectRoot, '.wanli'), home, ...new Set(git)]
     for (const target of targets) {
+      // A link is refused below without being followed: it may point at another machine.
+      if (isLink(target)) continue
       const inside = writable.find((root) => isPathUnder(root, resolveNative(target)))
       if (inside !== undefined) {
         return {
@@ -271,10 +273,12 @@ export function buildMxcPolicy(layout: SandboxLayout, cwd: string, places: MxcPl
   for (const root of writable) add(readwrite, root)
   add(readwrite, places.tempDir)
   add(readonly, places.scriptDir)
-  for (const dir of [projectRoot, resolveNative(cwd), ...readable, ...places.toolDirs]) {
+  for (const dir of [projectRoot, resolveNative(cwd), ...readable]) {
     // The deepest grant wins: a read-only one below a writable directory would take the write away.
     if (!writable.some((root) => isPathUnder(dir, root))) add(readonly, dir)
   }
+  // Programs the harness itself runs stay read-only wherever they are.
+  for (const dir of places.toolDirs) add(readonly, dir)
   if (entryKind(skills) === 'directory') add(readonly, resolveNative(skills))
   if (layout.spillDir !== undefined && entryKind(layout.spillDir) === 'directory') {
     add(readonly, resolveNative(layout.spillDir))

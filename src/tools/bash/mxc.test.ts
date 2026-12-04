@@ -250,6 +250,18 @@ describe('what a command in the native sandbox may reach', () => {
     expect(policy.filesystem.readwritePaths).toContain(input.layout.projectRoot)
   })
 
+  it('keeps a tool directory inside the project read-only', () => {
+    const input = layout()
+    const tools = join(input.layout.projectRoot, 'node')
+    mkdirSync(tools, { recursive: true })
+    const policy = buildMxcPolicy(input.layout, input.layout.projectRoot, {
+      ...input.places,
+      toolDirs: [tools],
+    })
+    if (!policy.ok) throw new Error(policy.reason)
+    expect(policy.filesystem.readonlyPaths).toContain(tools)
+  })
+
   it('keeps an existing project .wanli read-only', () => {
     const input = layout()
     const dir = join(input.layout.projectRoot, '.wanli')
