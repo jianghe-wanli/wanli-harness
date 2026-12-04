@@ -192,6 +192,35 @@ describe('fetch', () => {
     expect(result.content).toContain(`\n${'a'.repeat(100)}\n--- end`)
   })
 
+  it('reads the rest of a long page from start_index', async () => {
+    const text = Array.from({ length: 500 }, (_, index) => String(index).padStart(9, '0')).join(' ')
+    const { tool } = await world(page(text, 'text/plain'), undefined, { maxResultChars: 3000 })
+    const url = 'http://docs.example.test/'
+    let seen = ''
+    let start = 0
+    for (let call = 0; call < 10; call += 1) {
+      const result = await run(tool, { url, start_index: start })
+      expect(result.isError).toBe(false)
+      expect(result.content.length).toBeLessThanOrEqual(3000)
+      seen += /--- fetched content \w+ ---\n([\s\S]*)\n--- end/.exec(result.content)?.[1] ?? ''
+      const next = /start_index (\d+) for what follows/.exec(result.content)
+      if (next === null) break
+      expect(result.content).toContain(`of ${text.length}`)
+      start = Number(next[1])
+    }
+    expect(seen).toBe(text)
+  })
+
+  it('refuses a start_index past the end, and a negative one', async () => {
+    const { tool } = await world(page('short page', 'text/plain'))
+    const result = await run(tool, { url: 'http://docs.example.test/', start_index: 10 })
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/past the end .* 10 characters/)
+    expect(() => tool.parse({ url: 'http://docs.example.test/', start_index: -1 })).toThrow(
+      /start_index/,
+    )
+  })
+
   it('never returns more than fits under the result cap', async () => {
     const { tool } = await world(page('a'.repeat(9000), 'text/plain'), undefined, {
       maxResultChars: 3000,
@@ -199,7 +228,7 @@ describe('fetch', () => {
     const result = await run(tool, { url: 'http://docs.example.test/', max_length: 100_000 })
     expect(result.content.length).toBeLessThanOrEqual(3000)
     expect(result.content).toContain('Showing the first 1500 of 9000 characters.')
-    expect(result.content).toMatch(/most one call returns/)
+    expect(result.content).toContain('Call fetch again with start_index 1500 for what follows.')
   })
 
   it('stops reading at the response size cap, before conversion', async () => {
