@@ -176,7 +176,8 @@ function Composer(props: {
   const popover = app.popover
   // A mode picked in a session reconnects it, and the box cannot take the focus until that is over.
   const disabled = props.disabled
-  const owed = useRef(false)
+  // Owed from the start: the box is new, and disabled, when the session comes back.
+  const owed = useRef(true)
   useEffect(() => {
     if (popover !== undefined) {
       owed.current = true
