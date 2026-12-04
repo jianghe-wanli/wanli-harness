@@ -79,7 +79,7 @@ export function createWriteTool(env: FsEnv): Tool {
       const { path, shown } = target(env, args.path, ctx)
       if (
         wouldOnlyAsk(ctx, 'write', path) &&
-        unreadRefusal(env, ctx, { path, shown }, { verb: 'write', maxBytes: MAX_PREVIEW_BYTES }) !==
+        unreadRefusal(env, ctx, { path, shown }, { verb: 'write', maxBytes: MAX_FILE_BYTES }) !==
           undefined
       ) {
         return []
@@ -106,12 +106,9 @@ export function createWriteTool(env: FsEnv): Tool {
     async execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
       if (!stillAuthorised(ctx, 'write', 'write', path)) {
-        const refusal = unreadRefusal(
-          env,
-          ctx,
-          { path, shown },
-          { verb: 'write', maxBytes: MAX_PREVIEW_BYTES },
-        )
+        const refusal = wouldOnlyAsk(ctx, 'write', path)
+          ? unreadRefusal(env, ctx, { path, shown }, { verb: 'write', maxBytes: MAX_FILE_BYTES })
+          : undefined
         return refusal === undefined ? movedTarget(shown) : fail(refusal)
       }
       return withPathLock(path, async () => {

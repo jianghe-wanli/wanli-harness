@@ -1,5 +1,6 @@
 import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Decision } from '../../core/types.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createSandbox, type Sandbox } from './testkit.ts'
 
@@ -81,7 +82,11 @@ describe('edit', () => {
     box.file('a.txt', 'hello\n')
     const tool = box.tools.find((candidate) => candidate.spec.name === 'edit')!
     const args = tool.parse({ path: 'a.txt', old_string: 'hello', new_string: 'bye' })
-    const asking = { ...box.ctx(), decide: () => 'ask' as const }
+    const asking = {
+      ...box.ctx(),
+      decide: (request: { kind: string }) =>
+        (request.kind === 'read' ? 'allow' : 'ask') as Decision,
+    }
     const granted = tool.permissions(args, asking)
     expect(granted).toEqual([])
     const result = await tool.execute(args, { ...asking, granted })
@@ -89,6 +94,9 @@ describe('edit', () => {
       'a.txt has not been read in this session. Read it first, then edit it.',
     )
     expect(text('a.txt')).toBe('hello\n')
+
+    // Nothing is said about a file the session may not read without asking.
+    expect(tool.permissions(args, { ...box.ctx(), decide: () => 'ask' })).toHaveLength(1)
 
     // A denial is reported before anything about the file.
     expect(tool.permissions(args, { ...box.ctx(), decide: () => 'deny' })).toHaveLength(1)

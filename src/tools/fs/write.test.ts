@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import type { Decision } from '../../core/types.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createSandbox, type Sandbox } from './testkit.ts'
 
@@ -41,7 +42,11 @@ describe('write', () => {
     box.file('a.txt', 'old')
     const tool = box.tools.find((candidate) => candidate.spec.name === 'write')!
     const args = tool.parse({ path: 'a.txt', content: 'new' })
-    const asking = { ...box.ctx(), decide: () => 'ask' as const }
+    const asking = {
+      ...box.ctx(),
+      decide: (request: { kind: string }) =>
+        (request.kind === 'read' ? 'allow' : 'ask') as Decision,
+    }
     const granted = tool.permissions(args, asking)
     expect(granted).toEqual([])
     const result = await tool.execute(args, { ...asking, granted })

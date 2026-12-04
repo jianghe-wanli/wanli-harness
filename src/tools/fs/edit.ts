@@ -95,7 +95,7 @@ export function createEditTool(env: FsEnv): Tool {
       const { path, shown } = target(env, args.path, ctx)
       if (
         wouldOnlyAsk(ctx, 'edit', path) &&
-        unreadRefusal(env, ctx, { path, shown }, { verb: 'edit', maxBytes: MAX_PREVIEW_BYTES }) !==
+        unreadRefusal(env, ctx, { path, shown }, { verb: 'edit', maxBytes: MAX_FILE_BYTES }) !==
           undefined
       ) {
         return []
@@ -121,12 +121,9 @@ export function createEditTool(env: FsEnv): Tool {
     async execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
       if (!stillAuthorised(ctx, 'write', 'edit', path)) {
-        const refusal = unreadRefusal(
-          env,
-          ctx,
-          { path, shown },
-          { verb: 'edit', maxBytes: MAX_PREVIEW_BYTES },
-        )
+        const refusal = wouldOnlyAsk(ctx, 'edit', path)
+          ? unreadRefusal(env, ctx, { path, shown }, { verb: 'edit', maxBytes: MAX_FILE_BYTES })
+          : undefined
         return refusal === undefined ? movedTarget(shown) : fail(refusal)
       }
       return withPathLock(path, async () => {

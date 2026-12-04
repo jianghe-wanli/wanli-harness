@@ -75,7 +75,11 @@ export function unreadRefusal(
  * otherwise wait for a person. A denial, such as a hard floor, is still reported first.
  */
 export function wouldOnlyAsk(ctx: ToolContext, tool: 'edit' | 'write', path: string): boolean {
-  return ctx.decide?.({ kind: 'write', tool, path }) === 'ask'
+  // Saying that a file is unread tells that it exists, which is for files the session may read.
+  return (
+    ctx.decide?.({ kind: 'write', tool, path }) === 'ask' &&
+    ctx.decide({ kind: 'read', tool: 'read', path }) === 'allow'
+  )
 }
 
 export function movedTarget(shown: string): ToolResult {
