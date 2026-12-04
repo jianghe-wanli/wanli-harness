@@ -43,6 +43,6 @@ export const MODE_TEXT = {
     icon: 'zap',
     chip: '全部放行',
     name: '全部放行',
-    about: '不再询问。命令仍在沙箱里执行。',
+    about: '不再询问，只有写项目之外的文件时仍然询问。命令仍在沙箱里执行。',
   },
 } as const

@@ -69,7 +69,9 @@ export function startupWarnings(app: App, status: SandboxReport): string[] {
     )
   }
   if (app.config.permissions.mode === 'yolo') {
-    warnings.push('Permission mode yolo: nothing asks for approval except hard safety floors.')
+    warnings.push(
+      'Permission mode yolo: nothing asks for approval, except a tool writing outside the project and sandbox.writableRoots; hard safety floors still deny.',
+    )
   }
   for (const warning of app.warnings) warnings.push(`config: ${oneLine(warning, 400)}`)
   return warnings

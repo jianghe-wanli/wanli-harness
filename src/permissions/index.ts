@@ -92,6 +92,12 @@ export interface PermissionEngineOptions {
    * refused by the `harness-home` floor. Without it nothing is.
    */
   memory?: MemoryDirs
+  /**
+   * `sandbox.writableRoots` of the user's configuration: absolute directories
+   * outside the project where `yolo` lets a tool write without asking, as
+   * sandboxed commands can. Entries that are not absolute are ignored.
+   */
+  writableRoots?: readonly string[]
 }
 
 export interface RuleBasedPermissionEngine extends PermissionEngine {
@@ -105,6 +111,8 @@ export type RequestCategory =
   | 'read-sensitive'
   | 'write-project'
   | 'write-outside'
+  | 'write-writable-root'
+  | 'exec-write-outside'
   | 'exec-read-only'
   | 'exec-other'
   | 'mcp'
@@ -126,7 +134,21 @@ export const MODE_DEFAULTS: Readonly<Record<RequestCategory, Record<PermissionMo
   'read-outside': { default: 'ask', 'accept-edits': 'ask', 'read-only': 'ask', yolo: 'allow' },
   'read-sensitive': { default: 'ask', 'accept-edits': 'ask', 'read-only': 'ask', yolo: 'allow' },
   'write-project': { default: 'ask', 'accept-edits': 'allow', 'read-only': 'deny', yolo: 'allow' },
-  'write-outside': { default: 'ask', 'accept-edits': 'ask', 'read-only': 'deny', yolo: 'allow' },
+  // The sandbox keeps commands from writing there, so a tool does not write there unasked either.
+  'write-outside': { default: 'ask', 'accept-edits': 'ask', 'read-only': 'deny', yolo: 'ask' },
+  'write-writable-root': {
+    default: 'ask',
+    'accept-edits': 'ask',
+    'read-only': 'deny',
+    yolo: 'allow',
+  },
+  // A redirection of a command: the sandbox, not this engine, decides where a command can write.
+  'exec-write-outside': {
+    default: 'ask',
+    'accept-edits': 'ask',
+    'read-only': 'deny',
+    yolo: 'allow',
+  },
   'exec-read-only': {
     default: 'allow',
     'accept-edits': 'allow',
@@ -153,6 +175,8 @@ const CATEGORY_TEXT: Record<RequestCategory, string> = {
   'read-sensitive': 'reading a file that may hold secrets',
   'write-project': 'writing inside the project',
   'write-outside': 'writing outside the project',
+  'write-writable-root': 'writing inside a directory of sandbox.writableRoots',
+  'exec-write-outside': 'a command writing outside the project',
   'exec-read-only': 'running a known read-only command',
   'exec-other': 'running a command that is not on the read-only list',
   mcp: 'calling a tool of an MCP server',
@@ -302,6 +326,10 @@ export async function createPermissionEngine(
   }
   const insideProject = (paths: readonly string[]): boolean =>
     paths.every((path) => projectRoots.some((root) => isUnder(path, root)))
+  const writableRoots = (options.writableRoots ?? [])
+    .filter((root) => typeof root === 'string' && isAbsolute(root) && !isNetworkPath(root))
+    .flatMap((root) => allPathForms(root, userHome, projectRoot))
+    .filter((root) => !isNetworkPath(root))
 
   const rules = options.config.rules.map(compileRule)
   const answers: RememberedAnswer[] = await loadAnswers(rememberedFile)
@@ -424,8 +452,8 @@ export async function createPermissionEngine(
   type PathRequest = Extract<PermissionRequest, { kind: 'read' | 'write' }>
 
   /** What the mode and the config rules decide for one form of a path, before remembered answers. */
-  function ruledPath(request: PathRequest, form: string): Outcome {
-    const base = modeDefault(pathCategory(request.kind, form))
+  function ruledPath(request: PathRequest, form: string, byCommand = false): Outcome {
+    const base = modeDefault(pathCategory(request.kind, form, byCommand))
     return applyRules(base, request, (r) => r.matchesPath(form), true)
   }
 
@@ -468,6 +496,7 @@ export async function createPermissionEngine(
     request: PathRequest,
     withAnswers = true,
     approved: readonly PermissionRequest[] = [],
+    byCommand = false,
   ) {
     const given = request.path
     if (typeof given !== 'string' || given === '' || given.includes('\0')) {
@@ -496,7 +525,7 @@ export async function createPermissionEngine(
 
     let outcome = combine(
       forms.map((form) => {
-        const ruled = ruledPath(request, form)
+        const ruled = ruledPath(request, form, byCommand)
         if (!withAnswers) return ruled
         return applyAnswers(
           ruled,
@@ -573,9 +602,14 @@ export async function createPermissionEngine(
     return request.kind === 'read' || request.kind === 'write' ? request : undefined
   }
 
-  function pathCategory(kind: 'read' | 'write', path: string): RequestCategory {
+  function pathCategory(kind: 'read' | 'write', path: string, byCommand = false): RequestCategory {
     const inside = insideProject([path])
-    if (kind === 'write') return inside ? 'write-project' : 'write-outside'
+    if (kind === 'write') {
+      if (inside) return 'write-project'
+      if (byCommand) return 'exec-write-outside'
+      const granted = writableRoots.some((root) => isUnder(path, root))
+      return granted ? 'write-writable-root' : 'write-outside'
+    }
     if (isSensitive(path)) return 'read-sensitive'
     return inside ? 'read-project' : 'read-outside'
   }
@@ -858,7 +892,7 @@ export async function createPermissionEngine(
     }
     const expanded = expandHome(redirect.target.text, userHome)
     const path = isAbsolute(expanded) ? expanded : `${cwd}/${expanded}`
-    const verdict = evaluatePath({ kind, tool, path })
+    const verdict = evaluatePath({ kind, tool, path }, true, [], true)
     return {
       decision: verdict.decision,
       reason: `the command redirects to or from a file (${verdict.reason})`,
