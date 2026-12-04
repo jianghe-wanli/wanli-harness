@@ -765,4 +765,9 @@ test('a session is not reopened in the other engine, which keeps its own session
   expect(store.state.toast).toContain('这个会话属于 原生 MXC')
   expect(control.calls.filter((c) => c.method === 'connect')).toHaveLength(connects)
   expect(store.current()).toMatchObject({ engine: 'native' })
+
+  // Plan mode needs a reconnect too; refused, the session is not left marked as planning.
+  await store.setMode('plan')
+  expect(store.state.plans['s-discount']).toBeUndefined()
+  expect(control.calls.filter((c) => c.method === 'connect')).toHaveLength(connects)
 })

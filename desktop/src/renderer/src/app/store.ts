@@ -451,6 +451,8 @@ export class Store {
       return
     }
     if (mode === 'plan') {
+      // Refused before it is marked: a session that cannot be reconnected must not be left planning.
+      if (now !== 'read-only' && this.elsewhere(live)) return
       // Marked first: a session that fails to come back read-only is then still treated as planning.
       this.setPlan(id, back ?? live.state.info.permissionMode)
       await this.switchMode(live, 'read-only')
