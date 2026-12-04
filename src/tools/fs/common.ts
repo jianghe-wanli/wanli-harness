@@ -82,6 +82,23 @@ export function wouldOnlyAsk(ctx: ToolContext, tool: 'edit' | 'write', path: str
   )
 }
 
+/**
+ * The refusal for unread content that a write is bound to get, unless the
+ * permission engine has something to say first: a denial, or a question about
+ * a file whose existence the session may not learn without asking.
+ */
+export function boundRefusal(
+  env: FsEnv,
+  ctx: ToolContext,
+  target: Target,
+  options: { verb: 'edit' | 'write'; maxBytes: number },
+): string | undefined {
+  const decision = ctx.decide?.({ kind: 'write', tool: options.verb, path: target.path })
+  if (decision === undefined || decision === 'deny') return undefined
+  if (decision === 'ask' && !wouldOnlyAsk(ctx, options.verb, target.path)) return undefined
+  return unreadRefusal(env, ctx, target, options)
+}
+
 export function movedTarget(shown: string): ToolResult {
   return fail(
     `${shown} now leads to a different file than the one that was authorised, so nothing was done. Call the tool again to request the new target.`,

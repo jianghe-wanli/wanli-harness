@@ -1,10 +1,19 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { HookConfig, HooksConfig } from '../core/config.ts'
-import { asObject, defineTool, requireString } from '../core/tool.ts'
+import { DEFAULT_CONFIG, type HookConfig, type HooksConfig } from '../core/config.ts'
+import { runTurn } from '../core/loop.ts'
+import { ToolRegistry, asObject, defineTool, requireString } from '../core/tool.ts'
 import type { Tool, ToolContext } from '../core/types.ts'
+import {
+  MemorySession,
+  ScriptedLLM,
+  StaticPermissions,
+  noCompaction,
+  noContext,
+  staticApprover,
+} from '../testing/fakes.ts'
 import { createHooks } from './index.ts'
 
 let dir: string
@@ -162,6 +171,48 @@ describe('PreToolUse', () => {
     await tool.execute({ text: 'hi' }, context())
 
     expect(readFileSync(out, 'utf8').trim()).toBe(`|kept|PreToolUse|${dir}`)
+  })
+})
+
+describe('a call the tool refuses before it runs', () => {
+  it('runs no hook, like a call that was denied', async () => {
+    const marker = join(dir, 'hook-ran')
+    const refusing = defineTool<{ text: string }>({
+      spec: { name: 'echo', description: 'Echoes text.', parameters: { type: 'object' } },
+      parse: (raw) => ({ text: requireString(asObject(raw), 'text') }),
+      permissions: () => [],
+      refusal: (args) => `Read ${args.text} first.`,
+      execute: async (args) => ({ content: `echo:${args.text}` }),
+    })
+    const tool = hooks({
+      PreToolUse: [hook(`touch ${marker}`)],
+      PostToolUse: [hook(`touch ${marker}; echo '{"feedback":"checked"}'`)],
+    }).wrapTool(refusing)
+    const session = new MemorySession()
+
+    await runTurn(
+      {
+        llm: new ScriptedLLM([
+          { toolCalls: [{ id: 'c1', name: 'echo', arguments: '{"text":"a.txt"}' }] },
+          { text: 'ok' },
+        ]),
+        tools: new ToolRegistry([tool]),
+        permissions: new StaticPermissions('allow'),
+        approver: staticApprover({ decision: 'allow' }),
+        context: noContext,
+        compactor: noCompaction,
+        limits: { ...DEFAULT_CONFIG.limits },
+      },
+      session,
+      'go',
+    )
+
+    expect(session.messages().find((message) => message.role === 'tool')).toMatchObject({
+      content: 'Read a.txt first.',
+      isError: true,
+    })
+    expect(session.events().filter((event) => event.type === 'hook')).toEqual([])
+    expect(existsSync(marker)).toBe(false)
   })
 })
 

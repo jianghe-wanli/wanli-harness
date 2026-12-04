@@ -13,6 +13,7 @@ import {
   target,
   movedTarget,
   stillAuthorised,
+  boundRefusal,
   unreadRefusal,
   wouldOnlyAsk,
   type FsEnv,
@@ -117,6 +118,10 @@ export function createEditTool(env: FsEnv): Tool {
         // No preview: execute reports why the file cannot be edited.
       }
       return [{ kind: 'write', tool: 'edit', path, ...(preview !== undefined ? { preview } : {}) }]
+    },
+    refusal(args, ctx) {
+      const { path, shown } = target(env, args.path, ctx)
+      return boundRefusal(env, ctx, { path, shown }, { verb: 'edit', maxBytes: MAX_FILE_BYTES })
     },
     async execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)

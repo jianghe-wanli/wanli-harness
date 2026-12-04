@@ -100,6 +100,9 @@ export function createHooks(options: HooksOptions): Hooks {
         spec: tool.spec,
         parse: (raw) => tool.parse(raw),
         permissions: (args, ctx) => tool.permissions(args, ctx),
+        ...(tool.refusal !== undefined
+          ? { refusal: (args, ctx) => tool.refusal?.(args, ctx) }
+          : {}),
         async execute(args, ctx) {
           const base = { sessionId: ctx.sessionId, cwd: ctx.cwd, tool: name, arguments: args }
           const runs: HookRun[] = []

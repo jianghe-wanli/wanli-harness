@@ -122,6 +122,34 @@ describe('runTurn', () => {
     expect(session.events().some((event) => event.type === 'permission')).toBe(true)
   })
 
+  it('gives the refusal a tool is bound to give without asking anyone or running the call', async () => {
+    let executed = false
+    const picky = defineTool<{ text: string }>({
+      spec: { name: 'picky', description: 'Refuses.', parameters: { type: 'object' } },
+      parse: (raw) => ({ text: requireString(asObject(raw), 'text') }),
+      permissions: (args) => [{ kind: 'write', tool: 'picky', path: `/workspace/${args.text}` }],
+      refusal: (args) => (args.text === 'a' ? 'Read a first.' : undefined),
+      execute: async (args) => {
+        executed = true
+        return { content: `done:${args.text}` }
+      },
+    })
+    const approver = staticApprover({ decision: 'allow' })
+    const { run, session, events } = setup(
+      [{ toolCalls: [call('c1', 'picky', { text: 'a' })] }, { text: 'ok' }],
+      { tools: new ToolRegistry([picky]), permissions: new StaticPermissions('ask'), approver },
+    )
+    await run('go')
+
+    expect(toolMessages(session.messages())[0]).toMatchObject({
+      isError: true,
+      content: 'Read a first.',
+    })
+    expect(executed).toBe(false)
+    expect(approver.asked).toEqual([])
+    expect(events.find((event) => event.type === 'tool_end')).toMatchObject({ durationMs: 0 })
+  })
+
   it('asks the approver, remembers the answer and relays feedback', async () => {
     const permissions = new StaticPermissions('ask')
     const approver = staticApprover({ decision: 'deny', remember: 'session', feedback: 'not now' })
@@ -453,6 +481,7 @@ describe('runTurn', () => {
       })
       const logged = session.events().filter((event) => event.type === 'usage')
       expect(logged).toMatchObject([{ usage: { inputTokens: 40, outputTokens: 6 }, aborted: true }])
+      expect(session.messages().at(-1)).toEqual({ role: 'user', content: UNANSWERED_NOTE })
       expect((logged[0] as { estimated?: true }).estimated).toBe(estimated ? true : undefined)
     }
   })

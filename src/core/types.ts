@@ -239,6 +239,12 @@ export interface Tool {
    * free. Paths must be absolute and normalised.
    */
   permissions(args: unknown, ctx: ToolContext): PermissionRequest[]
+  /**
+   * The refusal the call is bound to get before it does anything, when the
+   * tool can tell. Must be side-effect free. The loop gives it as the result
+   * without asking anyone or running the call, so no hook runs either.
+   */
+  refusal?(args: unknown, ctx: ToolContext): string | undefined
   /** Runs the call. Expected failures return `isError: true`, not throw. */
   execute(args: unknown, ctx: ToolContext): Promise<ToolResult>
 }

@@ -12,6 +12,7 @@ import {
   target,
   movedTarget,
   stillAuthorised,
+  boundRefusal,
   unreadRefusal,
   wouldOnlyAsk,
   type FsEnv,
@@ -102,6 +103,10 @@ export function createWriteTool(env: FsEnv): Tool {
         preview = `Write ${shown}; the current content could not be read for a diff.`
       }
       return [{ kind: 'write', tool: 'write', path, preview }]
+    },
+    refusal(args, ctx) {
+      const { path, shown } = target(env, args.path, ctx)
+      return boundRefusal(env, ctx, { path, shown }, { verb: 'write', maxBytes: MAX_FILE_BYTES })
     },
     async execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)

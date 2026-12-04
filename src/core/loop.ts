@@ -270,13 +270,16 @@ export async function runTurn(
 
     let args: unknown
     let requests: PermissionRequest[]
+    let refusal: string | undefined
     try {
       const decoded: unknown = call.arguments.trim() === '' ? {} : JSON.parse(call.arguments)
       args = tool.parse(decoded)
       requests = tool.permissions(args, toolContext)
+      refusal = tool.refusal?.(args, toolContext)
     } catch (error) {
       return fail(`Invalid arguments for "${call.name}": ${errorMessage(error)}`)
     }
+    if (refusal !== undefined) return fail(refusal)
 
     const approved: PermissionRequest[] = []
     for (const request of requests) {
