@@ -37,6 +37,21 @@ describe('write', () => {
     expect(text('a.txt')).toBe('old')
   })
 
+  it('does not ask a person about an overwrite that the unread file is bound to refuse', async () => {
+    box.file('a.txt', 'old')
+    const tool = box.tools.find((candidate) => candidate.spec.name === 'write')!
+    const args = tool.parse({ path: 'a.txt', content: 'new' })
+    const asking = { ...box.ctx(), decide: () => 'ask' as const }
+    const granted = tool.permissions(args, asking)
+    expect(granted).toEqual([])
+    const result = await tool.execute(args, { ...asking, granted })
+    expect(result.content).toBe(
+      'a.txt has not been read in this session. Read it first, then write it.',
+    )
+    expect(text('a.txt')).toBe('old')
+    expect(tool.permissions(tool.parse({ path: 'new.txt', content: 'x' }), asking)).toHaveLength(1)
+  })
+
   it('overwrites a file after it was read', async () => {
     box.file('a.txt', 'one\ntwo\n')
     await box.run('read', { path: 'a.txt' })

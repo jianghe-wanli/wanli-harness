@@ -12,6 +12,8 @@ import {
   target,
   movedTarget,
   stillAuthorised,
+  unreadRefusal,
+  wouldOnlyAsk,
   type FsEnv,
 } from './common.ts'
 import { diffStats, invisibleChange, truncateDiff, unifiedDiff } from './diff.ts'
@@ -75,6 +77,13 @@ export function createWriteTool(env: FsEnv): Tool {
     },
     permissions(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
+      if (
+        wouldOnlyAsk(ctx, 'write', path) &&
+        unreadRefusal(env, ctx, { path, shown }, { verb: 'write', maxBytes: MAX_PREVIEW_BYTES }) !==
+          undefined
+      ) {
+        return []
+      }
       let preview: string
       try {
         const stats = statSync(path, { throwIfNoEntry: false })
@@ -96,7 +105,15 @@ export function createWriteTool(env: FsEnv): Tool {
     },
     async execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
-      if (!stillAuthorised(ctx, 'write', 'write', path)) return movedTarget(shown)
+      if (!stillAuthorised(ctx, 'write', 'write', path)) {
+        const refusal = unreadRefusal(
+          env,
+          ctx,
+          { path, shown },
+          { verb: 'write', maxBytes: MAX_PREVIEW_BYTES },
+        )
+        return refusal === undefined ? movedTarget(shown) : fail(refusal)
+      }
       return withPathLock(path, async () => {
         let previous: Buffer | undefined
         try {

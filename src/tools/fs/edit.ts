@@ -13,6 +13,8 @@ import {
   target,
   movedTarget,
   stillAuthorised,
+  unreadRefusal,
+  wouldOnlyAsk,
   type FsEnv,
 } from './common.ts'
 import { invisibleChange, truncateDiff, unifiedDiff } from './diff.ts'
@@ -91,6 +93,13 @@ export function createEditTool(env: FsEnv): Tool {
     },
     permissions(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
+      if (
+        wouldOnlyAsk(ctx, 'edit', path) &&
+        unreadRefusal(env, ctx, { path, shown }, { verb: 'edit', maxBytes: MAX_PREVIEW_BYTES }) !==
+          undefined
+      ) {
+        return []
+      }
       let preview: string | undefined
       try {
         const stats = statSync(path, { throwIfNoEntry: false })
@@ -111,7 +120,15 @@ export function createEditTool(env: FsEnv): Tool {
     },
     async execute(args, ctx) {
       const { path, shown } = target(env, args.path, ctx)
-      if (!stillAuthorised(ctx, 'write', 'edit', path)) return movedTarget(shown)
+      if (!stillAuthorised(ctx, 'write', 'edit', path)) {
+        const refusal = unreadRefusal(
+          env,
+          ctx,
+          { path, shown },
+          { verb: 'edit', maxBytes: MAX_PREVIEW_BYTES },
+        )
+        return refusal === undefined ? movedTarget(shown) : fail(refusal)
+      }
       return withPathLock(path, async () => {
         let bytes: Buffer
         try {
