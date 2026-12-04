@@ -29,6 +29,8 @@ interface Stored {
   provider: { baseUrl: string; model: string }
   permissionMode: PermissionMode
   wslDistro?: string
+  /** Kept only when the user chose the native Windows sandbox; absent means WSL 2. */
+  sandboxEngine?: 'native'
   projects: Project[]
   /** Base64 of the encrypted key. */
   apiKey?: string
@@ -65,13 +67,15 @@ export class SettingsStore {
   }
 
   settings(): Settings {
-    const { theme, provider, permissionMode, wslDistro, apiKey } = this.#data
+    const { theme, provider, permissionMode, wslDistro, sandboxEngine, apiKey } = this.#data
     return {
       theme,
       provider: { ...provider },
       hasApiKey: apiKey !== undefined,
       permissionMode,
       ...(wslDistro === undefined ? {} : { wslDistro }),
+      // A settings file carried over from Windows does not turn anything on elsewhere.
+      sandboxEngine: this.#platform === 'win32' && sandboxEngine === 'native' ? 'native' : 'wsl2',
     }
   }
 
@@ -85,6 +89,12 @@ export class SettingsStore {
       if (patch.wslDistro === undefined) delete next.wslDistro
       else next.wslDistro = patch.wslDistro
     }
+    if (patch.sandboxEngine === 'native') {
+      if (this.#platform !== 'win32') {
+        throw new DesktopError('invalid_argument', '原生 Windows 沙箱只能在 Windows 上使用。')
+      }
+      next.sandboxEngine = 'native'
+    } else if (patch.sandboxEngine === 'wsl2') delete next.sandboxEngine
     this.#save(next)
     return this.settings()
   }
@@ -213,6 +223,7 @@ function sanitize(raw: unknown): Stored {
   if (isTheme(source.theme)) data.theme = source.theme
   if (isPermissionMode(source.permissionMode)) data.permissionMode = source.permissionMode
   if (isDistroName(source.wslDistro)) data.wslDistro = source.wslDistro
+  if (source.sandboxEngine === 'native') data.sandboxEngine = 'native'
   if (typeof source.provider === 'object' && source.provider !== null) {
     const provider = source.provider as Record<string, unknown>
     data.provider = {

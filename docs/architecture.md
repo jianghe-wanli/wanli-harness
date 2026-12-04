@@ -384,7 +384,7 @@ src/testing/      测试用内存替身
 
 ### server（`src/server/`）
 
-- `serve(argv, io)` 实现协议的全部方法；`argv` 接受 `--mode`、`--model`、`--sandbox`（含义与 CLI 相同），以及 `--base-url`、`--api-key-env`（覆盖 provider 的地址和密钥所在的环境变量名，供桌面端传入设置）（复用不了 `src/cli` 的代码，模块互不引用）。
+- `serve(argv, io)` 实现协议的全部方法；`argv` 接受 `--mode`、`--model`、`--sandbox`（含义与 CLI 相同），以及 `--base-url`、`--api-key-env`（覆盖 provider 的地址和密钥所在的环境变量名，供桌面端传入设置）和 `--windows-sandbox <wsl2|mxc>`（等同用户级配置的 `sandbox.windows`，桌面端在用户选了原生引擎时传入；`mxc` 仍然需要已记录的告知确认）（复用不了 `src/cli` 的代码，模块互不引用）。
 - stdout 只写协议行；日志和警告走 stderr 或 `ServerInfo.warnings`。一行一个 JSON，输入行大小设上限，坏行回 `invalid_message`，不退出。
 - `Approver` 把 `ask` 变成 `approval/ask` 请求并等回应；回合中止时发 `approval/cancelled`，界面断开（stdin 结束）时按拒绝处理、中止回合、关闭会话和 MCP 后退出。
 - `session/appended`：每次循环事件之后以及每个请求回应之前，把会话里新追加的事件发出去，顺序和 `seq` 一致，不重不漏。

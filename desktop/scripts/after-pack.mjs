@@ -14,6 +14,12 @@ export default async function afterPack(context) {
   // The packed app must carry a runtime that matches its manifest.
   const manifest = verifyRuntime(join(context.appOutDir, 'resources', 'runtime'))
   console.log(`  • runtime ${manifest.version} verified in the packed app`)
+  if (platform === 'win32') {
+    const native = verifyRuntime(join(context.appOutDir, 'resources', 'runtime-win'))
+    if (native.node.platform !== 'win32')
+      throw new Error('runtime-win does not carry a Windows Node')
+    console.log(`  • native Windows runtime ${native.version} verified in the packed app`)
+  }
 
   // Before the Linux launcher takes the executable's name: the fuses live in the Electron binary.
   // Node's own switches open a debugger before any code of the app runs, so they are turned off

@@ -1,10 +1,11 @@
-import { isAbsolute } from 'node:path'
+import { statSync } from 'node:fs'
+import { isAbsolute, win32 } from 'node:path'
 import type { PermissionMode } from '../../../src/core/config.ts'
-import type { EnvironmentStatus } from '../shared/api.ts'
+import type { EnvironmentStatus, NativeSandboxState, SandboxEngine } from '../shared/api.ts'
 import { DesktopError } from './errors.ts'
 import type { ProcessRunner, RunResult } from './process-runner.ts'
 import type { HarnessProcess } from './protocol-client.ts'
-import type { RuntimeSource } from './runtime.ts'
+import type { NativeRuntime, RuntimeSource } from './runtime.ts'
 import { buildWslenv, decodeWslOutput, parseDistroList, toWslPath } from './wsl.ts'
 import type { WslDistro } from './wsl.ts'
 
@@ -37,12 +38,16 @@ export interface StartInput {
   /** Absent: the harness uses the key its own configuration names. */
   apiKey: string | undefined
   wslDistro: string | undefined
+  /** `native` starts the kernel on Windows itself with the MXC sandbox; anything else is the WSL 2 path. */
+  engine?: SandboxEngine
 }
 
 export interface StartedHarness {
   process: HarnessProcess
   /** Decodes what the process (or `wsl.exe` in front of it) wrote to stderr. */
   decode(bytes: Buffer): string
+  /** What the process runs under; absent on Linux. */
+  engine?: SandboxEngine
 }
 
 export interface LauncherOptions {
@@ -52,6 +57,20 @@ export interface LauncherOptions {
   runtime(): RuntimeSource
   /** The app's own environment; the base of what harness processes get. */
   env?: NodeJS.ProcessEnv
+  /** The Windows runtime for the native sandbox; throws a `DesktopError` saying what is missing. */
+  nativeRuntime?(): NativeRuntime
+  /** Whether a host path is a directory; replaced in tests. */
+  isDirectory?(path: string): boolean
+}
+
+/** The Node the MXC SDK can be used from: its `spawn()` needs 24.21 in the 24 line, or 26.8. */
+export function nodeRunsMxc(version: string): boolean {
+  const match = /^v(\d+)\.(\d+)\.\d+/.exec(version)
+  if (match === null) return false
+  const [major, minor] = [Number(match[1]), Number(match[2])]
+  if (major === 24) return minor >= 21
+  if (major === 26) return minor >= 8
+  return major > 26
 }
 
 /** How programs are run on the Linux side: directly, or through `wsl.exe` in a distribution. */
@@ -85,6 +104,8 @@ export class Launcher {
   readonly #runner: ProcessRunner
   readonly #runtime: () => RuntimeSource
   readonly #env: NodeJS.ProcessEnv
+  readonly #nativeRuntime: (() => NativeRuntime) | undefined
+  readonly #isDirectory: (path: string) => boolean
   #queue: Promise<unknown> = Promise.resolve()
 
   constructor(options: LauncherOptions) {
@@ -94,12 +115,29 @@ export class Launcher {
     this.#runner = options.runner
     this.#runtime = options.runtime
     this.#env = options.env ?? process.env
+    this.#nativeRuntime = options.nativeRuntime
+    this.#isDirectory =
+      options.isDirectory ??
+      ((path) => {
+        try {
+          return statSync(path).isDirectory()
+        } catch {
+          return false
+        }
+      })
   }
 
   /** Checks everything a harness process needs and installs the bundled runtime when it is not there yet. */
-  async environment(settings: { wslDistro: string | undefined }): Promise<EnvironmentStatus> {
+  async environment(settings: {
+    wslDistro: string | undefined
+    engine?: SandboxEngine
+  }): Promise<EnvironmentStatus> {
     const platform = this.#platform ?? 'linux'
     try {
+      if (settings.engine === 'native') {
+        const native = await this.#prepareNative()
+        return { ok: true, platform, detail: native.detail }
+      }
       const prepared = await this.#prepare(settings.wslDistro)
       return { ok: true, platform, detail: prepared.detail }
     } catch (error) {
@@ -118,6 +156,7 @@ export class Launcher {
 
   /** Starts one `wanli serve` in the project folder. Rejects with a displayable message. */
   async start(input: StartInput): Promise<StartedHarness> {
+    if (input.engine === 'native') return this.#startNative(input)
     const prepared = await this.#prepare(input.wslDistro)
     const { target, node, entry } = prepared
     const cwd = target.path(input.projectPath)
@@ -135,7 +174,119 @@ export class Launcher {
       argv.push('--api-key-env', API_KEY_ENV)
       extraEnv[API_KEY_ENV] = input.apiKey
     }
-    return { process: target.spawn(argv, cwd, extraEnv), decode: target.decode }
+    return {
+      process: target.spawn(argv, cwd, extraEnv),
+      decode: target.decode,
+      ...(this.#platform === 'win32' ? { engine: 'wsl2' as const } : {}),
+    }
+  }
+
+  /**
+   * Runs `wanli native-sandbox <command>` with the Windows kernel, which owns the notice and the
+   * acknowledgement file (`%USERPROFILE%\\.wanli\\native-sandbox.json`, the one the CLI writes).
+   */
+  async nativeSandbox(command: 'status' | 'acknowledge' | 'revoke'): Promise<NativeSandboxState> {
+    let native: { node: string; entry: string; env: NodeJS.ProcessEnv }
+    try {
+      native = await this.#prepareNative()
+    } catch (error) {
+      if (!(error instanceof DesktopError)) throw error
+      return { available: false, unavailable: error.message, acknowledged: false, notice: '' }
+    }
+    const cli = async (args: string[]): Promise<string> => {
+      const result = await this.#runner.run(
+        native.node,
+        [native.entry, 'native-sandbox', ...args],
+        { env: native.env, timeoutMs: 30_000 },
+      )
+      if (result.failure !== undefined || result.code !== 0) {
+        throw new DesktopError(
+          'native_sandbox',
+          `内核没能完成 native-sandbox ${args[0] ?? ''}。${firstLines(result.stderr.toString('utf8'))}`.trim(),
+        )
+      }
+      return result.stdout.toString('utf8')
+    }
+    if (command === 'acknowledge') await cli(['acknowledge', '--yes'])
+    if (command === 'revoke') await cli(['revoke'])
+    // What follows the notice tells a terminal user which command to type next.
+    const notice =
+      (await cli(['notice'])).replaceAll('\r\n', '\n').split('\n\nTo accept this')[0]?.trim() ?? ''
+    let status: unknown
+    try {
+      status = JSON.parse(await cli(['status', '--json']))
+    } catch (error) {
+      if (error instanceof DesktopError) throw error
+      throw new DesktopError('native_sandbox', '内核返回的原生沙箱状态格式不对。')
+    }
+    const fields =
+      typeof status === 'object' && status !== null ? (status as Record<string, unknown>) : {}
+    if (typeof fields.acknowledged !== 'boolean' || notice === '') {
+      throw new DesktopError('native_sandbox', '内核返回的原生沙箱状态格式不对。')
+    }
+    return {
+      available: true,
+      acknowledged: fields.acknowledged,
+      ...(typeof fields.acknowledgedAt === 'string'
+        ? { acknowledgedAt: fields.acknowledgedAt }
+        : {}),
+      notice,
+    }
+  }
+
+  async #prepareNative(): Promise<{
+    node: string
+    entry: string
+    env: NodeJS.ProcessEnv
+    detail: string
+  }> {
+    if (this.#platform !== 'win32') {
+      throw new EnvironmentProblem('原生 MXC 沙箱只存在于 Windows 11。')
+    }
+    if (this.#nativeRuntime === undefined) {
+      throw new EnvironmentProblem('这个版本的 Wanli 不带原生 Windows 运行环境。')
+    }
+    const runtime = this.#nativeRuntime()
+    const env = { ...this.#env }
+    delete env.ELECTRON_RUN_AS_NODE
+    delete env[API_KEY_ENV]
+    const result = await this.#runner.run(runtime.node, ['--version'], { env, timeoutMs: 30_000 })
+    const version = result.stdout.toString('utf8').trim()
+    if (result.failure !== undefined || result.code !== 0 || !nodeRunsMxc(version)) {
+      throw new EnvironmentProblem(
+        `原生 Windows 运行环境里的 Node 无法使用${version === '' ? '' : `（${version}）`}：MXC 需要 Node 24.21 或 26.8 以上。没有它不会运行任何命令。`,
+        '重新安装 Wanli，或在设置里把沙箱引擎改回 WSL 2。',
+      )
+    }
+    return {
+      node: runtime.node,
+      entry: runtime.entry,
+      env,
+      detail: `Windows 原生 · MXC 进程容器 · Node ${version.replace(/^v/, '')} · 运行环境 ${runtime.version}`,
+    }
+  }
+
+  async #startNative(input: StartInput): Promise<StartedHarness> {
+    const native = await this.#prepareNative()
+    const cwd = input.projectPath
+    if (!win32.isAbsolute(cwd) || cwd.includes('\u0000') || !this.#isDirectory(cwd)) {
+      throw new DesktopError('project_missing', `项目文件夹不存在或打不开：${cwd}`)
+    }
+    // The engine is passed as the user's choice; without the acknowledged notice or a working
+    // process container the kernel refuses every command instead of running it unconfined.
+    const argv = [native.entry, 'serve', '--mode', input.mode, '--windows-sandbox', 'mxc']
+    if (input.model !== '') argv.push('--model', input.model)
+    if (input.baseUrl !== '') argv.push('--base-url', input.baseUrl)
+    const env: NodeJS.ProcessEnv = { ...native.env }
+    if (input.apiKey !== undefined && input.apiKey !== '') {
+      argv.push('--api-key-env', API_KEY_ENV)
+      env[API_KEY_ENV] = input.apiKey
+    }
+    return {
+      process: this.#runner.spawn(native.node, argv, { cwd, env }),
+      decode: (bytes) => bytes.toString('utf8'),
+      engine: 'native',
+    }
   }
 
   // One at a time: two installs of the runtime must not replace each other's files.

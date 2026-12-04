@@ -1,4 +1,10 @@
-import type { EnvironmentStatus, Project, Settings } from '../shared/api.ts'
+import type {
+  EnvironmentStatus,
+  NativeSandboxState,
+  Project,
+  SandboxEngine,
+  Settings,
+} from '../shared/api.ts'
 import { API_METHODS } from './channels.ts'
 import type { ApiMethod, CallOutcome } from './channels.ts'
 import type { ConnectionManager } from './connections.ts'
@@ -6,7 +12,13 @@ import { DesktopError } from './errors.ts'
 import { checkId, checkWindowAction } from './validate.ts'
 
 export interface ApiHostOptions {
-  launcher: { environment(settings: { wslDistro: string | undefined }): Promise<EnvironmentStatus> }
+  launcher: {
+    environment(settings: {
+      wslDistro: string | undefined
+      engine?: SandboxEngine
+    }): Promise<EnvironmentStatus>
+    nativeSandbox(command: 'status' | 'acknowledge' | 'revoke'): Promise<NativeSandboxState>
+  }
   store: {
     settings(): Settings
     update(patch: unknown): Settings
@@ -38,14 +50,43 @@ export function createApiHost(
   const { store, connections } = options
 
   const methods: Record<ApiMethod, (args: unknown[]) => unknown> = {
-    environment: () => options.launcher.environment({ wslDistro: store.settings().wslDistro }),
+    environment: () => {
+      const { wslDistro, sandboxEngine } = store.settings()
+      return options.launcher.environment({ wslDistro, engine: sandboxEngine })
+    },
     getSettings: () => store.settings(),
-    setSettings: ([patch]) => {
+    setSettings: async ([patch]) => {
+      if (isRecord(patch) && patch.sandboxEngine === 'native') {
+        // The renderer's word is not enough: the kernel says whether the notice is acknowledged.
+        const state = await options.launcher.nativeSandbox('status')
+        if (!state.available) {
+          throw new DesktopError(
+            'native_sandbox',
+            state.unavailable ?? '原生沙箱在这台电脑上不可用。',
+          )
+        }
+        if (!state.acknowledged) {
+          throw new DesktopError(
+            'native_sandbox',
+            '原生 Windows 沙箱没有开启：需要先阅读并确认它的告知。',
+          )
+        }
+      }
       const settings = store.update(patch)
       options.settingsChanged(settings)
       return settings
     },
     setApiKey: ([key]) => store.setApiKey(key),
+    nativeSandbox: () => options.launcher.nativeSandbox('status'),
+    acknowledgeNativeSandbox: () => options.launcher.nativeSandbox('acknowledge'),
+    revokeNativeSandbox: async () => {
+      const state = await options.launcher.nativeSandbox('revoke')
+      // Without the acknowledgement native mode refuses every command; the default works.
+      if (store.settings().sandboxEngine === 'native') {
+        options.settingsChanged(store.update({ sandboxEngine: 'wsl2' }))
+      }
+      return state
+    },
     listProjects: () => store.projects(),
     addProject: async () => {
       const path = await options.pickFolder()
@@ -82,4 +123,8 @@ export function createApiHost(
       return { ok: false, message: '出现了内部错误，详情见应用日志。' }
     }
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

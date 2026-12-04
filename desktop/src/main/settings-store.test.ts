@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DesktopError } from './errors.ts'
 import { SettingsStore } from './settings-store.ts'
 import type { Cipher } from './settings-store.ts'
 
@@ -38,6 +39,7 @@ describe('SettingsStore', () => {
       provider: { baseUrl: '', model: '' },
       hasApiKey: false,
       permissionMode: 'default',
+      sandboxEngine: 'wsl2',
     })
   })
 
@@ -54,9 +56,23 @@ describe('SettingsStore', () => {
       hasApiKey: false,
       permissionMode: 'accept-edits',
       wslDistro: 'Ubuntu-22.04',
+      sandboxEngine: 'wsl2',
     })
     expect(open().settings()).toEqual(updated)
     expect(open().update({ wslDistro: undefined }).wslDistro).toBeUndefined()
+  })
+
+  it('keeps WSL 2 until the native engine is chosen, and only on Windows', () => {
+    const windows = (): SettingsStore => open(fakeCipher(), 'win32')
+    expect(windows().settings().sandboxEngine).toBe('wsl2')
+    expect(windows().update({ sandboxEngine: 'native' }).sandboxEngine).toBe('native')
+    expect(windows().update({ theme: 'dark' }).sandboxEngine).toBe('native')
+    // The same file read on Linux turns nothing on, and Linux cannot choose it.
+    expect(open().settings().sandboxEngine).toBe('wsl2')
+    expect(() => open().update({ sandboxEngine: 'native' })).toThrow(DesktopError)
+    expect(windows().update({ sandboxEngine: 'wsl2' }).sandboxEngine).toBe('wsl2')
+    expect(JSON.parse(readFileSync(file, 'utf8'))).not.toHaveProperty('sandboxEngine')
+    expect(() => windows().update({ sandboxEngine: 'mxc' })).toThrow(DesktopError)
   })
 
   it('refuses invalid patches and keeps the stored settings', () => {
@@ -171,6 +187,7 @@ describe('SettingsStore', () => {
       provider: { baseUrl: '', model: 'ok-model' },
       hasApiKey: false,
       permissionMode: 'yolo',
+      sandboxEngine: 'wsl2',
     })
     expect(store.projects()).toEqual([
       { id: '123e4567-e89b-12d3-a456-426614174000', name: 'ok', path: '/b' },

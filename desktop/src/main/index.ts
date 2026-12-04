@@ -19,7 +19,7 @@ import type { CallOutcome } from './channels.ts'
 import { ConnectionManager } from './connections.ts'
 import { Launcher } from './launcher.ts'
 import { nodeProcessRunner } from './process-runner.ts'
-import { locateRuntime } from './runtime.ts'
+import { locateNativeRuntime, locateRuntime } from './runtime.ts'
 import { SettingsStore } from './settings-store.ts'
 import type { Cipher } from './settings-store.ts'
 import {
@@ -175,6 +175,12 @@ function start(): void {
     runner: nodeProcessRunner,
     runtime: () =>
       locateRuntime({
+        packaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        repoRoot: dirname(app.getAppPath()),
+      }),
+    nativeRuntime: () =>
+      locateNativeRuntime({
         packaged: app.isPackaged,
         resourcesPath: process.resourcesPath,
         repoRoot: dirname(app.getAppPath()),
