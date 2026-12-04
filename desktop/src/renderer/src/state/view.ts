@@ -466,6 +466,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
   let previous: SessionEvent | undefined
   let lastAssistantEmpty = false
   let reminded = false
+  let restored: { key: string; files: Set<string>; turns: number; first?: number } | undefined
   let n = 0
 
   const startTurn = (user: string, ts: string, seq?: number): Draft => {
@@ -507,7 +508,14 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
 
   for (const event of [...log, ...live.pending]) {
     const turn = turns.at(-1)
-    if (turn && event.ts > turn.lastTs) turn.lastTs = event.ts
+    // Undoing a turn later is not time the turn took.
+    const undoing =
+      event.type === 'restore' ||
+      (previous?.type === 'restore' &&
+        event.type === 'message' &&
+        event.message.role === 'user' &&
+        event.message.content.startsWith(UNDO_NOTE_HEAD))
+    if (turn && !undoing && event.ts > turn.lastTs) turn.lastTs = event.ts
     switch (event.type) {
       case 'checkpoint':
         if (event.turnStart) checkpoint = { seq: event.seq, ts: event.ts }
@@ -640,7 +648,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
         break
       }
       case 'restore': {
-        let files = 0
+        let undone: Draft | undefined
         for (const t of turns) {
           if (
             !t.undone &&
@@ -648,19 +656,32 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
             t.checkpointSeq >= event.checkpointSeq
           ) {
             t.undone = true
-            files = event.files.length
+            undone ??= t
           }
         }
         const t = current(event.ts)
-        t.items.push({
-          kind: 'notice',
-          key: key(t),
-          tone: 'info',
-          text:
-            files > 0
-              ? `已把 ${files} 个文件恢复到这一回合之前：${event.files.slice(0, 6).join('、')}${event.files.length > 6 ? ' 等' : ''}`
-              : '已恢复到这一回合之前，没有文件需要还原。',
-        })
+        // Going back several turns is logged as one restore per turn; it is told once.
+        if (previous?.type !== 'restore' || restored === undefined) {
+          restored = { key: key(t), files: new Set(), turns: 0 }
+          t.items.push({ kind: 'notice', key: restored.key, tone: 'info', text: '' })
+        }
+        if (undone) {
+          for (const file of event.files) restored.files.add(file)
+          restored.turns += 1
+          restored.first = undone.index
+        }
+        const notice = t.items.find((item) => item.key === restored?.key)
+        if (notice?.kind === 'notice') {
+          const names = [...restored.files]
+          const where =
+            restored.turns > 1 && restored.first !== undefined
+              ? `回合 ${restored.first} 之前`
+              : '这一回合之前'
+          notice.text =
+            names.length > 0
+              ? `已把 ${names.length} 个文件恢复到${where}：${names.slice(0, 6).join('、')}${names.length > 6 ? ' 等' : ''}`
+              : `已恢复到${where}，没有文件需要还原。`
+        }
         break
       }
       default:
@@ -772,7 +793,9 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
     snapshots.push({
       turn: turn.index,
       ts: turn.startedAt,
-      label: before ? firstLine(before.user) : '会话开始时的工作区',
+      label: before
+        ? firstLine(before.user) || (before.plan === 'approved' ? '按计划执行' : '（没有文字）')
+        : '会话开始时的工作区',
       undone: turn.undone,
       steps: pointed.filter((t) => !t.undone && t.index >= turn.index).length,
     })

@@ -1,0 +1,105 @@
+import { expect, test } from 'vitest'
+import type { ServerInfo } from '../../../../../src/core/protocol.ts'
+import type { SessionEvent, SessionEventBody } from '../../../../../src/core/types.ts'
+import { buildView, type Overlay } from './view.ts'
+
+const INFO = {
+  cwd: '/work/shop',
+  pricing: { currency: 'USD' },
+  provider: { model: 'm', contextWindow: 1000 },
+} as unknown as ServerInfo
+
+const IDLE: Overlay = {
+  pending: [],
+  stream: { text: '', reasoning: '' },
+  started: {},
+  durations: {},
+  subs: {},
+  approvals: [],
+  running: false,
+}
+
+const T0 = Date.parse('2026-12-04T20:00:00Z')
+
+/** A log from bodies and the second each one is written at. */
+function log(entries: [number, SessionEventBody][]): SessionEvent[] {
+  return entries.map(
+    ([second, body], seq) =>
+      ({ ...body, seq, ts: new Date(T0 + second * 1000).toISOString() }) as SessionEvent,
+  )
+}
+
+const checkpoint = (id: string): SessionEventBody => ({ type: 'checkpoint', id, turnStart: true })
+const user = (content: string): SessionEventBody => ({
+  type: 'message',
+  message: { role: 'user', content },
+})
+const assistant = (content: string): SessionEventBody => ({
+  type: 'message',
+  message: { role: 'assistant', content },
+})
+const UNDO_NOTE = 'The user undid the file changes of your last turn.'
+
+const notices = (events: SessionEvent[]): string[] =>
+  buildView(INFO, events, IDLE).turns.flatMap((t) =>
+    t.items.flatMap((i) => (i.kind === 'notice' ? [i.text] : [])),
+  )
+
+test('undoing a turn later does not add to the time the turn took', () => {
+  const events = log([
+    [0, checkpoint('a')],
+    [0, user('fix the bug')],
+    [4, assistant('done')],
+    [55, { type: 'restore', checkpointSeq: 0, files: ['a.py'] }],
+    [55, user(UNDO_NOTE)],
+  ])
+  const turn = buildView(INFO, events, IDLE).turns[0]
+  expect(turn?.undone).toBe(true)
+  expect(turn?.durationMs).toBe(4000)
+})
+
+test('going back several turns is told once, with every file and the turn it went back to', () => {
+  const events = log([
+    [0, checkpoint('a')],
+    [0, user('one')],
+    [1, assistant('ok')],
+    [2, checkpoint('b')],
+    [2, user('two')],
+    [3, assistant('ok')],
+    [4, checkpoint('c')],
+    [4, user('three')],
+    [5, assistant('ok')],
+    [9, { type: 'restore', checkpointSeq: 6, files: [] }],
+    [9, { type: 'restore', checkpointSeq: 3, files: ['a.py', 'b.py'] }],
+  ])
+  expect(notices(events)).toEqual(['已把 2 个文件恢复到回合 2 之前：a.py、b.py'])
+})
+
+test('undoing one turn is told as before', () => {
+  const head: [number, SessionEventBody][] = [
+    [0, checkpoint('a')],
+    [0, user('one')],
+    [1, assistant('ok')],
+  ]
+  expect(
+    notices(log([...head, [9, { type: 'restore', checkpointSeq: 0, files: ['a.py'] }]])),
+  ).toEqual(['已把 1 个文件恢复到这一回合之前：a.py'])
+  expect(notices(log([...head, [9, { type: 'restore', checkpointSeq: 0, files: [] }]]))).toEqual([
+    '已恢复到这一回合之前，没有文件需要还原。',
+  ])
+})
+
+test('the snapshot taken after a plan was approved has a label', () => {
+  const events = log([
+    [0, checkpoint('a')],
+    [0, user('[Plan mode off: plan approved]\nCarry out the plan.')],
+    [1, assistant('done')],
+    [2, checkpoint('b')],
+    [2, user('next')],
+    [3, assistant('ok')],
+  ])
+  expect(buildView(INFO, events, IDLE).snapshots.map((s) => s.label)).toEqual([
+    '按计划执行',
+    '会话开始时的工作区',
+  ])
+})
