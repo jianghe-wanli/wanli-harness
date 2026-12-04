@@ -559,7 +559,7 @@ export async function createPermissionEngine(
         )
         return applyAnswers(
           ruled,
-          (answer) => answer.kind === request.kind && samePath(answer.path, form),
+          (answer) => answer.kind === request.kind && sameFile(answer.path, form),
           located.place === 'project',
         )
       }),
