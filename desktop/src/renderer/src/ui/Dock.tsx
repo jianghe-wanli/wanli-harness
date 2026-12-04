@@ -174,9 +174,13 @@ function Composer(props: {
 
   // Picking a mode or a project leaves the focus on a menu that is gone.
   const popover = app.popover
+  // A mode picked in a session reconnects it, and the box cannot take the focus until that is over.
+  const disabled = props.disabled
   useEffect(() => {
-    if (popover === undefined && document.activeElement === document.body) area.current?.focus()
-  }, [popover])
+    if (popover === undefined && !disabled && document.activeElement === document.body) {
+      area.current?.focus()
+    }
+  }, [popover, disabled])
 
   const submit = (value: string): void => {
     if (props.disabled || props.running || !value.trim()) return
