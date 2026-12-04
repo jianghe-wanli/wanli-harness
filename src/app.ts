@@ -20,6 +20,7 @@ import type {
 import { createHooks } from './hooks/index.ts'
 import { createProvider } from './llm/index.ts'
 import { connectMcp } from './mcp/index.ts'
+import { createMemoryStore, createMemoryTool, type MemoryStore } from './memory/index.ts'
 import { createPermissionEngine } from './permissions/index.ts'
 import { createCompactor, createSessionStore } from './session/index.ts'
 import { createTaskTool } from './subagent/index.ts'
@@ -31,6 +32,10 @@ import {
   type SandboxStatus,
 } from './tools/bash/index.ts'
 import { createFsTools } from './tools/fs/index.ts'
+
+// The interface layers may import only this file, so what they need of memory is handed on here.
+export { createMemoryStore, MemoryError } from './memory/index.ts'
+export type { MemoryScope, MemoryStore } from './memory/index.ts'
 
 export interface AppOptions {
   /** Absolute working directory. */
@@ -60,6 +65,8 @@ export interface App {
   readonly llm: LLMProvider
   readonly tools: ToolRegistry
   readonly sessions: SessionStore
+  /** Long-term memory files, for the user's own `/memory` commands. The model goes through the `memory` tool. */
+  readonly memory: MemoryStore
   /** Creates a session and logs its system prompt. */
   newSession(): Promise<Session>
   /** Runs one user turn. */
@@ -128,11 +135,15 @@ export async function createApp(options: AppOptions): Promise<App> {
       ...mcp.tools,
     ].map((tool) => hooks.wrapTool(tool))
     const tools = new ToolRegistry(baseTools)
+    const memory = createMemoryStore({ home: paths.home, projectStateDir: paths.projectStateDir })
+    // Not in `baseTools`: subagents get neither the memory tool nor memory in their prompt.
+    tools.register(hooks.wrapTool(createMemoryTool(memory)))
     const permissions: PermissionEngine = await createPermissionEngine({
       config: config.permissions,
       projectRoot: paths.projectRoot,
       home: paths.home,
       rememberedRulesFile: join(paths.projectStateDir, 'permissions.yaml'),
+      memory: { user: memory.dir('user'), project: memory.dir('project') },
     })
     const sessions = createSessionStore({
       sessionsDir: paths.sessionsDir,
@@ -141,7 +152,11 @@ export async function createApp(options: AppOptions): Promise<App> {
     const compactor: Compactor = createCompactor({ config: config.compaction })
     const newContext = () =>
       createContextLoader({ projectRoot: paths.projectRoot, home: paths.home })
-    const context = newContext()
+    const context = createContextLoader({
+      projectRoot: paths.projectRoot,
+      home: paths.home,
+      memory: () => memory.snapshot(),
+    })
     const checkpointer: Checkpointer | undefined = config.checkpoints.enabled
       ? createCheckpointer({
           projectRoot: paths.projectRoot,
@@ -154,7 +169,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         hooks.wrapTool(
           createTaskTool({
             config: config.subagents,
-            // Subagents get the tools registered so far, which leaves out the task tool itself.
+            // Subagents get the base tools, which leaves out the task tool itself and the memory tool.
             deps: {
               llm,
               tools: new ToolRegistry(baseTools),
@@ -177,6 +192,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       llm,
       tools,
       sessions,
+      memory,
       async newSession() {
         const session = await sessions.create({ cwd: options.cwd })
         const content = await context.systemPrompt({
