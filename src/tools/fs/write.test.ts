@@ -49,9 +49,10 @@ describe('write', () => {
     const refusal = 'a.txt has not been read in this session. Read it first, then write it.'
 
     expect(tool.refusal?.(args, deciding('allow', 'allow'))).toBe(refusal)
-    expect(tool.refusal?.(args, deciding('allow', 'ask'))).toBe(refusal)
     expect(tool.refusal?.(args, deciding('ask', 'allow'))).toBe(refusal)
-    // A denial is reported first, and a question is asked about a file the session may not read.
+    // A denial is reported first, and nothing is said of a file the session may not read.
+    expect(tool.refusal?.(args, deciding('allow', 'ask'))).toBeUndefined()
+    expect(tool.refusal?.(args, deciding('allow', 'deny'))).toBeUndefined()
     expect(tool.refusal?.(args, deciding('deny', 'allow'))).toBeUndefined()
     expect(tool.refusal?.(args, deciding('ask', 'ask'))).toBeUndefined()
 
