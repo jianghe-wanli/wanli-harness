@@ -267,7 +267,16 @@ export class Store {
       return
     }
     this.dispatch(sessionId, messageAction(message, this.at()))
+    if (message.kind === 'request') this.showPendingWrite(sessionId)
     if (message.kind === 'closed') this.byConnection.delete(message.connectionId)
+  }
+
+  /** The approval card of a write points at the diff on the right: it has to be there. */
+  private showPendingWrite(sessionId: string): void {
+    const route = this.state.route
+    if (route.kind !== 'session' || route.sessionId !== sessionId) return
+    if (this.state.live[sessionId]?.state.approvals[0]?.request.kind !== 'write') return
+    this.set({ pane: true, paneTab: 'diff', terminal: false })
   }
 
   private adopt(connection: Connection): Live {
@@ -340,6 +349,7 @@ export class Store {
     })
     const existing = this.state.live[sessionId]
     if (existing && !existing.state.closed) {
+      this.showPendingWrite(sessionId)
       this.sweep()
       return
     }
@@ -611,6 +621,7 @@ export class Store {
     try {
       await this.api.answer(live.connectionId, requestId, answer)
       this.dispatch(id, { type: 'approval_answered', requestId })
+      this.showPendingWrite(id)
     } catch (error) {
       this.dispatch(id, { type: 'error', message: `批准结果没有送达：${messageOf(error)}` })
     }
