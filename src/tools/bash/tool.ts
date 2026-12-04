@@ -11,7 +11,7 @@ import {
   optionalString,
   requireString,
 } from '../../core/tool.ts'
-import type { Tool, ToolResult } from '../../core/types.ts'
+import type { PermissionRequest, Tool, ToolResult } from '../../core/types.ts'
 import { describeActivity, type EgressHooks } from './egress.ts'
 import { networkMode } from './network.ts'
 import { OutputCollector, type CollectedOutput } from './output.ts'
@@ -197,6 +197,13 @@ function describe(options: BashToolOptions, shell?: 'powershell'): string {
   return lines.join(' ')
 }
 
+/**
+ * Why the last probe for these options refused, while it does. The tool and
+ * `sandboxStatus` are given the same options object, so a refusal found at
+ * startup is known before the first command.
+ */
+const refusals = new WeakMap<BashToolOptions, string>()
+
 /** Builds the `bash` tool on top of `backend`, the only thing it knows about sandboxing. */
 export function bashTool(options: BashToolOptions, backend: SandboxBackend): Tool {
   const maxTimeoutMs = positive(options.bash.maxTimeoutMs, 600_000)
@@ -225,6 +232,13 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
 
   // Only success is cached: a failed probe is retried so the user can fix the host mid-session.
   let probed = false
+  const exec = (command: string, cwd: string): PermissionRequest => ({
+    kind: 'exec',
+    tool: 'bash',
+    command,
+    cwd,
+    ...(powershell ? { shell: 'powershell' as const } : {}),
+  })
 
   return defineTool<BashArgs>({
     spec: {
@@ -267,15 +281,10 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
     },
 
     permissions(args, ctx) {
-      return [
-        {
-          kind: 'exec',
-          tool: 'bash',
-          command: args.command,
-          cwd: ctx.cwd,
-          ...(powershell ? { shell: 'powershell' as const } : {}),
-        },
-      ]
+      const request = exec(args.command, ctx.cwd)
+      // Nobody is asked to approve a command the sandbox is bound to refuse. A denial is still reported.
+      if (sandboxed && refusals.has(options) && ctx.decide?.(request) === 'ask') return []
+      return [request]
     },
 
     async execute(args, ctx) {
@@ -285,6 +294,20 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
       } catch (error) {
         return failure(
           `Working directory ${ctx.cwd} is not usable (${errorMessage(error)}). The command was not run.`,
+        )
+      }
+
+      // The approval was skipped because the sandbox was refusing: the command must not run.
+      const unasked = sandboxed && ctx.granted !== undefined && ctx.granted.length === 0
+      if (unasked) {
+        const result = await backend.probe(sandboxRequest(options))
+        if (!result.ok) {
+          refusals.set(options, result.reason)
+          return failure(sandboxUnavailable(result.reason))
+        }
+        refusals.delete(options)
+        return failure(
+          'The command was not run: the sandbox has just become available and the command was not authorised. Call the tool again.',
         )
       }
 
@@ -310,7 +333,11 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
         const request = sandboxRequest(options, dir)
         if (!probed) {
           const result: SandboxProbe = await backend.probe(request)
-          if (!result.ok) return failure(sandboxUnavailable(result.reason))
+          if (!result.ok) {
+            refusals.set(options, result.reason)
+            return failure(sandboxUnavailable(result.reason))
+          }
+          refusals.delete(options)
           probed = true
         }
         const wrapped = await backend.wrap(request, ctx.cwd, command)
@@ -391,6 +418,7 @@ export async function backendStatus(
         }
   const result = await backend.probe(sandboxRequest(options))
   if (result.ok) {
+    refusals.delete(options)
     return {
       active: true,
       backend: backend.name,
@@ -398,6 +426,7 @@ export async function backendStatus(
       ...native(backend.shell === 'powershell'),
     }
   }
+  refusals.set(options, result.reason)
   return { active: false, backend: 'none', reason: result.reason, ...native(false, result.reason) }
 }
 
