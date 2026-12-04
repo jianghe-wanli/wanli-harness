@@ -99,14 +99,32 @@ export async function runTurn(
     return true
   }
 
-  const requestModel = (): Promise<ChatResponse> =>
-    deps.llm.chat({ messages: session.messages(), tools: deps.tools.specs(), signal }, (delta) =>
-      emit(
-        delta.type === 'text'
-          ? { type: 'text_delta', text: delta.text }
-          : { type: 'reasoning_delta', text: delta.text },
-      ),
-    )
+  const requestModel = async (): Promise<ChatResponse> => {
+    try {
+      return await deps.llm.chat(
+        { messages: session.messages(), tools: deps.tools.specs(), signal },
+        (delta) =>
+          emit(
+            delta.type === 'text'
+              ? { type: 'text_delta', text: delta.text }
+              : { type: 'reasoning_delta', text: delta.text },
+          ),
+      )
+    } catch (error) {
+      // The provider bills what an interrupted request had used; nothing else would record it.
+      if (error instanceof RequestAbortedError && error.usage !== undefined) {
+        usage = addUsage(usage, error.usage)
+        await session.append({
+          type: 'usage',
+          usage: error.usage,
+          model: deps.llm.model,
+          aborted: true,
+          ...(error.estimated ? { estimated: true as const } : {}),
+        })
+      }
+      throw error
+    }
+  }
 
   const checkpoint = async (kind: 'turnStart' | 'before' | 'after'): Promise<void> => {
     if (deps.checkpointer === undefined) return
@@ -159,18 +177,8 @@ export async function runTurn(
         response = await requestModel()
       }
     } catch (error) {
-      if (!signal.aborted) throw error
-      // The provider bills what an interrupted request had used; nothing else would record it.
-      if (error instanceof RequestAbortedError && error.usage !== undefined) {
-        usage = addUsage(usage, error.usage)
-        await session.append({
-          type: 'usage',
-          usage: error.usage,
-          model: deps.llm.model,
-          ...(error.estimated ? { estimated: true as const } : {}),
-        })
-      }
-      return finish('aborted')
+      if (signal.aborted) return finish('aborted')
+      throw error
     }
 
     lastUsage = response.usage
@@ -363,8 +371,8 @@ function usageFromLog(session: Session, model: string): Usage | undefined {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
     if (event === undefined || event.type === 'compaction') return undefined
-    // An estimate for a request that was cut short measures nothing.
-    if (event.type !== 'usage' || event.source !== undefined || event.estimated === true) continue
+    // The reply of an aborted request never entered the conversation: it measures nothing.
+    if (event.type !== 'usage' || event.source !== undefined || event.aborted === true) continue
     if (event.model !== model) return undefined
     const later = events
       .slice(index + 1)

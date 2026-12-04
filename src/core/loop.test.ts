@@ -452,7 +452,7 @@ describe('runTurn', () => {
         usage: { inputTokens: 40, outputTokens: 6 },
       })
       const logged = session.events().filter((event) => event.type === 'usage')
-      expect(logged).toMatchObject([{ usage: { inputTokens: 40, outputTokens: 6 } }])
+      expect(logged).toMatchObject([{ usage: { inputTokens: 40, outputTokens: 6 }, aborted: true }])
       expect((logged[0] as { estimated?: true }).estimated).toBe(estimated ? true : undefined)
     }
   })
@@ -620,6 +620,22 @@ describe('runTurn', () => {
     expect(llm.requests).toHaveLength(0)
   })
 
+  it('does not log an aborted summary request as usage of the conversation', async () => {
+    const controller = new AbortController()
+    const compactor: Compactor = {
+      shouldCompact: () => true,
+      compact: async () => {
+        controller.abort()
+        throw new RequestAbortedError(undefined, { usage: { inputTokens: 9, outputTokens: 9 } })
+      },
+    }
+    const { run, session } = setup([{ text: 'never sent' }], { compactor })
+
+    const result = await run('go', controller.signal)
+    expect(result).toMatchObject({ reason: 'aborted', usage: { inputTokens: 0, outputTokens: 0 } })
+    expect(session.events().filter((event) => event.type === 'usage')).toEqual([])
+  })
+
   it('compacts and retries once on context overflow', async () => {
     let compactions = 0
     const compactor: Compactor = {
@@ -762,6 +778,21 @@ describe('runTurn after a restart', () => {
       usage: { inputTokens: 2, outputTokens: 2 },
       model: 'scripted-model',
       source: 'compaction',
+    })
+    const { compactor, seen } = watching(3000)
+
+    await resume(session, compactor)
+
+    expect(seen[0]?.lastUsage).toEqual({ inputTokens: 3587 + 5, outputTokens: 163 })
+  })
+
+  it('ignores usage of an aborted request, whose reply never entered the conversation', async () => {
+    const session = await chineseSession()
+    await session.append({
+      type: 'usage',
+      usage: { inputTokens: 3600, outputTokens: 5000 },
+      model: 'scripted-model',
+      aborted: true,
     })
     const { compactor, seen } = watching(3000)
 

@@ -291,8 +291,10 @@ export type SessionEventBody =
        * without a source measure how full the context of this session is.
        */
       source?: 'compaction' | 'subagent'
+      /** The request was aborted mid-stream; its reply is not in the conversation. */
+      aborted?: true
       /**
-       * The request was aborted before the provider reported its usage: the
+       * Only with `aborted`: the provider had not reported usage yet, so the
        * figures are an estimate from the text sent and received by then.
        */
       estimated?: true

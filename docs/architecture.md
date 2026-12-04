@@ -64,7 +64,7 @@ src/testing/      测试用内存替身
 计时与中止的约定：
 
 - `tool_end.durationMs` 只算 `tool.execute` 的时间，不含等人审批；没有执行的调用（被拒绝、参数无效、已中止）为 0。
-- 模型请求在流式输出途中被中止时，provider 抛 `RequestAbortedError`，带上到那时为止的用量：服务端已经报过用量就用它，否则按已发送和已收到的文本估算（`estimated: true`）。循环把它记成一条 usage 事件（估算的带 `estimated: true`），计入回合用量和费用；估算值不用于判断是否压缩。响应头到达之前就中止的请求没有用量可记。
+- 模型请求在流式输出途中被中止时，provider 抛 `RequestAbortedError`，带上到那时为止的用量：服务端已经报过用量就用它，否则按已发送和已收到的文本估算（`estimated: true`）。循环把它记成一条 usage 事件（`aborted: true`，估算的再带 `estimated: true`），计入回合用量和费用；这类事件不用于判断是否压缩（回复没有进入对话）。压缩器自己的摘要请求被中止时不经过这里。响应头到达之前就中止的请求没有用量可记。
 - 中止信号的 `reason` 是 `RunLimitError` 时（无界面模式的 `--max-cost`），被打断的工具调用的结果写「Stopped because the --max-cost limit was reached …」，否则写「Interrupted by the user …」（`stoppedBy(signal)`）。
 
 快照：给了 `checkpointer` 时，回合开始前（user 消息之前）`save` 一次，追加带 `turnStart` 的 `checkpoint` 事件。工具调用真正开始执行之前（权限已经放行之后）再 `save` 一次，事件带 `beforeTools: true`；这一批执行完、或者中途要停下来等人审批之前 `save` 一次，带 `beforeTools: false`。id 没变也照记：撤销靠这些事件确定工具是在哪几段时间里运行的，模型作答和等人审批的时间不算在内。没有执行的调用（被拒绝、参数不合法、被打断）不产生快照。`save` 失败不影响回合。
