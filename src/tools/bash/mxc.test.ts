@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -224,6 +224,30 @@ describe('what a command in the native sandbox may reach', () => {
       path: join(input.layout.projectRoot, '.wanli'),
       kind: 'missing',
     })
+  })
+
+  it('denies a git config that is missing and refuses one that is a link', () => {
+    const input = layout()
+    const git = join(input.layout.projectRoot, '.git')
+    mkdirSync(join(git, 'hooks'), { recursive: true })
+    expect(built(input).filesystem.deniedPaths).toContain(join(git, 'config'))
+
+    symlinkSync(join(input.layout.projectRoot, 'elsewhere'), join(git, 'config'))
+    expect(buildMxcPolicy(input.layout, input.layout.projectRoot, input.places)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/is a link inside a writable/),
+    })
+  })
+
+  it('leaves a working directory below the project root writable', () => {
+    const input = layout({ readableRoots: [] })
+    const sub = join(input.layout.projectRoot, 'packages', 'app')
+    mkdirSync(sub, { recursive: true })
+    input.layout.sandbox.readableRoots = [sub]
+    const policy = buildMxcPolicy(input.layout, sub, input.places)
+    if (!policy.ok) throw new Error(policy.reason)
+    expect(policy.filesystem.readonlyPaths).not.toContain(sub)
+    expect(policy.filesystem.readwritePaths).toContain(input.layout.projectRoot)
   })
 
   it('keeps an existing project .wanli read-only', () => {

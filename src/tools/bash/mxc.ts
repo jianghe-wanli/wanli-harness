@@ -211,7 +211,11 @@ export function buildMxcPolicy(layout: SandboxLayout, cwd: string, places: MxcPl
 
   const guarded: MxcGuard[] = []
   if (sandbox.mode === 'workspace-write') {
-    const targets = [join(projectRoot, '.wanli'), home, ...gitTargets(projectRoot)]
+    // Unlike a mount, a grant can cover a config that is missing or a link: both are held too.
+    const git = gitTargets(projectRoot).flatMap((target) =>
+      basename(target) === 'hooks' ? [target, join(dirname(target), 'config')] : [target],
+    )
+    const targets = [join(projectRoot, '.wanli'), home, ...new Set(git)]
     for (const target of targets) {
       const inside = writable.find((root) => isPathUnder(root, resolveNative(target)))
       if (inside !== undefined) {
@@ -268,7 +272,8 @@ export function buildMxcPolicy(layout: SandboxLayout, cwd: string, places: MxcPl
   add(readwrite, places.tempDir)
   add(readonly, places.scriptDir)
   for (const dir of [projectRoot, resolveNative(cwd), ...readable, ...places.toolDirs]) {
-    add(readonly, dir)
+    // The deepest grant wins: a read-only one below a writable directory would take the write away.
+    if (!writable.some((root) => isPathUnder(dir, root))) add(readonly, dir)
   }
   if (entryKind(skills) === 'directory') add(readonly, resolveNative(skills))
   if (layout.spillDir !== undefined && entryKind(layout.spillDir) === 'directory') {
