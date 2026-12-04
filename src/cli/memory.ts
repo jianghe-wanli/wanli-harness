@@ -60,7 +60,7 @@ function runEditor(editor: string, path: string): number | string {
   const result =
     process.platform === 'win32'
       ? spawnSync(`${editor} "${path}"`, { stdio: 'inherit', shell: true })
-      : spawnSync(`${editor} "$1"`, ['wanli-memory', path], { stdio: 'inherit', shell: '/bin/sh' })
+      : spawnSync('/bin/sh', ['-c', `${editor} "$1"`, 'wanli-memory', path], { stdio: 'inherit' })
   if (result.error !== undefined) return result.error.message
   return result.status ?? 1
 }

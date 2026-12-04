@@ -47,6 +47,17 @@ describe('/memory', () => {
     expect(t.world.llm.requests).toHaveLength(0)
   })
 
+  it('strips terminal control sequences from what it prints of a note', async () => {
+    const t = cli()
+    const dirs = dirsOf(t.cwd)
+    mkdirSync(join(dirs.project, 'topics'), { recursive: true })
+    writeFileSync(join(dirs.project, 'MEMORY.md'), '- note\u001b[2J\u001b]0;owned\u0007 end\n')
+    writeFileSync(join(dirs.project, 'topics', 'x.md'), 'title\u001b[1A\u001b[2K\nbody\n')
+    await t.run([], '/memory\n/memory show\n/memory show x\n/exit\n')
+    expect(t.out()).toContain('- note[2J]0;owned end')
+    expect(t.out()).not.toMatch(/[\u001b\u0007]/)
+  })
+
   it('refuses a note that looks like a credential', async () => {
     const t = cli()
     await t.run([], '/memory add token = ghp_abcdefghijklmnopqrstuvwxyz0123456789\n/exit\n')
@@ -153,6 +164,34 @@ describe('/memory edit with an editor', () => {
     expect(t.lines.join('\n')).toContain('new sessions see the change')
     expect(t.store.snapshot().warnings.join('\n')).toContain('over its budget')
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'hands the editor exactly the file, also when a path has spaces',
+    async () => {
+      const cwd = join(tempDir(), 'with space')
+      mkdirSync(cwd, { recursive: true })
+      const script = join(cwd, 'editor.sh')
+      writeFileSync(
+        script,
+        'printf "%s|" "$#" "$@" > "$(dirname "$0")/args"\nprintf -- "- edited\\n" >> "$1"\n',
+      )
+      const store = createMemoryStore({
+        home: join(cwd, 'home'),
+        projectStateDir: join(cwd, 'state'),
+      })
+      const lines: string[] = []
+      await memoryCommand('edit user style', {
+        store,
+        line: (text) => lines.push(text),
+        confirm: async () => false,
+        env: { EDITOR: `sh '${script}'` },
+        terminal: true,
+      })
+      expect(readFileSync(join(cwd, 'args'), 'utf8')).toBe(`1|${store.file('user', 'style')}|`)
+      expect(store.read('user', 'style')).toBe('- edited\n')
+      expect(lines.join('\n')).not.toContain('did not finish cleanly')
+    },
+  )
 
   it('reports an editor that failed and where the file is', async () => {
     const t = setup(() => 3)
