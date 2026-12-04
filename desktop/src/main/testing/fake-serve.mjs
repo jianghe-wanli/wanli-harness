@@ -2,6 +2,9 @@
 // A stand-in for `wanli serve`, for the tests of the desktop main process
 // only: it speaks the serve protocol with canned data and no model. What it
 // does on `turn/run` is chosen by the input text.
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const argv = process.argv.slice(2)
@@ -98,6 +101,66 @@ async function runTurn(input) {
   return { reason: 'done', text, steps: 1, usage }
 }
 
+// Memory outlives the process, as the real files do: one JSON file under WANLI_HOME.
+const memoryFile = join(process.env.WANLI_HOME ?? '.', 'fake-memory.json')
+const loadMemory = () =>
+  existsSync(memoryFile) ? JSON.parse(readFileSync(memoryFile, 'utf8')) : {}
+const saveMemory = (files) => {
+  mkdirSync(process.env.WANLI_HOME ?? '.', { recursive: true })
+  writeFileSync(memoryFile, JSON.stringify(files))
+}
+const revisionOf = (text) => createHash('sha256').update(text).digest('hex')
+
+function memory(method, params) {
+  if (process.env.FAKE_SERVE_OLD === '1') {
+    throw { code: 'unknown_method', message: `unknown method ${method}` }
+  }
+  const files = loadMemory()
+  const key = `${params.scope}:${params.topic ?? ''}`
+  const current = files[key]
+  const stale =
+    'ifRevision' in params &&
+    params.ifRevision !== (current === undefined ? null : revisionOf(current))
+  switch (method) {
+    case 'memory/list':
+      return {
+        scopes: ['user', 'project'].map((scope) => ({
+          scope,
+          dir: `/home/me/.wanli/${scope}/memory`,
+          index: files[`${scope}:`] !== undefined,
+          indexLines: (files[`${scope}:`] ?? '').split('\n').length - 1,
+          indexTokens: 0,
+          budget: { lines: 60, tokens: 1000 },
+          topics: Object.keys(files)
+            .filter((name) => name.startsWith(`${scope}:`) && name !== `${scope}:`)
+            .map((name) => ({
+              slug: name.split(':')[1],
+              description: '',
+              bytes: files[name].length,
+            })),
+          problems: [],
+        })),
+      }
+    case 'memory/read':
+      if (current === undefined) return { content: null, revision: null }
+      return { content: current, revision: revisionOf(current) }
+    case 'memory/write': {
+      if (params.content.includes('sk-')) {
+        throw { code: 'memory_error', message: 'The content looks like a credential.' }
+      }
+      if (stale) throw { code: 'memory_conflict', message: 'changed' }
+      files[key] = params.content
+      saveMemory(files)
+      return { revision: revisionOf(params.content) }
+    }
+    default:
+      if (stale) throw { code: 'memory_conflict', message: 'changed' }
+      delete files[key]
+      saveMemory(files)
+      return { deleted: current !== undefined }
+  }
+}
+
 async function handle(method, params) {
   if (method === 'initialize') {
     if (params?.protocolVersion !== 1)
@@ -144,6 +207,11 @@ async function handle(method, params) {
       return { compacted: false }
     case 'status/get':
       return { sandbox: info().sandbox, mcp: [], warnings: [] }
+    case 'memory/list':
+    case 'memory/read':
+    case 'memory/write':
+    case 'memory/delete':
+      return memory(method, params ?? {})
     default:
       throw { code: 'unknown_method', message: `unknown method ${method}` }
   }

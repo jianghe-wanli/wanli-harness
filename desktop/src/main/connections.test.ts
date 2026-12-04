@@ -321,6 +321,88 @@ describe('ConnectionManager', () => {
     await expect(manager.listSessions('nope')).rejects.toThrow()
   })
 
+  it('answers memory requests with a process of the project that is gone afterwards', async () => {
+    const written = (await manager.memory(PROJECT, 'memory/write', {
+      scope: 'project',
+      topic: 'build',
+      content: 'run make first\n',
+      ifRevision: null,
+    })) as { revision: string }
+    expect(alive()).toBe(0)
+    expect(manager.size).toBe(0)
+    expect(starts.at(-1)?.projectPath).toBe(dir)
+
+    expect(
+      await manager.memory(PROJECT, 'memory/read', { scope: 'project', topic: 'build' }),
+    ).toEqual({ content: 'run make first\n', revision: written.revision })
+    const listed = (await manager.memory(PROJECT, 'memory/list', undefined)) as {
+      scopes: Array<{ scope: string; topics: Array<{ slug: string }> }>
+    }
+    expect(listed.scopes.map((scope) => [scope.scope, scope.topics.map((t) => t.slug)])).toEqual([
+      ['user', []],
+      ['project', ['build']],
+    ])
+    expect(
+      await manager.memory(PROJECT, 'memory/delete', {
+        scope: 'project',
+        topic: 'build',
+        ifRevision: written.revision,
+      }),
+    ).toEqual({ deleted: true })
+    expect(alive()).toBe(0)
+    expect(messages).toEqual([])
+  })
+
+  it('works beside a connection whose turn waits for an approval', async () => {
+    const connection = await manager.connect({ projectId: PROJECT })
+    const turn = manager.request(connection.id, 'turn/run', { input: 'ask' })
+    await until(() => messages.some((message) => message.kind === 'request'), 'the approval')
+    await manager.memory(PROJECT, 'memory/write', { scope: 'user', content: 'note\n' })
+    expect(alive()).toBe(1)
+    const ask = messages.find((message) => message.kind === 'request')
+    if (ask?.kind !== 'request') throw new Error('no approval')
+    manager.answer(connection.id, ask.requestId, { decision: 'deny' })
+    await turn
+  })
+
+  it('refuses a memory request that is not one, before any process starts', async () => {
+    const before = starts.length
+    const bad: Array<[unknown, unknown, unknown]> = [
+      ['nope', 'memory/list', {}],
+      [PROJECT, 'turn/run', { input: 'x' }],
+      [PROJECT, 'session/list', {}],
+      [PROJECT, 'memory/list', { scope: 'user' }],
+      [PROJECT, 'memory/read', { scope: 'user', path: '/etc/passwd' }],
+      [PROJECT, 'memory/read', { scope: 'user', topic: '../../config' }],
+      [PROJECT, 'memory/read', { scope: 'everyone' }],
+      [PROJECT, 'memory/write', { scope: 'user' }],
+      [PROJECT, 'memory/write', { scope: 'user', content: 'x'.repeat(256 * 1024 + 1) }],
+      [PROJECT, 'memory/write', { scope: 'user', topic: 'Notes', content: 'x' }],
+      [PROJECT, 'memory/delete', { scope: 'project', ifRevision: 'abc' }],
+    ]
+    for (const [project, method, params] of bad) {
+      await expect(
+        manager.memory(project, method, params),
+        JSON.stringify(params),
+      ).rejects.toThrow()
+    }
+    expect(starts.length).toBe(before)
+    await expect(manager.request(PROJECT, 'memory/list', {})).rejects.toThrow()
+  })
+
+  it("passes the kernel's refusal on, and explains a conflict and a kernel that is too old", async () => {
+    await expect(
+      manager.memory(PROJECT, 'memory/write', { scope: 'user', content: 'sk-secret' }),
+    ).rejects.toThrow('looks like a credential')
+    await manager.memory(PROJECT, 'memory/write', { scope: 'user', content: 'one' })
+    await expect(
+      manager.memory(PROJECT, 'memory/write', { scope: 'user', content: 'two', ifRevision: null }),
+    ).rejects.toThrow('没有保存')
+    extraEnv = { FAKE_SERVE_OLD: '1' }
+    await expect(manager.memory(PROJECT, 'memory/list', {})).rejects.toThrow('请更新 Wanli')
+    expect(alive()).toBe(0)
+  })
+
   it('keeps connections apart and ends those of a removed project', async () => {
     const first = await manager.connect({ projectId: PROJECT })
     const second = await manager.connect({ projectId: PROJECT })
