@@ -50,7 +50,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      # An optional peer dependency: never installed by `npm ci`, only where native mode is wanted.
+      # Not in package.json (114 MB of binaries for every platform): installed only where native mode is wanted.
       - run: npm install --no-save --no-audit --no-fund @microsoft/mxc-sdk@1.1.0
       - run: npx vitest run src/tools/bash/mxc
         env:

@@ -98,7 +98,7 @@ export function supportsMxcSpawn(version: string): boolean {
 }
 
 async function loadSdk(): Promise<MxcSdk> {
-  // Not a literal: the package is optional and absent wherever wanli is not on Windows.
+  // Not a literal: the package is not in package.json and absent wherever native mode is not wanted.
   const name = `${SDK_PACKAGE}/v1`
   return (await import(name)) as MxcSdk
 }
@@ -663,7 +663,7 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
         sdk = await (options.load ?? loadSdk)()
       } catch (error) {
         return refuse(
-          `the optional package ${SDK_PACKAGE} could not be loaded (${errorMessage(error)}); install it with \`npm install ${SDK_PACKAGE}@${MXC_SDK_VERSION}\``,
+          `the optional package ${SDK_PACKAGE} could not be loaded (${errorMessage(error)}); install it with \`npm install --no-save ${SDK_PACKAGE}@${MXC_SDK_VERSION}\``,
         )
       }
     }

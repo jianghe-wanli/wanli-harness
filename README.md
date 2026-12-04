@@ -134,7 +134,7 @@ Windows 上默认在 WSL2 里用 bubblewrap 隔离命令。想直接用 Windows 
 ```sh
 wanli native-sandbox notice        # 先看告知
 wanli native-sandbox acknowledge   # 确认（记录在 ~/.wanli/native-sandbox.json；revoke 撤回）
-npm install @microsoft/mxc-sdk@1.1.0   # 可选依赖，只在这里才需要
+npm install --no-save @microsoft/mxc-sdk@1.1.0   # 可选依赖，不在 package.json 里，只在这里才需要
 ```
 
 然后在 `~/.wanli/config.yaml` 里写（项目里的 `.wanli/config.yaml` 开不了它）：

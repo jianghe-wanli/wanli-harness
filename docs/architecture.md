@@ -422,7 +422,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
   4. 再起一个容器，等它输出后杀掉，确认在限定时间内结束：中止和超时靠的就是这个。
 - 中止和超时：`MxcProcess.kill()` 结束容器里的整棵进程树；另把略长于工具超时的 `timeoutMs` 交给 MXC 兜底。输出上限、截断和落盘与 Linux 相同（`OutputCollector`）。
 - 状态：`SandboxStatus.native` / 协议的 `SandboxInfo.native`（只在 harness 本身运行在 Windows 上时出现）给出 `requested`、`acknowledged`、`active`、未启用时的 `reason` 和 `fallback: 'wsl2'`，桌面端（#66）据此显示开关、告知和回退原因。CLI 启动信息在配置了 `mxc` 却没有确认时给出警告；`wanli native-sandbox status [--json]` 给出配置和确认状态。
-- 依赖：`@microsoft/mxc-sdk@1.1.0` 是可选的 peer 依赖，`npm ci` 不会安装它，只在要用原生模式的 Windows 上 `npm install @microsoft/mxc-sdk@1.1.0`。它自己没有声明 `os`，包里带着所有平台的二进制（解包 114 MB），列为 `optionalDependencies` 会让每个 Linux 安装和桌面端自带的运行环境都多出这些。代码里用运行时拼出的模块名动态加载，类型自己声明（`MxcSdk`），没装时探测失败并说明安装命令。
+- 依赖：`@microsoft/mxc-sdk@1.1.0` 是可选的、只在 Windows 上用的依赖，**不写进 `package.json`**，只在要用原生模式的 Windows 上执行 `npm install --no-save @microsoft/mxc-sdk@1.1.0`（版本号在 `MXC_SDK_VERSION`）。原因：这个包自己没有声明 `os`，里面带着所有平台的二进制（解包 114 MB），列为 `optionalDependencies` 会让每个 Linux 安装和桌面端自带的运行环境都多出这些；列为可选 peer 依赖则 npm 会把它当作已满足，在本仓库里反而装不上。代码里用运行时拼出的模块名动态加载，类型自己声明（`MxcSdk`），没装时探测失败并给出安装命令。
 - 首个容器启动要 10–30 秒，之后每条命令 0.5–1 秒。
 
 ### desktop-main（`desktop/src/main/`、`desktop/src/preload/`）
