@@ -1,5 +1,5 @@
 import type { CompactionConfig } from '../core/config.ts'
-import { ContextOverflowError, HarnessError } from '../core/errors.ts'
+import { ContextOverflowError, HarnessError, RequestAbortedError } from '../core/errors.ts'
 import { estimateMessageTokens, estimateTextTokens, estimateTokens } from '../core/tokens.ts'
 import type {
   ChatResponse,
@@ -245,6 +245,17 @@ async function summarise(input: {
         response = await llm.chat({ messages, signal })
         break
       } catch (error) {
+        // The provider bills what an interrupted summary request had used.
+        if (error instanceof RequestAbortedError && error.usage !== undefined) {
+          await session.append({
+            type: 'usage',
+            usage: error.usage,
+            model: llm.model,
+            source: 'compaction',
+            aborted: true,
+            ...(error.estimated ? { estimated: true as const } : {}),
+          })
+        }
         if (!(error instanceof ContextOverflowError) || level >= MAX_DEGRADE_LEVEL) throw error
         // The estimate was too optimistic for this model: retry the same
         // messages with smaller excerpts and a smaller segment.
