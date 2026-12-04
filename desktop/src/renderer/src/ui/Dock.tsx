@@ -172,6 +172,22 @@ function Composer(props: {
     area.current?.focus()
   }, [props.draftKey])
 
+  // Picking a mode or a project leaves the focus on a menu that is gone.
+  const popover = app.popover
+  // A mode picked in a session reconnects it, and the box cannot take the focus until that is over.
+  const disabled = props.disabled
+  // Owed from the start: the box is new, and disabled, when the session comes back.
+  const owed = useRef(true)
+  useEffect(() => {
+    if (popover !== undefined) {
+      owed.current = true
+      return
+    }
+    if (!owed.current || disabled) return
+    owed.current = false
+    if (document.activeElement === document.body) area.current?.focus()
+  }, [popover, disabled])
+
   const submit = (value: string): void => {
     if (props.disabled || props.running || !value.trim()) return
     store.setDraft(props.draftKey, '')
@@ -538,7 +554,12 @@ export function Home() {
   const store = useStore()
   const app = useApp()
   const project = app.projects.find((p) => p.id === app.projectId)
-  const info = project ? app.lastInfo[project.id] : undefined
+  const last = project ? app.lastInfo[project.id] : undefined
+  // What the last session ran in says nothing once the engine has been changed.
+  const info =
+    last && (last.sandbox.native?.requested === true) === (app.settings?.sandboxEngine === 'native')
+      ? last
+      : undefined
   if (!project) {
     return (
       <div className="guide">
