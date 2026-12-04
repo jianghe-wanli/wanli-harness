@@ -253,7 +253,14 @@ describe('Ctrl-C', () => {
 
     expect(t.world.store.sessions).toHaveLength(1)
     const messages = t.world.store.sessions[0]?.messages() ?? []
-    expect(messages.map((message) => message.role)).toEqual(['system', 'user', 'user', 'assistant'])
+    // The stopped request is closed by a note, so the model does not take it up with the next task.
+    expect(messages.map((message) => message.role)).toEqual([
+      'system',
+      'user',
+      'user',
+      'user',
+      'assistant',
+    ])
     expectWellFormed(messages)
   })
 
