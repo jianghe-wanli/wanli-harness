@@ -171,6 +171,8 @@ function DiffTab(props: { live: Live }) {
   const app = useApp()
   const view = props.live.state.view
   const pending = view.files.some((f) => f.pending)
+  const memoryPending =
+    view.approval?.request.tool === 'memory' && view.approval.request.kind === 'write'
   if (view.files.length === 0) {
     return (
       <div className="pane-empty">
@@ -188,11 +190,13 @@ function DiffTab(props: { live: Live }) {
       <div className="hint">
         <Icon name="history" size="s" />
         <span>
-          {!props.live.state.info.checkpoints
-            ? '这个项目没有开启快照，写入后的改动不能在这里撤销。'
-            : pending
-              ? '写入前会自动保存一份快照。批准后如果不满意，可以在“快照”里把文件恢复到这一回合之前。'
-              : '这一回合开始前保存了快照。如果不满意，可以在“快照”里把文件恢复到这一回合之前。'}
+          {memoryPending
+            ? '长期记忆不在项目里，快照不包含它：批准后不能用“撤销”或“快照”还原，要改回去请在侧栏的“记忆”里编辑。'
+            : !props.live.state.info.checkpoints
+              ? '这个项目没有开启快照，写入后的改动不能在这里撤销。'
+              : pending
+                ? '写入前会自动保存一份快照。批准后如果不满意，可以在“快照”里把文件恢复到这一回合之前。'
+                : '这一回合开始前保存了快照。如果不满意，可以在“快照”里把文件恢复到这一回合之前。'}
         </span>
       </div>
     </>

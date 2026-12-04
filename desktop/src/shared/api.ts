@@ -15,6 +15,9 @@ import type {
 import type { PermissionMode } from '../../../src/core/config.ts'
 import type { SessionEvent } from '../../../src/core/types.ts'
 
+/** The protocol requests about long-term memory; sent with `DesktopApi.memory` only. */
+export type MemoryMethod = 'memory/list' | 'memory/read' | 'memory/write' | 'memory/delete'
+
 export interface Project {
   /** Stable id chosen by the main process. */
   id: string
@@ -137,6 +140,20 @@ export interface DesktopApi {
   listSessions(projectId: string): Promise<SessionSummary[]>
 
   /**
+   * Long-term memory as the user sees and edits it: the user-level files and
+   * those of the project. The main process checks the request and hands it to
+   * a harness process, which reads and writes the files; neither the renderer
+   * nor the main process touches them. A change shows in sessions created
+   * afterwards, never in one that already exists. Rejects with a message fit
+   * for display, e.g. when the content is over the budget.
+   */
+  memory<M extends MemoryMethod>(
+    projectId: string,
+    method: M,
+    params: ClientMethods[M]['params'],
+  ): Promise<ClientMethods[M]['result']>
+
+  /**
    * Starts a harness process for the project and opens `sessionId` in it, or
    * a new session when omitted. `mode` overrides `Settings.permissionMode`.
    * Rejects with a message fit for display when the process cannot start or
@@ -148,7 +165,7 @@ export interface DesktopApi {
     mode?: PermissionMode
   }): Promise<Connection>
   /** Sends a protocol request on a connection. Rejects with the protocol error's message. */
-  request<M extends Exclude<ClientMethod, 'initialize' | 'session/open'>>(
+  request<M extends Exclude<ClientMethod, 'initialize' | 'session/open' | MemoryMethod>>(
     connectionId: string,
     method: M,
     params: ClientMethods[M]['params'],

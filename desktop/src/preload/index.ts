@@ -33,6 +33,7 @@ const api: DesktopApi = {
   addProject: () => call('addProject'),
   removeProject: (projectId) => call('removeProject', projectId),
   listSessions: (projectId) => call('listSessions', projectId),
+  memory: (projectId, method, params) => call('memory', projectId, method, params),
   connect: (input) => call('connect', input),
   request: (connectionId, method, params) => call('request', connectionId, method, params),
   answer: (connectionId, requestId, result) => call('answer', connectionId, requestId, result),

@@ -1,10 +1,10 @@
 // Browser preview: the renderer on a fake `window.wanli`, with the states of the design mockups.
-//   ?scenario=approval|fetch|new|finished|live|env|plan|native-off|native-notice|native-on|native-failed  &theme=dark|light|system  &frame=mock
+//   ?scenario=memory|memory-ask|approval|fetch|new|finished|live|env|plan|native-off|native-notice|native-on|native-failed  &theme=dark|light|system  &frame=mock
 //   &network=allowlist|unavailable|full
 import { start } from '../boot.tsx'
 import type { Store } from '../app/store.ts'
 import { createFake, type FakeControl } from './fake.ts'
-import { PROJECTS, scriptFor, seed, type ScenarioName } from './scenarios.ts'
+import { MEMORY, PROJECTS, scriptFor, seed, type ScenarioName } from './scenarios.ts'
 
 declare global {
   interface Window {
@@ -15,6 +15,8 @@ declare global {
 
 const query = new URLSearchParams(location.search)
 const NAMES: ScenarioName[] = [
+  'memory',
+  'memory-ask',
   'approval',
   'fetch',
   'new',
@@ -60,6 +62,7 @@ const { api, control } = createFake({
   projects: PROJECTS,
   sessions: seed(scenario, base),
   script: scriptFor,
+  memory: MEMORY,
   settings: { theme },
   pace: still ? 0 : 18,
   elapse: (ms) => (offset += ms),
@@ -100,7 +103,15 @@ async function stage(store: Store): Promise<void> {
     const ask = store.current()?.state.view.approval
     if (ask) await store.answer(ask.requestId, { decision: 'allow' })
   }
-  if (scenario === 'approval') {
+  if (scenario === 'memory') {
+    await store.openSession('s-format')
+    await store.openMemory()
+    await store.selectMemory({ scope: 'project' })
+  } else if (scenario === 'memory-ask') {
+    await store.openSession('s-format')
+    void store.send('记住：表格里的金额右对齐，保留两位小数。')
+    await until(() => store.current()?.state.view.approval?.request.tool === 'memory')
+  } else if (scenario === 'approval') {
     await store.openSession('s-discount')
     void store.send('测试挂了。找到 bug 并修复，然后重跑测试确认。')
     await approve()

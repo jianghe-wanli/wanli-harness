@@ -1,7 +1,7 @@
 import type { ClientMethod, ClientMethods } from '../../../src/core/protocol.ts'
 import type { PermissionMode } from '../../../src/core/config.ts'
 import type { ApprovalAnswer } from '../../../src/core/types.ts'
-import type { SandboxEngine, SettingsPatch } from '../shared/api.ts'
+import type { MemoryMethod, SandboxEngine, SettingsPatch } from '../shared/api.ts'
 import { DesktopError } from './errors.ts'
 import { isDistroName } from './wsl.ts'
 
@@ -16,6 +16,8 @@ const THEMES = ['system', 'light', 'dark'] as const
 const MAX_INPUT_CHARS = 2_000_000
 const MAX_FEEDBACK_CHARS = 20_000
 const MAX_KEY_CHARS = 4096
+const MAX_MEMORY_CHARS = 256 * 1024
+const TOPIC_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 function invalid(what: string): DesktopError {
   return new DesktopError('invalid_argument', `Invalid ${what}.`)
@@ -149,7 +151,8 @@ export function checkConnectInput(value: unknown): {
   }
 }
 
-export type RendererMethod = Exclude<ClientMethod, 'initialize' | 'session/open'>
+/** Requests of a session's connection. Memory has its own entry, `checkMemoryRequest`. */
+export type RendererMethod = Exclude<ClientMethod, 'initialize' | 'session/open' | MemoryMethod>
 
 /** The request methods a renderer may send, and their parameters rebuilt from checked fields. */
 export function checkRequest(
@@ -196,6 +199,62 @@ export function checkRequest(
     default:
       throw new DesktopError('invalid_argument', 'This method cannot be sent from the interface.')
   }
+}
+
+/**
+ * A memory request of the renderer, rebuilt from checked fields: a scope and a
+ * topic name, never a path. The kernel checks all of it again; this keeps a
+ * page that was taken over from sending it anything else.
+ */
+export function checkMemoryRequest(
+  method: unknown,
+  params: unknown,
+): { [M in MemoryMethod]: { method: M; params: ClientMethods[M]['params'] } }[MemoryMethod] {
+  if (
+    method !== 'memory/list' &&
+    method !== 'memory/read' &&
+    method !== 'memory/write' &&
+    method !== 'memory/delete'
+  ) {
+    throw new DesktopError('invalid_argument', 'This is not a memory request.')
+  }
+  const raw = params === undefined ? {} : record(params, 'parameters')
+  if (method === 'memory/list') {
+    onlyKeys(raw, [], 'parameters')
+    return { method, params: {} }
+  }
+  const allowed = {
+    'memory/read': ['scope', 'topic'],
+    'memory/write': ['scope', 'topic', 'content', 'ifRevision'],
+    'memory/delete': ['scope', 'topic', 'ifRevision'],
+  } as const
+  onlyKeys(raw, allowed[method], 'parameters')
+  const { scope, topic, content, ifRevision } = raw
+  if (scope !== 'user' && scope !== 'project') throw invalid('memory scope')
+  if (topic !== undefined && (typeof topic !== 'string' || !TOPIC_NAME.test(topic))) {
+    throw new DesktopError(
+      'invalid_argument',
+      '主题名只能用小写字母、数字和连字符，以字母或数字开头，最长 64 个字符。',
+    )
+  }
+  if (
+    ifRevision !== undefined &&
+    ifRevision !== null &&
+    (typeof ifRevision !== 'string' || !/^[0-9a-f]{64}$/.test(ifRevision))
+  ) {
+    throw invalid('memory revision')
+  }
+  const target: { scope: 'user' | 'project'; topic?: string } = {
+    scope,
+    ...(topic !== undefined ? { topic } : {}),
+  }
+  const expected = ifRevision !== undefined ? { ifRevision } : {}
+  if (method === 'memory/read') return { method, params: target }
+  if (method === 'memory/delete') return { method, params: { ...target, ...expected } }
+  if (typeof content !== 'string' || content.length > MAX_MEMORY_CHARS) {
+    throw new DesktopError('invalid_argument', '记忆内容太长。')
+  }
+  return { method, params: { ...target, content, ...expected } }
 }
 
 export function checkRequestId(value: unknown): number {
