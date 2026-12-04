@@ -64,6 +64,12 @@ jobs:
         working-directory: desktop
       - run: npm run runtime:verify -- release/win-unpacked/resources/runtime
         working-directory: desktop
+      # The native Windows runtime starts on this host; it has no process container to go further.
+      - run: npm run runtime:verify -- release/win-unpacked/resources/runtime-win --require-run
+        working-directory: desktop
+      - name: Installer size
+        shell: bash
+        run: du -sm desktop/release/Wanli-Setup-*.exe desktop/release/win-unpacked/resources/runtime desktop/release/win-unpacked/resources/runtime-win
       - uses: actions/upload-artifact@v4
         with:
           name: wanli-windows-installer
@@ -71,6 +77,39 @@ jobs:
           if-no-files-found: error
           # The free private-repository quota is 500 MB; installer-runtime only needs it for this run.
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 3 || 1 }}
+
+  # The opt-in native engine for real: the app's launcher and connection manager start the Windows
+  # runtime the installer ships (Node 24, the kernel, the pruned MXC SDK) against a Microsoft MXC
+  # process container. Only this runner image has one. No artifacts are uploaded.
+  native-windows:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run build
+      - run: node scripts/prepare-runtime.ts --skip-kernel-build --windows ${{ matrix.arch }}
+        working-directory: desktop
+      - run: node scripts/verify-runtime.ts release/runtime-win --require-run
+        working-directory: desktop
+      - run: npx vitest run src/main/native.real.test.ts
+        working-directory: desktop
+        env:
+          WANLI_DESKTOP_MXC_REAL: '1'
 
   # Unpacks the installer built on Windows and starts its bundled Linux runtime for real.
   installer-runtime:
