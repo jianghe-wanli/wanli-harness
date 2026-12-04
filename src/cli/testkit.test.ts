@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, expect, it } from 'vitest'
-import type { App, AppOptions, UndoResult } from '../app.ts'
+import { createMemoryStore, type App, type AppOptions, type UndoResult } from '../app.ts'
 import { DEFAULT_CONFIG, resolvePaths, type Config } from '../core/config.ts'
 import { HarnessError } from '../core/errors.ts'
 import { runTurn } from '../core/loop.ts'
@@ -303,12 +303,17 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         model: config.provider.model,
       }) ?? []),
     ])
+    const paths = resolvePaths({
+      cwd: options.cwd,
+      env: { WANLI_HOME: join(options.cwd, '.home') },
+    })
     const app: FakeApp = {
       options,
       closed: 0,
       permissions,
       config,
-      paths: resolvePaths({ cwd: options.cwd, env: { WANLI_HOME: join(options.cwd, '.home') } }),
+      paths,
+      memory: createMemoryStore({ home: paths.home, projectStateDir: paths.projectStateDir }),
       warnings: spec.warnings ?? [],
       llm: model,
       tools: registry,

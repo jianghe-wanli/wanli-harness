@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
-import type { App, AppOptions, UndoResult } from '../app.ts'
+import { createMemoryStore, type App, type AppOptions, type UndoResult } from '../app.ts'
 import { DEFAULT_CONFIG, resolvePaths, type Config } from '../core/config.ts'
 import { HarnessError } from '../core/errors.ts'
 import { runTurn } from '../core/loop.ts'
@@ -181,9 +181,14 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         contextWindow: llm.contextWindow,
         chat: llm.chat.bind(llm),
       }
+      const paths = resolvePaths({
+        cwd: options.cwd,
+        env: { WANLI_HOME: '/nonexistent/wanli-home' },
+      })
       return {
         config,
-        paths: resolvePaths({ cwd: options.cwd, env: { WANLI_HOME: '/nonexistent/wanli-home' } }),
+        paths,
+        memory: createMemoryStore({ home: paths.home, projectStateDir: paths.projectStateDir }),
         warnings: spec.warnings ?? [],
         llm: model,
         tools,

@@ -16,6 +16,7 @@ src/context/      AGENTS.md, skills, system prompt
 src/checkpoint/   workspace checkpoints and restore
 src/subagent/     task tool (subagents)
 src/mcp/          MCP client and tools
+src/memory/       long-term memory: plain-file store and the memory tool
 src/cli/          interactive and headless CLI
 src/server/       `wanli serve`: the protocol service interface processes drive
 src/testing/      in-memory fakes for tests (not shipped)

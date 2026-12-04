@@ -312,8 +312,11 @@ export function pathFloorHit(
   floors: readonly CompiledPathFloor[],
   paths: readonly string[],
   access: readonly PathAccess[],
+  /** Floor ids left out. Only for a caller that has checked the path more narrowly than the floor does. */
+  exempt: readonly string[] = [],
 ): (FloorHit & { path: string }) | undefined {
   for (const { floor, test } of floors) {
+    if (exempt.includes(floor.id)) continue
     if (!floor.access.some((kind) => access.includes(kind))) continue
     const path = paths.find(test)
     if (path !== undefined) return { id: floor.id, label: floor.label, path }

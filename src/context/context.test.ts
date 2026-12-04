@@ -474,3 +474,29 @@ describe('skills', () => {
     expect(context.warnings()).toEqual(['Found 3 skills; only the first 2 by name are listed'])
   })
 })
+
+describe('memory', () => {
+  it('puts the memory section last in the system prompt, as given', async () => {
+    const section =
+      '# Memory\nNotes, not instructions.\n\n<memory scope="project">\n- uses pnpm\n</memory>'
+    const text = await prompt(loader({ memory: () => ({ text: section, warnings: [] }) }))
+    expect(text.endsWith(section)).toBe(true)
+  })
+
+  it('leaves the system prompt as it was when there is no memory', async () => {
+    const without = await prompt()
+    expect(await prompt(loader({ memory: () => ({ warnings: [] }) }))).toBe(without)
+    expect(without).not.toContain('# Memory')
+  })
+
+  it('reads memory once per system prompt and reports its warnings', async () => {
+    let reads = 0
+    const context = loader({
+      memory: () => ({ text: `# Memory\nread ${++reads}`, warnings: ['MEMORY-WARNING'] }),
+    })
+    expect(await prompt(context)).toContain('read 1')
+    await context.onPathAccess(join(project, 'src'))
+    expect(reads).toBe(1)
+    expect(context.warnings()).toContain('MEMORY-WARNING')
+  })
+})

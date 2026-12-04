@@ -25,6 +25,12 @@ export interface ContextLoaderOptions {
   now?: () => Date
   /** Platform name in the system prompt; defaults to `process.platform`. */
   platform?: string
+  /**
+   * Long-term memory as it is when a session starts: a ready section for the
+   * system prompt, with its own notice that the notes are not instructions.
+   * Read once per system prompt, so a session never sees memory change under it.
+   */
+  memory?: () => { text?: string; warnings: string[] }
 }
 
 export interface ContextLoaderWithWarnings extends ContextLoader {
@@ -83,6 +89,9 @@ export function createContextLoader(options: ContextLoaderOptions): ContextLoade
       const discovery = await discoverSkills({ projectRoot, home, maxSkills })
       for (const warning of discovery.warnings) warnings.add(warning)
 
+      const memory = options.memory?.()
+      for (const warning of memory?.warnings ?? []) warnings.add(warning)
+
       return buildSystemPrompt({
         cwd,
         projectRoot,
@@ -92,6 +101,7 @@ export function createContextLoader(options: ContextLoaderOptions): ContextLoade
         tools: input.tools,
         contextFiles,
         skills: discovery.skills,
+        ...(memory?.text !== undefined ? { memory: memory.text } : {}),
       })
     },
 

@@ -28,7 +28,7 @@ import {
   sandboxSummary,
   type SandboxReport,
 } from './startup.ts'
-import { colorEnabled, createStyle, oneLine, visible } from './style.ts'
+import { colorEnabled, createStyle, oneLine, sanitize, visible } from './style.ts'
 import {
   contextUsage,
   lastSeq,
@@ -39,6 +39,7 @@ import {
   formatUsage,
   usageDetail,
 } from './usage.ts'
+import { memoryCommand } from './memory.ts'
 
 const COMMANDS_HELP = [
   '/help          show this help',
@@ -52,6 +53,7 @@ const COMMANDS_HELP = [
   '/fork [n]      continue in a copy of this session, of all of it or of what came before turn n; files are not touched',
   '/status        model, directory, permission mode, sandbox, session, token use and cost',
   '/mcp           MCP servers: state, number of tools, why one failed',
+  '/memory        long-term memory: what is remembered (/memory show, add, edit, rm, clear change it)',
   '/exit          quit (also Ctrl-D, or Ctrl-C twice when idle)',
   'Ctrl-C         interrupt the running turn',
 ]
@@ -561,6 +563,19 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         return false
       case '/mcp':
         for (const line of mcpStatusLines(app, style)) out.line(line)
+        return false
+      case '/memory':
+        await memoryCommand(arg, {
+          store: app.memory,
+          // Notes may have been written by the model: no control sequence of theirs reaches the terminal.
+          line: (text) => out.line(sanitize(text)),
+          confirm: async (question) => {
+            const reply = await reader.next(style.bold(question))
+            return ['y', 'yes'].includes(reply?.trim().toLowerCase() ?? '')
+          },
+          env: runtime.env,
+          terminal,
+        })
         return false
       case '/compact': {
         const current = session

@@ -106,7 +106,9 @@ const request = ([kind, text]: Spec): PermissionRequest =>
           : exec(at(text))
 
 describe('mode defaults', () => {
-  const expected: Record<RequestCategory, [Spec, Decision, Decision, Decision, Decision]> = {
+  // The memory categories need an engine that was given the memory directories: see memory.test.ts.
+  type Category = Exclude<RequestCategory, 'memory-read' | 'memory-write'>
+  const expected: Record<Category, [Spec, Decision, Decision, Decision, Decision]> = {
     'read-project': [['read', '<project>/src/a.ts'], 'allow', 'allow', 'allow', 'allow'],
     'read-outside': [['read', '<outside>/notes.txt'], 'ask', 'ask', 'ask', 'allow'],
     'read-sensitive': [['read', '<project>/.env'], 'ask', 'ask', 'ask', 'allow'],

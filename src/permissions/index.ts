@@ -66,12 +66,14 @@ import {
   type ShellRedirect,
   type SimpleCommand,
 } from './shell.ts'
+import { MEMORY_TOOL, memoryPlace, type MemoryDirs } from './memory.ts'
 import { windowsFloorHit } from './windows.ts'
 
 export { HARD_FLOORS } from './floors.ts'
 export { POWERSHELL_READ_ONLY } from './powershell.ts'
 export { WINDOWS_HARD_FLOORS } from './windows.ts'
 export { READ_ONLY_COMMANDS } from './readonly.ts'
+export type { MemoryDirs } from './memory.ts'
 export type { RememberedAnswer } from './remembered.ts'
 
 export interface PermissionEngineOptions {
@@ -84,6 +86,12 @@ export interface PermissionEngineOptions {
   rememberedRulesFile: string
   /** The user's home directory, for `~` in paths and rules. Defaults to the OS home. */
   userHome?: string
+  /**
+   * The directories of the `memory` tool, inside `home`. Its requests for the
+   * Markdown files there are judged by mode and approval instead of being
+   * refused by the `harness-home` floor. Without it nothing is.
+   */
+  memory?: MemoryDirs
 }
 
 export interface RuleBasedPermissionEngine extends PermissionEngine {
@@ -101,6 +109,8 @@ export type RequestCategory =
   | 'exec-other'
   | 'mcp'
   | 'fetch'
+  | 'memory-read'
+  | 'memory-write'
 
 /**
  * What each mode decides before config rules and remembered answers apply.
@@ -127,6 +137,14 @@ export const MODE_DEFAULTS: Readonly<Record<RequestCategory, Record<PermissionMo
   mcp: { default: 'ask', 'accept-edits': 'ask', 'read-only': 'deny', yolo: 'allow' },
   // Not a write, so `read-only` does not deny it; not a plain read either: the URL leaves the machine.
   fetch: { default: 'ask', 'accept-edits': 'ask', 'read-only': 'ask', yolo: 'allow' },
+  'memory-read': {
+    default: 'allow',
+    'accept-edits': 'allow',
+    'read-only': 'allow',
+    yolo: 'allow',
+  },
+  // Memory outlives the session and reaches later ones, so accepting edits does not cover it.
+  'memory-write': { default: 'ask', 'accept-edits': 'ask', 'read-only': 'deny', yolo: 'allow' },
 }
 
 const CATEGORY_TEXT: Record<RequestCategory, string> = {
@@ -139,6 +157,8 @@ const CATEGORY_TEXT: Record<RequestCategory, string> = {
   'exec-other': 'running a command that is not on the read-only list',
   mcp: 'calling a tool of an MCP server',
   fetch: 'fetching a web page',
+  'memory-read': 'reading long-term memory',
+  'memory-write': 'changing long-term memory',
 }
 
 const DECISION_TEXT: Record<Decision, string> = {
@@ -500,6 +520,57 @@ export async function createPermissionEngine(
       return finish({ decision: 'ask', reason: 'the path is not absolute' }, subject)
     }
     return finish(outcome, subject)
+  }
+
+  // ───────────────────────── memory ─────────────────────────
+
+  /**
+   * A request of the memory tool. A path that is not exactly a memory file is
+   * refused outright, for reads too: the tool has no business anywhere else.
+   * For a memory file the `harness-home` floor steps aside and every other
+   * floor still applies. An allow from a config rule counts only when the rule
+   * names the tool and is not from the project file; an ask or a deny from any
+   * rule applies. A remembered allow never covers user memory.
+   */
+  function evaluateMemory(request: PathRequest, dirs: MemoryDirs): PermissionVerdict {
+    const located = memoryPlace(dirs, request.path, userHome, projectRoot)
+    if ('problem' in located) {
+      return {
+        decision: 'deny',
+        hardFloor: true,
+        reason: `Hard floor "harness-home": the memory tool only reaches the Markdown files of the memory directories (${located.problem}). No mode, rule or approval can change this; do not retry.`,
+      }
+    }
+    const forms = allPathForms(request.path, userHome, projectRoot)
+    const hit = pathFloorHit(floors, forms, [request.kind], ['harness-home'])
+    if (hit !== undefined) return floorVerdict(hit, hit.path)
+
+    const base = modeDefault(request.kind === 'write' ? 'memory-write' : 'memory-read')
+    const outcome = combine(
+      forms.map((form) => {
+        const ruled = applyRules(
+          base,
+          request,
+          (compiled) =>
+            (compiled.rule.action !== 'allow' ||
+              (compiled.rule.tool === MEMORY_TOOL && compiled.rule.fromProject !== true)) &&
+            compiled.matchesPath(form),
+          true,
+        )
+        return applyAnswers(
+          ruled,
+          (answer) => answer.kind === request.kind && sameFile(answer.path, form),
+          located.place === 'project',
+        )
+      }),
+    )
+    return finish(outcome, `${located.place} memory (${forms[0]})`)
+  }
+
+  /** The request, when it is one of the memory tool and the engine was given its directories. */
+  function memoryRequest(request: PermissionRequest): PathRequest | undefined {
+    if (options.memory === undefined || request.tool !== MEMORY_TOOL) return undefined
+    return request.kind === 'read' || request.kind === 'write' ? request : undefined
   }
 
   function pathCategory(kind: 'read' | 'write', path: string): RequestCategory {
@@ -904,6 +975,8 @@ export async function createPermissionEngine(
     request: PermissionRequest,
     approved?: readonly PermissionRequest[],
   ): PermissionVerdict {
+    const forMemory = memoryRequest(request)
+    if (forMemory !== undefined) return evaluateMemory(forMemory, options.memory as MemoryDirs)
     if (request.kind === 'read' || request.kind === 'write') {
       return evaluatePath(request, true, approved)
     }
@@ -985,6 +1058,13 @@ export async function createPermissionEngine(
     evaluate,
     async remember(request, decision, scope: RememberScope) {
       if (evaluate(request).hardFloor === true) return
+      // User memory reaches every project: one approval must not become a standing one.
+      const forMemory = memoryRequest(request)
+      if (decision === 'allow' && forMemory !== undefined) {
+        const dirs = options.memory as MemoryDirs
+        const located = memoryPlace(dirs, forMemory.path, userHome, projectRoot)
+        if (!('place' in located) || located.place === 'user') return
+      }
       const additions = answersFor(request, decision)
       if (additions.length === 0) return
       for (const answer of additions) upsertAnswer(answers, answer)
