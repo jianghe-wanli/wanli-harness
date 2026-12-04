@@ -824,6 +824,10 @@ export class Store {
       this.toast('先添加一个项目')
       return
     }
+    if (this.memoryDirty()) {
+      this.toast('有未保存的改动：先保存或放弃')
+      return
+    }
     this.set({ memory: { projectId, loading: true }, popover: undefined })
     await this.refreshMemory()
     const panel = this.state.memory
