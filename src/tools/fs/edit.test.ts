@@ -1,5 +1,6 @@
 import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Decision } from '../../core/types.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createSandbox, type Sandbox } from './testkit.ts'
 
@@ -75,6 +76,55 @@ describe('edit', () => {
       'a.txt has not been read in this session. Read it first, then edit it.',
     )
     expect(text('a.txt')).toBe('hello\n')
+  })
+
+  it('does not ask a person about an edit that the unread file is bound to refuse', async () => {
+    box.file('a.txt', 'hello\n')
+    const tool = box.tools.find((candidate) => candidate.spec.name === 'edit')!
+    const args = tool.parse({ path: 'a.txt', old_string: 'hello', new_string: 'bye' })
+    const asking = {
+      ...box.ctx(),
+      decide: (request: { kind: string }) =>
+        (request.kind === 'read' ? 'allow' : 'ask') as Decision,
+    }
+    const granted = tool.permissions(args, asking)
+    expect(granted).toEqual([])
+    const result = await tool.execute(args, { ...asking, granted })
+    expect(result.content).toBe(
+      'a.txt has not been read in this session. Read it first, then edit it.',
+    )
+    expect(text('a.txt')).toBe('hello\n')
+
+    // Nothing is said about a file the session may not read without asking.
+    expect(tool.permissions(args, { ...box.ctx(), decide: () => 'ask' })).toHaveLength(1)
+
+    // A denial is reported before anything about the file.
+    expect(tool.permissions(args, { ...box.ctx(), decide: () => 'deny' })).toHaveLength(1)
+
+    await box.run('read', { path: 'a.txt' })
+    expect(tool.permissions(args, asking)).toHaveLength(1)
+    // Read after the question was skipped: nobody authorised the write.
+    const unauthorised = await tool.execute(args, { ...asking, granted })
+    expect(unauthorised.isError).toBe(true)
+    expect(text('a.txt')).toBe('hello\n')
+  })
+
+  it('remembers what a session read when the tools are created again', async () => {
+    await seeded('a.txt', 'hello\n')
+    const again = createSandbox()
+    try {
+      const tool = again.tools.find((candidate) => candidate.spec.name === 'edit')!
+      const args = tool.parse({
+        path: join(box.project, 'a.txt'),
+        old_string: 'hello',
+        new_string: 'bye',
+      })
+      const result = await tool.execute(args, box.ctx())
+      expect(result.isError).toBeUndefined()
+      expect(text('a.txt')).toBe('bye\n')
+    } finally {
+      again.cleanup()
+    }
   })
 
   it('refuses a file changed on disk since it was read', async () => {
