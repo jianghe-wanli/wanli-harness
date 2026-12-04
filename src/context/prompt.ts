@@ -64,6 +64,8 @@ export interface PromptInput {
   /** Rendered context file blocks, most general first. */
   contextFiles: readonly string[]
   skills: readonly Skill[]
+  /** The memory section, complete with its heading. */
+  memory?: string
 }
 
 export function buildSystemPrompt(input: PromptInput): string {
@@ -100,6 +102,7 @@ export function buildSystemPrompt(input: PromptInput): string {
     )
     sections.push(`${SKILLS_INTRO}\n${index.join('\n')}`)
   }
+  if (input.memory !== undefined && input.memory.trim() !== '') sections.push(input.memory)
   return sections.join('\n\n')
 }
 
