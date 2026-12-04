@@ -112,6 +112,31 @@ export interface ServerInfo {
   warnings: string[]
 }
 
+/** Which long-term memory a request is about: the user's (every project) or this project's. */
+export type MemoryScopeName = 'user' | 'project'
+
+export interface MemoryTopicInfo {
+  slug: string
+  /** First line of the topic file, cut for display. */
+  description: string
+  bytes: number
+}
+
+export interface MemoryScopeInfo {
+  scope: MemoryScopeName
+  /** Directory of the files, as the harness process sees it. */
+  dir: string
+  /** Whether `MEMORY.md` exists. */
+  index: boolean
+  indexLines: number
+  indexTokens: number
+  /** What `MEMORY.md` of this scope may hold. */
+  budget: { lines: number; tokens: number }
+  topics: MemoryTopicInfo[]
+  /** Why `MEMORY.md` as it is on disk will be cut or refused, or why the scope cannot be read. */
+  problems: string[]
+}
+
 export interface SessionSummary {
   meta: SessionMeta
   /** First line of the first user message, cut to 80 characters; empty for a session without one. */
@@ -169,6 +194,33 @@ export interface ClientMethods {
   'status/get': {
     params: Record<string, never>
     result: Pick<ServerInfo, 'sandbox' | 'mcp' | 'warnings'>
+  }
+  /**
+   * The `memory/*` requests are the user's own view of long-term memory, as
+   * `/memory` is in the command line: they need no open session, may be sent
+   * while a turn runs, ask for no approval and append nothing to any session.
+   * A session keeps the memory its system message was written with; only
+   * sessions created later see a change. They take a scope and a topic name,
+   * never a path. `revision` identifies the content of a file; a write or
+   * delete carrying `ifRevision` fails with `memory_conflict` when the file
+   * is no longer that (`null`: when it exists), so an editor left open does
+   * not overwrite what the model or another window saved meanwhile.
+   */
+  'memory/list': { params: Record<string, never>; result: { scopes: MemoryScopeInfo[] } }
+  /** `content` is `null` when the file does not exist; without `topic` the file is `MEMORY.md`. */
+  'memory/read': {
+    params: { scope: MemoryScopeName; topic?: string }
+    result: { content: string | null; revision: string | null }
+  }
+  /** Replaces the whole file. Fails with `memory_error` on content over a budget or shaped like a credential. */
+  'memory/write': {
+    params: { scope: MemoryScopeName; topic?: string; content: string; ifRevision?: string | null }
+    result: { revision: string }
+  }
+  /** `deleted` is false when the file did not exist. */
+  'memory/delete': {
+    params: { scope: MemoryScopeName; topic?: string; ifRevision?: string | null }
+    result: { deleted: boolean }
   }
 }
 
