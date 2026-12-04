@@ -377,8 +377,8 @@ src/testing/      测试用内存替身
 - 链接（#69）：win32 上 `realpathExisting` 不把整条路径交给系统去解析，而是逐段 `lstat`／`readlink` 自己跟随符号链接、junction 和挂载点，全部确认落在本地之后才调用 `realpathSync.native` 取磁盘上的大小写和长名。链接目标是网络路径时抛 `NetworkPathError`（`code: 'network_path'`，`target` 是它通向的共享路径，只当文本用）：文件工具在申请权限之前就拒绝，权限引擎在任何模式下 `deny`，都不会打开它。内核自己在审批之外读的文件同样处理（`leadsToNetwork`）：`AGENTS.md`、`SKILL.md` 跳过并给出警告，`.wanli/config.yaml` 报 `config_invalid`，遍历目录时不读这样的 `.gitignore`，找项目根时只看 `.git` 这一项本身。系统报告成网络路径而又对不上盘符的结果（比如没有盘符的卷）一律拒绝。检查和打开之间链接被换掉的竞态没有消除；ripgrep 和 git 自己读 `.gitignore` 等文件时不经过这层检查。
 - 映射的网络盘（`net use Z: \\host\share`）当作本地盘符对待：盘符是用户自己映射的，连接和凭据在映射时已经给出。`realpathSync.native` 会把 `Z:\dir` 报成 `\\host\share\dir`，`realpathExisting` 把它换回 `Z:\dir`，所以 `pathProblem` 里“映射一个盘符”的建议成立，项目也可以放在映射盘上。直接写 `\\host\share\…` 仍然拒绝。项目状态目录的 key 例外：它用 `volumePath`（系统对这个目录的叫法，映射盘上就是共享路径，只当文本用），所以盘符改映射到另一个共享时，原来记住的许可和检查点不会跟过去。
 - 文件身份：`pathKey` 对 win32 路径一律折叠大小写，而 NTFS 目录可以单独设成区分大小写（`fsutil file setCaseSensitiveInfo`，或由 WSL 创建），这时 `Notes.txt` 和 `notes.txt` 是两个文件。`fileIdentity` 取卷序列号加文件 ID（`stat` 的 `dev`／`ino`），`fileKey` 对存在的文件用它、对还不存在的文件退回 `pathKey`，`sameFile` 在两条路径 key 相同但都存在且身份不同时判为不同。`ReadTracker` 用 `fileKey`（每次调用现算：原子写会换文件 ID），记住的回答和 `stillAuthorised` 用 `sameFile`。`withPathLock`、会话 `cwd`、项目 key、上下文文件去重仍用 `pathKey`：它们折叠过头只会多串行化或多去重一次，不会放行什么。硬链接共用一个身份；ReFS 的 128 位文件 ID 被 Node 截成 64 位，理论上可能相撞，这时只是退回到与 `pathKey` 相同的判断。POSIX 上这些函数不碰文件系统，行为不变。
-- 原生 Windows 还没有沙箱后端：bash 工具拒绝执行（fail closed），不退化成无沙箱。hooks 需要 POSIX shell，在原生 Windows 上同样不可用。
-- CI 的 `check-windows` 在 `windows-latest` 上跑 `npm run check` 和 `npm run build`，不上传 artifact。依赖 bubblewrap、POSIX shell、Unix 权限位的测试在 win32 上跳过（见 `vitest.config.ts` 和各测试里的 `skipIf`）。
+- 原生 Windows 默认没有沙箱后端：bash 工具拒绝执行（fail closed），不退化成无沙箱，请在 WSL2 里运行。用户可以另行开启 MXC 原生后端（见「tools/bash（原生 Windows：MXC 后端）」）。hooks 需要 POSIX shell，在原生 Windows 上同样不可用。
+- CI 的 `check-windows` 在 `windows-latest` 上跑 `npm run check` 和 `npm run build`，不上传 artifact。`check-mxc` 在 `windows-11-arm`（Node 24）上装好 `@microsoft/mxc-sdk`，对着真实的 MXC 进程容器跑 `src/tools/bash/mxc*.test.ts`（`WANLI_MXC_REAL=1`；起不了容器就失败，不跳过），同样不上传 artifact。`windows-latest` 没有进程容器（`PSEC is not enabled`）。依赖 bubblewrap、POSIX shell、Unix 权限位的测试在 win32 上跳过（见 `vitest.config.ts` 和各测试里的 `skipIf`）。
 
 契约（冻结）：`src/core/protocol.ts`（协议）、`desktop/src/shared/api.ts`（主进程与渲染进程之间的接口）、`desktop/README.md` 的目录归属。
 
@@ -398,6 +398,32 @@ src/testing/      测试用内存替身
 - 把 bubblewrap 相关代码整理到一个 `SandboxBackend` 接口之后（探测、为一次命令生成启动参数、名字），`createBashTool` 和 `sandboxStatus` 只通过接口使用它。对外行为、导出的工厂签名、错误措辞都不变。后端由平台决定，不加配置项。
 - WSL2：在 WSL 里（`/proc/sys/fs/binfmt_misc/WSLInterop*` 存在或内核版本串含 `microsoft`），沙箱内的命令不得能启动 Windows 程序（`cmd.exe`、`powershell.exe` 经 binfmt 互操作会在沙箱外以用户身份运行）。无论 `sandbox.network` 取何值都要挡住：去掉 `WSL_INTEROP` 等互操作环境变量，遮住 `/run/WSL` 和互操作用的套接字，并在探测时实际验证挡住了；验证不了就让探测失败（fail closed）；`/run/WSL` 存在而项目之外找不到可以试着启动的 Windows 程序（比如没有挂载 Windows 盘）也算验证不了。`/mnt/<盘符>` 下的项目要能正常读写。启动时“Windows 程序启动不了”的检查在不遮盘的挂载布局下进行（其余挂载相同）：盘被遮住后候选程序本身就不存在，那样检查会什么都没试就通过。
 - 非 Linux 平台的探测失败信息要说明：Windows 上请通过桌面应用或在 WSL2 里运行。
+
+### tools/bash（原生 Windows：MXC 后端）
+
+Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/bash/mxc.ts`）把命令作为 PowerShell 放进微软 MXC 的进程容器（`processcontainer`）里运行，**只在用户明确开启时使用**。
+
+- 开启要同时满足两条：用户级配置 `sandbox.windows: mxc`（项目配置里写了会被忽略并给出警告；默认 `wsl2`），以及一次性的告知确认。确认记录在 `<home>/native-sandbox.json`（`{ mxc: { notice, acknowledgedAt } }`），由 `wanli native-sandbox acknowledge` 写入、`revoke` 撤回；`notice` 是告知文本的版本号，文本增删条目时加一，旧确认随之失效。每条命令执行前都重新读这份记录。harness home 受硬性底线保护，模型的写工具改不了它，沙箱里也读不到。
+- 告知文本（`NATIVE_SANDBOX_NOTICE`）必须写明实测得到的残余风险：沙箱里的程序能截屏、能清空剪贴板（读不到也写不了）、能按窗口标题探知宿主窗口是否存在；以及 MXC 会向微软发送必需诊断数据，关不掉。
+- 请求形状固定（`buildMxcRequest`）：`ui: { disable: false, clipboard: 'none', allowInputInjection: false }`、`containment: processcontainer`、`ui.isolation: 'container'`、`inheritDefaultEnvironment: false`、`ingress.hostLoopback: 'deny'`。`ui.disable` 必须是 `false`，否则 PowerShell、node、git 以 `0xC0000142` 启动失败。永不使用 `isolation: atoms|desktop`、`clipboard: all`、`isolation_session`，也不降级到 AppContainer 层。
+- 命令：写进本次命令私有目录里的 `command.ps1`（UTF-8 带 BOM），由系统目录下的 Windows PowerShell 5.1 以 `-NoProfile -NonInteractive -File` 执行。脚本开头显式 `Import-Module Microsoft.PowerShell.Utility/.Management`（容器里模块自动加载不可靠），结尾把最后一条语句的成败变成退出码。工具名仍是 `bash`，但工具描述改为 PowerShell，权限请求带 `shell: 'powershell'`，由 PowerShell 分析器和 Windows 硬性底线审批。没有 PTY；Git Bash 在容器里起不来，也不需要。
+- 文件范围是**逐路径授权**，由 Windows 按容器身份做访问检查，不是 bubblewrap 那样的挂载视图：没列出的路径（Windows 和 Program Files 这类所有容器都能读的系统目录除外）一律读不到，用户主目录也读不到。同一位置上更深的条目优先。
+  - 可写：项目根（`workspace-write`）、`sandbox.writableRoots`、本次命令私有的临时目录（`TEMP`/`TMP`，命令结束即删）。`read-only` 模式下只有临时目录可写。
+  - 只读：项目（`read-only` 模式）、`sandbox.readableRoots`、`<home>/skills`、截断输出目录、harness 自己的 Node 所在目录（不在系统目录下时）、用户的 `.gitconfig`（在命令环境的 `HOME`／`USERPROFILE` 下、存在时；用户目录读不到，而 git 读不了一个存在的配置文件时每条命令都直接失败）。**`sandbox.readableRoots` 在这里的含义与 Linux 不同**：Linux 上它只是把默认被隐藏的目录重新露出来，这里它是让项目之外的目录可读的唯一办法（比如装在用户目录下的工具链）。
+  - 受保护的路径：项目里的 `.wanli`、每个 git 目录的 `hooks` 和 `config`。存在的列为只读；**不存在的列为拒绝**（对不存在的路径给只读授权，命令反而能把它创建出来），并且拒绝的是路径上第一段不存在的部分（拒绝项的父目录必须存在）。受保护的路径是可写目录里的链接、或可写目录落在受保护路径之内时拒绝执行。
+  - 拒绝：harness home、用户主目录下的凭据路径（`HIDDEN_HOME_PATHS`），即使主目录被 `readableRoots` 授权也读不到。
+  - 所有路径和工作目录先用 `realpathSync.native` 换成长文件名：策略不认 8.3 短名（`C:\Users\RUNNER~1\…` 等于没授权）。
+- 环境：不继承父进程环境，只传入去掉 `hiddenEnv` 的那一份（Windows 变量名不分大小写，按不分大小写去掉），并补上 Windows 程序启动所必需的变量（`SystemRoot`、`SystemDrive`、`LOCALAPPDATA` 等；缺 `LOCALAPPDATA` 时 MXC 拒绝启动，缺 `SystemDrive` 时会在项目里造出名为 `%SystemDrive%` 的目录）。
+- 网络：`sandbox.network: false` 时出站、入站、宿主回环全部拒绝，域名也解析不了。`true` 时放开出站，宿主回环仍然拒绝。**`sandbox.allowedDomains`（白名单代理）在这个后端上不可用**：MXC 能把出站 TCP 钉在一个回环代理端口上，但此时 Windows 仍替容器解析任意域名，查询不经过代理、不受名单约束、也不留记录，可以把数据带出去，而 MXC 不允许在代理模式下再加任何规则把它关掉。所以设置了名单时命令按断网运行，`SandboxStatus.networkUnavailable` 和工具结果说明原因，绝不退回完整网络。
+- 启动探测（`probe`，任何一步失败都拒绝执行，原因里指明改用 WSL2；只缓存成功的结果，策略变了就重新探测）：
+  1. 已确认告知；Node 版本支持 SDK 的 `spawn()`（24.21 及以上的 24.x，或 26.8 及以上；`run()` 无法中断）；SDK 能加载；PowerShell 存在。
+  2. `sdk.probe(请求)` 报告的隔离层是 `base-container` 且支持拒绝路径。不看 `getPlatformSupport().isSupported`：它在不支持的机器上也说支持。
+  3. 用和真实命令完全相同的策略在容器里跑一段检查脚本：node、git（宿主机上有的话）能启动；项目之外读不了、写不了；每个受保护路径及其大写写法改不了；`read-only` 模式下项目写不了；被隐藏的路径读不了；连不上宿主机 `127.0.0.1` 上临时开的监听（宿主机一侧也确认没有连接进来）；`hiddenEnv` 的变量和探测期间放进 harness 环境的一个哨兵变量在容器里都不存在。
+  4. 再起一个容器，等它输出后杀掉，确认在限定时间内结束：中止和超时靠的就是这个。
+- 中止和超时：`MxcProcess.kill()` 结束容器里的整棵进程树；另把略长于工具超时的 `timeoutMs` 交给 MXC 兜底。输出上限、截断和落盘与 Linux 相同（`OutputCollector`）。
+- 状态：`SandboxStatus.native` / 协议的 `SandboxInfo.native`（只在 harness 本身运行在 Windows 上时出现）给出 `requested`、`acknowledged`、`active`、未启用时的 `reason` 和 `fallback: 'wsl2'`，桌面端（#66）据此显示开关、告知和回退原因。CLI 启动信息在配置了 `mxc` 却没有确认时给出警告；`wanli native-sandbox status [--json]` 给出配置和确认状态。
+- 依赖：`@microsoft/mxc-sdk@1.1.0` 是可选的、只在 Windows 上用的依赖，**不写进 `package.json`**，只在要用原生模式的 Windows 上执行 `npm install --no-save @microsoft/mxc-sdk@1.1.0`（版本号在 `MXC_SDK_VERSION`）。原因：这个包自己没有声明 `os`，里面带着所有平台的二进制（解包 114 MB），列为 `optionalDependencies` 会让每个 Linux 安装和桌面端自带的运行环境都多出这些；列为可选 peer 依赖则 npm 会把它当作已满足，在本仓库里反而装不上。代码里用运行时拼出的模块名动态加载，类型自己声明（`MxcSdk`），没装时探测失败并给出安装命令。
+- 首个容器启动要 10–30 秒，之后每条命令 0.5–1 秒。
 
 ### desktop-main（`desktop/src/main/`、`desktop/src/preload/`）
 
@@ -428,6 +454,7 @@ src/testing/      测试用内存替身
 
 ## 已知限制
 
+- **Windows 原生沙箱（MXC）比 WSL2 弱，默认关闭。** 沙箱里的程序能截屏、能清空剪贴板、能按标题探知宿主窗口；MXC 向微软发送必需诊断数据。域名白名单不可用（设置了就是断网）。只在 Windows 11 25H2（ARM64，build 26200.9974）的 GitHub 托管机上实测过，x64 的 Windows 11 没有实测；`windows-latest`（Server 2025）没有进程容器。读取范围是逐路径授权，项目之外的工具链要用 `sandbox.readableRoots` 授权。
 - **记忆不回退、不加密、不去重。** `/undo`、`/rewind` 不还原记忆文件；文件是明文，凭据检查只认常见形状；`write` 是整文件替换，两个会话同时改同一个文件时后写的覆盖先写的（审批里的 diff 以写入前一刻的内容为准）。
 - **第一轮的版本打不开第二轮写过的会话。** 新事件类型（`compaction_part`、`checkpoint`、`restore`）不提升格式版本，而读取方遇到不认识的事件类型会报错并指出行号，不会猜着读。新版本读旧会话没有问题。
 - **会话锁只在同一台机器上能判断持有者是否还活着。** 锁文件记录的主机名不同，或无法判断时，一律当作仍被持有；网络文件系统上的行为没有测过。

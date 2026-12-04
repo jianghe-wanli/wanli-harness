@@ -3,12 +3,27 @@ import { selectSandboxBackend, type SandboxBackend } from './backend.ts'
 import { backendStatus, bashTool, type BashToolOptions, type SandboxStatus } from './tool.ts'
 
 export type { BashToolOptions, SandboxStatus } from './tool.ts'
+export type { NativeSandboxStatus } from './backend.ts'
+export {
+  NATIVE_SANDBOX_NOTICE,
+  acknowledgeNativeSandbox,
+  readNativeSandboxAck,
+  revokeNativeSandboxAck,
+  type NativeSandboxAck,
+} from './mxc-ack.ts'
 
 function backendFor(options: BashToolOptions): SandboxBackend {
-  return selectSandboxBackend(options.platform ?? process.platform, {
-    ...(options.bwrapPath !== undefined ? { bwrapPath: options.bwrapPath } : {}),
-    ...(options.egress !== undefined ? { egress: options.egress } : {}),
-  })
+  return selectSandboxBackend(
+    options.platform ?? process.platform,
+    {
+      ...(options.bwrapPath !== undefined ? { bwrapPath: options.bwrapPath } : {}),
+      ...(options.egress !== undefined ? { egress: options.egress } : {}),
+    },
+    {
+      ...(options.sandbox.windows !== undefined ? { windows: options.sandbox.windows } : {}),
+      ...(options.mxc !== undefined ? { mxc: options.mxc } : {}),
+    },
+  )
 }
 
 /** Returns the `bash` tool. See docs/architecture.md#toolsbash. */

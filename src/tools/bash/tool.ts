@@ -17,13 +17,16 @@ import { networkMode } from './network.ts'
 import { OutputCollector, type CollectedOutput } from './output.ts'
 import { runProcess, type RunOutcome } from './run.ts'
 import type {
+  NativeSandboxStatus,
   SandboxBackend,
+  SandboxRun,
   SandboxLayout,
   SandboxNetwork,
   SandboxProbe,
   SandboxRequest,
 } from './backend.ts'
 import type { NetworkActivity } from './egress.ts'
+import { nativeSandboxState, type MxcOptions } from './mxc.ts'
 
 export interface BashToolOptions {
   bash: BashConfig
@@ -48,6 +51,8 @@ export interface BashToolOptions {
   platform?: NodeJS.Platform
   /** Replaces the allowlist proxy's name resolution and outgoing connections, for tests. */
   egress?: EgressHooks
+  /** Replaces how the native Windows sandbox finds its SDK and programs, for tests. */
+  mxc?: MxcOptions
 }
 
 export interface SandboxStatus {
@@ -59,6 +64,8 @@ export interface SandboxStatus {
   reason?: string
   /** Why commands have no network although `sandbox.allowedDomains` asks for the allowlist proxy. */
   networkUnavailable?: string
+  /** The native Windows sandbox: asked for, acknowledged, in use. Only on a Windows host. */
+  native?: NativeSandboxStatus
 }
 
 interface BashArgs {
@@ -79,6 +86,12 @@ const SANDBOX_DENIAL =
 // Only the refusal of the read-only mount; the same message with another cause would fail outside the sandbox too.
 const GIT_CONFIG_DENIAL =
   /could not (?:write|lock) config file (?:[^\n]*\/)?\.git\/(?:[^\n]*\/)?config: (?:Device or resource busy|Read-only file system)/
+
+const WINDOWS_GIT_CONFIG_DENIAL =
+  /could not (?:write|lock) config file [^\n]*\.git[\\/](?:[^\n]*[\\/])?config: Permission denied/
+
+const WINDOWS_SANDBOX_DENIAL =
+  /Access (?:to the path [^\n]* )?is denied|UnauthorizedAccessException|Permission denied|No such host is known/
 
 const SSH_DENIAL = /Permission denied \(publickey|Host key verification failed/
 
@@ -109,7 +122,11 @@ function sandboxLayout(options: BashToolOptions, spillDir?: string): SandboxLayo
 }
 
 function sandboxRequest(options: BashToolOptions, spillDir?: string): SandboxRequest {
-  return { layout: sandboxLayout(options, spillDir), env: commandEnv(options) }
+  return {
+    layout: sandboxLayout(options, spillDir),
+    env: commandEnv(options),
+    hiddenEnv: options.hiddenEnv ?? [],
+  }
 }
 
 const HIDDEN_NOTE =
@@ -128,7 +145,37 @@ function describeNetwork(sandbox: SandboxConfig): string {
   return `, and the network is limited to HTTP and HTTPS (ports 80 and 443) through a proxy, set in \`HTTP_PROXY\`/\`HTTPS_PROXY\`, that only reaches these hosts: ${listed}${more}. Anything else (other hosts, other protocols such as SSH, programs that ignore the proxy variables) has no network; ask the user to add a needed domain to \`sandbox.allowedDomains\` in the user config`
 }
 
-function describe(options: BashToolOptions): string {
+function describePowerShell(options: BashToolOptions): string {
+  const { sandbox } = options
+  const mode = networkMode(sandbox)
+  const network =
+    mode === 'full'
+      ? ''
+      : mode === 'off'
+        ? ', and there is no network access'
+        : ', and there is no network access (the domain allowlist does not work in the native Windows sandbox)'
+  const lines = [
+    'Runs a Windows PowerShell 5.1 command non-interactively in the session working directory and returns its stdout and stderr with the exit code. This host is Windows: write PowerShell, not bash (`Get-ChildItem`, `$env:NAME`, `;` between statements; `&&` and `||` do not exist).',
+    'Each call is a fresh shell: no state, background job or `Set-Location` survives it. stdin is closed, so never run commands that wait for input.',
+    'Long output is cut to its head and tail; the complete output is saved to a file named in the result.',
+  ]
+  if (sandbox.mode === 'workspace-write') {
+    lines.push(
+      `Sandboxed: only the project directory and \`$env:TEMP\` are writable ($env:TEMP is private and discarded after each call; \`.wanli\` cannot be changed)${network}. Only the project, Windows and Program Files are readable; the rest of the user profile is not.`,
+      'Git commits, branches and checkouts work, but `.git\\config` and `.git\\hooks` are read-only: ask the user to run commands that change them (`git config`, `git remote add`, setting an upstream).',
+      HIDDEN_NOTE,
+    )
+  } else if (sandbox.mode === 'read-only') {
+    lines.push(
+      `Sandboxed read-only: only \`$env:TEMP\` is writable (private, discarded after each call)${network}. Use the write and edit tools to change files.`,
+      HIDDEN_NOTE,
+    )
+  }
+  return lines.join(' ')
+}
+
+function describe(options: BashToolOptions, shell?: 'powershell'): string {
+  if (shell === 'powershell' && options.sandbox.mode !== 'off') return describePowerShell(options)
   const { sandbox } = options
   const lines = [
     'Runs a bash command non-interactively in the session working directory and returns its combined stdout and stderr with the exit code.',
@@ -160,6 +207,8 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
   )
   const killGraceMs = positive(options.killGraceMs, DEFAULT_KILL_GRACE_MS)
   const sandboxed = options.sandbox.mode !== 'off'
+  // Decided once: the permission engine has to read commands in the syntax they will run in.
+  const powershell = sandboxed && backend.shell === 'powershell'
 
   let spillDir: string | undefined
   const ensureSpillDir = (): string => {
@@ -180,11 +229,16 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
   return defineTool<BashArgs>({
     spec: {
       name: 'bash',
-      description: describe(options),
+      description: describe(options, backend.shell),
       parameters: {
         type: 'object',
         properties: {
-          command: { type: 'string', description: 'The bash command line to run.' },
+          command: {
+            type: 'string',
+            description: powershell
+              ? 'The PowerShell command to run.'
+              : 'The bash command line to run.',
+          },
           timeout_ms: {
             type: 'integer',
             description: `Time limit in milliseconds. Default ${defaultTimeoutMs}, maximum ${maxTimeoutMs}.`,
@@ -213,7 +267,15 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
     },
 
     permissions(args, ctx) {
-      return [{ kind: 'exec', tool: 'bash', command: args.command, cwd: ctx.cwd }]
+      return [
+        {
+          kind: 'exec',
+          tool: 'bash',
+          command: args.command,
+          cwd: ctx.cwd,
+          ...(powershell ? { shell: 'powershell' as const } : {}),
+        },
+      ]
     },
 
     async execute(args, ctx) {
@@ -243,6 +305,7 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
 
       let network: SandboxNetwork | undefined
       let networkOff: string | undefined
+      let runConfined: ((input: SandboxRun) => Promise<RunOutcome>) | undefined
       if (sandboxed) {
         const request = sandboxRequest(options, dir)
         if (!probed) {
@@ -255,6 +318,7 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
         command = { file: wrapped.file, args: wrapped.args, env: wrapped.env }
         network = wrapped.network
         networkOff = wrapped.networkOff
+        runConfined = wrapped.run
       }
 
       const output = new OutputCollector(maxOutputChars, () =>
@@ -263,16 +327,18 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
       let outcome: RunOutcome
       let activity: NetworkActivity[] = []
       try {
-        outcome = await runProcess({
-          file: command.file,
-          args: command.args,
-          cwd: ctx.cwd,
-          env: command.env,
-          timeoutMs: args.timeoutMs,
-          killGraceMs,
-          signal: ctx.signal,
-          output,
-        })
+        outcome = await (runConfined !== undefined
+          ? runConfined({ timeoutMs: args.timeoutMs, signal: ctx.signal, output })
+          : runProcess({
+              file: command.file,
+              args: command.args,
+              cwd: ctx.cwd,
+              env: command.env,
+              timeoutMs: args.timeoutMs,
+              killGraceMs,
+              signal: ctx.signal,
+              output,
+            }))
       } finally {
         if (network !== undefined) activity = await network.finish()
       }
@@ -280,6 +346,7 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
         timeoutMs: args.timeoutMs,
         maxTimeoutMs,
         sandboxed,
+        powershell,
         activity,
         ...(networkOff !== undefined ? { networkOff } : {}),
       })
@@ -293,17 +360,45 @@ export async function backendStatus(
   backend: SandboxBackend,
 ): Promise<SandboxStatus> {
   if (options.sandbox.mode === 'off') {
-    return { active: false, backend: 'none', reason: 'sandbox.mode is off' }
+    const platform = options.platform ?? process.platform
+    return {
+      active: false,
+      backend: 'none',
+      reason: 'sandbox.mode is off',
+      ...(platform === 'win32'
+        ? {
+            native: {
+              ...nativeSandboxState(sandboxLayout(options)),
+              active: false,
+              fallback: 'wsl2' as const,
+            },
+          }
+        : {}),
+    }
   }
+  const platform = options.platform ?? process.platform
+  const state = platform === 'win32' ? nativeSandboxState(sandboxLayout(options)) : undefined
+  const native = (active: boolean, reason?: string): { native?: NativeSandboxStatus } =>
+    state === undefined
+      ? {}
+      : {
+          native: {
+            ...state,
+            active,
+            fallback: 'wsl2',
+            ...(state.requested && !active && reason !== undefined ? { reason } : {}),
+          },
+        }
   const result = await backend.probe(sandboxRequest(options))
   if (result.ok) {
     return {
       active: true,
       backend: backend.name,
       ...(result.networkOff !== undefined ? { networkUnavailable: result.networkOff } : {}),
+      ...native(backend.shell === 'powershell'),
     }
   }
-  return { active: false, backend: 'none', reason: result.reason }
+  return { active: false, backend: 'none', reason: result.reason, ...native(false, result.reason) }
 }
 
 function failure(content: string): ToolResult {
@@ -325,12 +420,14 @@ function report(
     timeoutMs: number
     maxTimeoutMs: number
     sandboxed: boolean
+    powershell?: boolean
     activity?: NetworkActivity[]
     networkOff?: string
   },
 ): ToolResult {
   if (outcome.spawnError !== undefined) {
-    return failure(`Could not start bash: ${outcome.spawnError}. The command was not run.`)
+    const shell = info.powershell === true ? 'PowerShell in the sandbox' : 'bash'
+    return failure(`Could not start ${shell}: ${outcome.spawnError}. The command was not run.`)
   }
 
   const notes: string[] = []
@@ -363,7 +460,17 @@ function report(
     const gitConfig = ok
       ? new RegExp(`^error: ${GIT_CONFIG_DENIAL.source}`, 'm')
       : GIT_CONFIG_DENIAL
-    if (info.sandboxed && gitConfig.test(output.text)) {
+    if (info.powershell === true) {
+      if (WINDOWS_GIT_CONFIG_DENIAL.test(output.text)) {
+        notes.push(
+          'The sandbox keeps `.git\\config` and `.git\\hooks` read-only, so git cannot change the repository configuration here. Do not retry or work around it; ask the user to run this git command themselves.',
+        )
+      } else if (!ok && WINDOWS_SANDBOX_DENIAL.test(output.text)) {
+        notes.push(
+          'This may be a sandbox restriction (see the tool description), not a bug in the command. Do not try to work around it; ask the user if the access is needed.',
+        )
+      }
+    } else if (info.sandboxed && gitConfig.test(output.text)) {
       notes.push(
         'The sandbox keeps `.git/config` and `.git/hooks` read-only, so git cannot change the repository configuration here. Do not retry or work around it; ask the user to run this git command themselves.',
       )

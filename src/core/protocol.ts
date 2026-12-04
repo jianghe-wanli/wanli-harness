@@ -77,6 +77,21 @@ export interface SandboxInfo {
   allowedDomains?: number
   /** Why commands have no network although `sandbox.allowedDomains` asks for the allowlist proxy. */
   networkUnavailable?: string
+  /**
+   * The native Windows sandbox (MXC), present only when the harness runs on Windows itself.
+   * It is used only when `requested` (the user's `sandbox.windows: mxc`), `acknowledged` (the
+   * notice was agreed to, see `wanli native-sandbox`) and its start-up check passed.
+   */
+  native?: {
+    requested: boolean
+    acknowledged: boolean
+    /** Commands run in the native sandbox. */
+    active: boolean
+    /** Why they do not although it was asked for. */
+    reason?: string
+    /** What to run wanli in instead. */
+    fallback: 'wsl2'
+  }
 }
 
 export interface ServerInfo {

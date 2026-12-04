@@ -737,6 +737,7 @@ async function sandboxInfo(app: App): Promise<SandboxInfo> {
           ? { allowedDomains: allowedDomains.length }
           : {}
       : {}),
+    ...(status.native !== undefined ? { native: status.native } : {}),
   }
 }
 

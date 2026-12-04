@@ -15,6 +15,8 @@ import {
   unsupportedPlatform,
   type SandboxLayout,
 } from './sandbox.ts'
+import type { RunInput, RunOutcome } from './run.ts'
+import { createMxcBackend, type MxcOptions } from './mxc.ts'
 import { detectWsl, readDrives, withoutInteropEnv, type WslHost } from './wsl.ts'
 
 export type { SandboxLayout } from './sandbox.ts'
@@ -23,6 +25,8 @@ export type { SandboxLayout } from './sandbox.ts'
 export interface SandboxRequest {
   layout: SandboxLayout
   env: Record<string, string>
+  /** Names of the variables left out of `env`, so a backend can check that they are gone. */
+  hiddenEnv?: string[]
 }
 
 /** A process to start: program, arguments and environment. */
@@ -45,13 +49,40 @@ export interface NetworkOff {
 
 export type SandboxProbe = ({ ok: true } & NetworkOff) | { ok: false; reason: string }
 export type SandboxLaunch =
-  | ({ ok: true; network?: SandboxNetwork } & SandboxCommand & NetworkOff)
+  | ({
+      ok: true
+      network?: SandboxNetwork
+      /** Starts the command itself, for a backend that does not hand out a host process. */
+      run?: (input: SandboxRun) => Promise<RunOutcome>
+    } & SandboxCommand &
+      NetworkOff)
   | { ok: false; reason: string }
+
+/** What a backend that runs the command itself is given besides the command. */
+export interface SandboxRun extends Pick<RunInput, 'timeoutMs' | 'signal'> {
+  output: { push(chunk: Buffer): void }
+}
+
+/** How the native Windows sandbox stands on this host; absent on other platforms. */
+export interface NativeSandboxStatus {
+  /** `sandbox.windows: mxc` is set in the user config. */
+  requested: boolean
+  /** The current notice was acknowledged. */
+  acknowledged: boolean
+  /** Commands run in the native sandbox. */
+  active: boolean
+  /** Why commands do not run in the native sandbox although it was asked for. */
+  reason?: string
+  /** What confines commands while the native sandbox is not in use. */
+  fallback: 'wsl2'
+}
 
 /** One way of confining a command on the host. The bash tool knows nothing else about sandboxing. */
 export interface SandboxBackend {
   /** Reported as `SandboxStatus.backend` when the probe succeeds. */
   readonly name: string
+  /** The shell commands are written for; a POSIX shell when absent. */
+  readonly shell?: 'powershell'
   /** Checks, by really starting a confined process, that `request` can be honoured on this host. */
   probe(request: SandboxRequest): Promise<SandboxProbe>
   /** Turns `command`, to be run in `cwd`, into the confined process to start instead. */
@@ -207,11 +238,14 @@ function createUnavailableBackend(reason: string): SandboxBackend {
   }
 }
 
-/** The backend for `platform`. The platform alone decides; there is no setting. */
+/** The backend for `platform`. On Windows the user's `sandbox.windows` picks between none (run inside WSL2) and MXC. */
 export function selectSandboxBackend(
   platform: string,
   options: BubblewrapOptions = {},
+  native: { windows?: 'wsl2' | 'mxc'; mxc?: MxcOptions } = {},
 ): SandboxBackend {
   if (platform === 'linux') return createBubblewrapBackend(options)
+  // Only the user's own config reaches here with `mxc`; the backend itself insists on the acknowledgement.
+  if (platform === 'win32' && native.windows === 'mxc') return createMxcBackend(native.mxc)
   return createUnavailableBackend(unsupportedPlatform(platform))
 }

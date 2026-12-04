@@ -34,3 +34,24 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
+
+  # The opt-in native Windows sandbox against a real Microsoft MXC process container. Only this
+  # runner image has one (windows-latest answers "PSEC is not enabled"), and the SDK needs
+  # Node 24.21 or later. A host that cannot start a container fails here; nothing is skipped.
+  # No artifacts are uploaded.
+  check-mxc:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Not in package.json (114 MB of binaries for every platform): installed only where native mode is wanted.
+      - run: npm install --no-save --no-audit --no-fund @microsoft/mxc-sdk@1.1.0
+      - run: npx vitest run src/tools/bash/mxc
+        env:
+          WANLI_MXC_REAL: '1'

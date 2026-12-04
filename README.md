@@ -127,6 +127,37 @@ sandbox:
 - 名单里的条目只能是主机名或 `*.主机名`；写成 URL、带端口或 IP 地址时整个名单不生效（断网并说明原因）。
 - 放行一个域名就是信任这个域名上的所有内容：命令可以向它上传数据。只列你需要的。
 
+### Windows 原生沙箱（可选，默认关闭）
+
+Windows 上默认在 WSL2 里用 bubblewrap 隔离命令。想直接用 Windows 上的工具链（Windows 版 Python、Node、git），可以改用微软 MXC 进程容器的原生沙箱：命令以 PowerShell 运行，由 PowerShell 的命令审批规则把关。它比 WSL2 的沙箱弱，所以要你自己开：
+
+```sh
+wanli native-sandbox notice        # 先看告知
+wanli native-sandbox acknowledge   # 确认（记录在 ~/.wanli/native-sandbox.json；revoke 撤回）
+npm install --no-save @microsoft/mxc-sdk@1.1.0   # 可选依赖，不在 package.json 里，只在这里才需要
+```
+
+然后在 `~/.wanli/config.yaml` 里写（项目里的 `.wanli/config.yaml` 开不了它）：
+
+```yaml
+sandbox:
+  windows: mxc # 默认 wsl2
+```
+
+告知的内容，开启前请读清楚：
+
+- **沙箱里的程序能截屏**，看得到你屏幕上的一切，包括别的窗口。
+- 沙箱里的程序能清空剪贴板（读不到、也写不进去）。
+- 沙箱里的程序能按窗口标题探知某个窗口是否开着。
+- MXC 每运行一条命令都会向微软发送必需诊断数据，wanli 关不掉。
+
+其余和 WSL2 一样：只能写项目目录，默认断网，读不到 `~/.ssh` 等凭据和 API 密钥，改不了 `.git/config`、`.git/hooks`、`.wanli`。几点不同：
+
+- 需要 Windows 11 24H2/25H2 的较新版本和 Node.js 24.21 以上（或 26.8 以上）。每次启动都会实际起一个容器检查隔离是否成立；检查不过、没确认、没装 SDK 时，命令一律拒绝并说明原因，不会不加隔离地执行。这时请回到 WSL2（桌面应用就是这么运行的）。
+- 能读的只有项目、Windows 和 Program Files；用户目录读不到。装在别处的工具链，用 `sandbox.readableRoots` 列出它的目录。
+- `sandbox.allowedDomains`（域名白名单）在原生沙箱里不可用：设置了也是断网，并说明原因。需要白名单请用 WSL2。
+- 没有交互终端；第一条命令要等十几秒，之后每条不到一秒。
+
 ### 钩子（hooks）
 
 钩子是你在 `~/.wanli/config.yaml` 里写的命令，harness 在固定时刻运行它：拦住某类工具调用、改完文件后跑 lint、回合结束时记一笔审计。**钩子不在沙箱里运行**：它以你的身份、带着你的环境变量（模型密钥除外）用 `/bin/sh -c` 执行，和你自己在终端里敲这条命令一样，所以只写你信得过的命令。钩子若调用会读取项目内配置或脚本的程序（`npx eslint`、`npm test`、`make` 等），就等于在沙箱外执行仓库里的代码——只在你信任这个仓库时才这样做。项目里的 `.wanli/config.yaml` 不能定义钩子（写了会被忽略并给出警告）。

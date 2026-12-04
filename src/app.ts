@@ -43,6 +43,12 @@ import { createFsTools } from './tools/fs/index.ts'
 // The interface layers may import only this file, so what they need of memory is handed on here.
 export { createMemoryStore, MemoryError } from './memory/index.ts'
 export type { MemoryScope, MemoryStore } from './memory/index.ts'
+export {
+  NATIVE_SANDBOX_NOTICE,
+  acknowledgeNativeSandbox,
+  readNativeSandboxAck,
+  revokeNativeSandboxAck,
+} from './tools/bash/index.ts'
 
 export interface AppOptions {
   /** Absolute working directory. */
