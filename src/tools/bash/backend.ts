@@ -9,6 +9,7 @@ import {
 } from './egress.ts'
 import { egressMount, networkMode, probeNetwork, type NetworkProbe } from './network.ts'
 import {
+  cacheEnv,
   buildBwrapArgs,
   findExecutable,
   probeSandbox,
@@ -207,7 +208,7 @@ export function createBubblewrapBackend(options: BubblewrapOptions = {}): Sandbo
           '--',
           ...(open === undefined ? [command.file, ...command.args] : underForwarder(command)),
         ],
-        env: { ...env, TMPDIR: '/tmp' },
+        env: { ...env, ...cacheEnv(request.layout, env), TMPDIR: '/tmp' },
         ...(open !== undefined
           ? {
               network: {
