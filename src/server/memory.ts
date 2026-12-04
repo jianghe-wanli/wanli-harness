@@ -69,8 +69,8 @@ function scopeInfo(store: MemoryStore, scope: MemoryScope): MemoryScopeInfo {
       problems: store.problems(scope),
     }
   } catch (error) {
-    if (!(error instanceof HarnessError)) throw error
-    // One unreadable scope (a directory replaced by a link) must not hide the other.
+    // One unreadable scope (a directory replaced by a link, a file without read permission)
+    // must not hide the other: the failure is reported as a problem of this scope.
     return {
       scope,
       dir: store.dir(scope),
@@ -79,7 +79,7 @@ function scopeInfo(store: MemoryStore, scope: MemoryScope): MemoryScopeInfo {
       indexTokens: 0,
       budget: { lines: 0, tokens: 0 },
       topics: [],
-      problems: [error.message],
+      problems: [error instanceof Error ? error.message : String(error)],
     }
   }
 }

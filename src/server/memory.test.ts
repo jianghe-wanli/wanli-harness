@@ -172,6 +172,18 @@ describe('memory requests', () => {
     expect(gone.code).toBe('memory_conflict')
   })
 
+  const cannotDenyRead = process.platform === 'win32' || process.getuid?.() === 0
+  it.skipIf(cannotDenyRead)('lists the other scope when a file of one cannot be read', async () => {
+    await write({ scope: 'project', content: '- kept\n' })
+    mkdirSync(join(home, 'memory', 'topics'), { recursive: true })
+    writeFileSync(join(home, 'memory', 'topics', 'locked.md'), '# locked\n', { mode: 0o000 })
+
+    const scopes = await list()
+    expect(scopes.user.problems[0]).toContain('EACCES')
+    expect(scopes.project.index).toBe(true)
+    expect(scopes.project.problems).toEqual([])
+  })
+
   it('reports a MEMORY.md edited by hand past its budget', async () => {
     mkdirSync(join(home, 'memory'))
     const lines = Array.from({ length: 70 }, (_, i) => `- line ${i}`).join('\n')
