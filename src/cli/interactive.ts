@@ -28,7 +28,7 @@ import {
   sandboxSummary,
   type SandboxReport,
 } from './startup.ts'
-import { colorEnabled, createStyle, oneLine, visible } from './style.ts'
+import { colorEnabled, createStyle, oneLine, sanitize, visible } from './style.ts'
 import {
   contextUsage,
   lastSeq,
@@ -567,7 +567,8 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
       case '/memory':
         await memoryCommand(arg, {
           store: app.memory,
-          line: (text) => out.line(text),
+          // Notes may have been written by the model: no control sequence of theirs reaches the terminal.
+          line: (text) => out.line(sanitize(text)),
           confirm: async (question) => {
             const reply = await reader.next(style.bold(question))
             return ['y', 'yes'].includes(reply?.trim().toLowerCase() ?? '')
