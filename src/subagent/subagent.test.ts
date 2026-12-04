@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { HarnessError, ProviderError, ToolInputError } from '../core/errors.ts'
+import { HarnessError, ProviderError, RunLimitError, ToolInputError } from '../core/errors.ts'
 import { runTurn, type LoopDeps } from '../core/loop.ts'
 import { defineTool, ToolRegistry } from '../core/tool.ts'
 import type {
@@ -516,6 +516,20 @@ describe('aborting', () => {
     expect(result.content).toMatch(/child-1/)
     expect(result.spent).toHaveLength(1)
     expect(h.store.created[0]!.closed).toBe(true)
+  })
+
+  it('names the limit when a limit of the run, not the user, stopped it', async () => {
+    const controller = new AbortController()
+    const h = harness([
+      () => {
+        controller.abort(new RunLimitError('the --max-cost limit was reached'))
+        return { error: new Error('request aborted') }
+      },
+    ])
+    const result = await h.run(TASK, { signal: controller.signal })
+    expect(result.isError).toBe(true)
+    expect(result.content).toMatch(/the --max-cost limit was reached/)
+    expect(result.content).not.toMatch(/user/)
   })
 
   it('passes the signal to the model request and reports an abort during it', async () => {

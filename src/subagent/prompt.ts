@@ -1,3 +1,4 @@
+import { RunLimitError } from '../core/errors.ts'
 import type { TurnEndReason } from '../core/types.ts'
 
 export type AgentKind = 'general' | 'explore'
@@ -59,6 +60,7 @@ export function subagentInstructions(input: { agent: AgentKind; maxSteps: number
 export function stopExplanation(
   reason: Exclude<TurnEndReason, 'done'>,
   limits: { maxSteps: number },
+  signal?: AbortSignal,
 ): string {
   switch (reason) {
     case 'max_steps':
@@ -70,6 +72,9 @@ export function stopExplanation(
     case 'empty':
       return 'the model returned neither text nor a tool call, twice in a row. Try once more with a simpler task, or do the work yourself.'
     case 'aborted':
+      if (signal?.reason instanceof RunLimitError) {
+        return `${signal.reason.message}, which stops the whole run. Do not start it again.`
+      }
       return 'the user interrupted it. Do not start it again unless the user asks.'
   }
 }

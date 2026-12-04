@@ -191,6 +191,9 @@ describe('flags that restrict a run', () => {
       usage: { inputTokens: 20, outputTokens: 10 },
     })
     expect(t.err()).toContain('cost limit reached')
+    // The call the limit cut short says so; nobody interrupted it.
+    expect(t.out()).toContain('Stopped because the --max-cost limit was reached before')
+    expect(t.out()).not.toContain('Interrupted by the user')
   })
 
   it('stops at a cost that only rounding keeps below --max-cost', async () => {

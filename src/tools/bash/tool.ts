@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { BashConfig, SandboxConfig } from '../../core/config.ts'
-import { ToolInputError, errorMessage } from '../../core/errors.ts'
+import { ToolInputError, errorMessage, stoppedBy } from '../../core/errors.ts'
 import {
   asObject,
   defineTool,
@@ -348,6 +348,7 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
         sandboxed,
         powershell,
         activity,
+        stoppedBy: stoppedBy(ctx.signal),
         ...(networkOff !== undefined ? { networkOff } : {}),
       })
     },
@@ -422,6 +423,8 @@ function report(
     sandboxed: boolean
     powershell?: boolean
     activity?: NetworkActivity[]
+    /** Who aborted the command, when it was aborted. */
+    stoppedBy: string
     networkOff?: string
   },
 ): ToolResult {
@@ -444,7 +447,7 @@ function report(
 
   let ok = false
   if (outcome.aborted) {
-    notes.push('Interrupted by the user; the command and its child processes were killed.')
+    notes.push(`${info.stoppedBy}; the command and its child processes were killed.`)
   } else if (outcome.timedOut) {
     const advice =
       info.timeoutMs < info.maxTimeoutMs

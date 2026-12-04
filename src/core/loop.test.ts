@@ -10,7 +10,7 @@ import {
   type ScriptedStep,
 } from '../testing/fakes.ts'
 import { DEFAULT_CONFIG } from './config.ts'
-import { ContextOverflowError, RequestAbortedError } from './errors.ts'
+import { ContextOverflowError, RequestAbortedError, RunLimitError } from './errors.ts'
 import { EMPTY_REPLY_REMINDER, runTurn, type LoopDeps } from './loop.ts'
 import { estimateTokens } from './tokens.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from './tool.ts'
@@ -503,6 +503,29 @@ describe('runTurn', () => {
     )
     await run('go')
     expect(events.find((event) => event.type === 'tool_end')).toMatchObject({ durationMs: 0 })
+  })
+
+  it('names the limit in the tool results when a limit, not the user, stopped the run', async () => {
+    const controller = new AbortController()
+    const stopping = defineTool<object>({
+      spec: { name: 'stop', description: 'Stops.', parameters: { type: 'object' } },
+      parse: () => ({}),
+      permissions: () => [],
+      execute: async () => {
+        controller.abort(new RunLimitError('the --max-cost limit was reached'))
+        throw new Error('killed')
+      },
+    })
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'stop', {}), call('c2', 'echo', { text: 'a' })] }],
+      { tools: new ToolRegistry([stopping, echo]) },
+    )
+    expect(await run('go', controller.signal)).toMatchObject({ reason: 'aborted' })
+    for (const message of toolMessages(session.messages())) {
+      expect(message.content).toBe(
+        'Stopped because the --max-cost limit was reached before this tool call completed.',
+      )
+    }
   })
 
   it('answers every pending tool call when aborted mid-turn', async () => {

@@ -1,5 +1,5 @@
 import type { App } from '../app.ts'
-import { HarnessError, errorMessage } from '../core/errors.ts'
+import { HarnessError, RunLimitError, errorMessage } from '../core/errors.ts'
 import { costOf } from '../core/tokens.ts'
 import type { AgentEvent, Session, TurnEndReason, TurnResult, Usage } from '../core/types.ts'
 import { createHeadlessApprover } from './approval.ts'
@@ -165,7 +165,7 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
           `[cost limit reached: ${formatCost(spent, pricing) ?? spent} of --max-cost ${options.maxCost}; stopping]`,
         ),
       )
-      controller.abort()
+      controller.abort(new RunLimitError('the --max-cost limit was reached'))
     }
 
     const render = createRenderer({ out: err, style, showText: false, transient: false })

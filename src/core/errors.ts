@@ -38,6 +38,22 @@ export class RequestAbortedError extends HarnessError {
   }
 }
 
+/** The reason of an abort signal when a limit of the run, not the person, stopped it. */
+export class RunLimitError extends HarnessError {
+  /** `message` completes "Stopped because …", e.g. "the --max-cost limit was reached". */
+  constructor(message: string) {
+    super('run_limit', message)
+    this.name = 'RunLimitError'
+  }
+}
+
+/** Who stopped the run, to start what a tool call cut short by `signal` tells the model. */
+export function stoppedBy(signal: AbortSignal): string {
+  return signal.reason instanceof RunLimitError
+    ? `Stopped because ${signal.reason.message}`
+    : 'Interrupted by the user'
+}
+
 /** A model provider request failed after retries. */
 export class ProviderError extends HarnessError {
   readonly status: number | undefined

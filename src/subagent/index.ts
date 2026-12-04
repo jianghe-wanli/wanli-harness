@@ -127,7 +127,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
         result = stopped(
           session,
           interrupted
-            ? stopExplanation('aborted', options.config)
+            ? stopExplanation('aborted', options.config, ctx.signal)
             : `it failed with an error: ${clip(errorMessage(error), MAX_ERROR_CHARS)}\nIf the error is temporary, run the task again; otherwise do the work yourself.`,
           lastAssistantText(session),
           limit,
@@ -177,7 +177,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     }
     return stopped(
       session,
-      stopExplanation(turn.reason, limits),
+      stopExplanation(turn.reason, limits, ctx.signal),
       turn.text.trim() !== '' ? turn.text : lastAssistantText(session),
       options.maxToolResultChars,
     )

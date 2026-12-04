@@ -1,5 +1,5 @@
 import type { LimitsConfig } from './config.ts'
-import { ContextOverflowError, errorMessage, RequestAbortedError } from './errors.ts'
+import { ContextOverflowError, errorMessage, RequestAbortedError, stoppedBy } from './errors.ts'
 import { addUsage, emptyUsage, estimateTokens } from './tokens.ts'
 import type { ToolRegistry } from './tool.ts'
 import type {
@@ -38,7 +38,8 @@ export interface RunOptions {
   onEvent?: (event: AgentEvent) => void
 }
 
-const INTERRUPTED = 'Interrupted by the user before this tool call completed.'
+const interrupted = (signal: AbortSignal): string =>
+  `${stoppedBy(signal)} before this tool call completed.`
 const LOST =
   'No result: the session stopped before this tool call finished. It may or may not have taken effect; check before repeating it.'
 const CUT_OFF =
@@ -201,7 +202,7 @@ export async function runTurn(
       emit({ type: 'tool_start', call })
       executionMs = 0
       const result = signal.aborted
-        ? failure(INTERRUPTED)
+        ? failure(interrupted(signal))
         : cutOff
           ? failure(CUT_OFF)
           : withHookFeedback(
@@ -275,7 +276,7 @@ export async function runTurn(
         maxChars,
       )
     } catch (error) {
-      if (signal.aborted) return fail(INTERRUPTED)
+      if (signal.aborted) return fail(interrupted(signal))
       return fail(`Tool "${call.name}" failed: ${errorMessage(error)}`)
     } finally {
       executionMs = Date.now() - startedAt
@@ -313,7 +314,7 @@ export async function runTurn(
     try {
       answer = await deps.approver.ask(request, verdict, signal)
     } catch (error) {
-      if (signal.aborted) return { denial: INTERRUPTED }
+      if (signal.aborted) return { denial: interrupted(signal) }
       throw error
     }
     if (answer.remember !== undefined) {
