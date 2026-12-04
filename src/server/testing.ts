@@ -111,6 +111,8 @@ export interface FakeAppSpec {
   /** What `compact` does; defaults to "nothing to compact". */
   compact?: (session: Session, signal?: AbortSignal) => Promise<boolean>
   closeError?: Error
+  /** Harness home the memory files live under; a directory that does not exist by default. */
+  home?: string
 }
 
 export interface FakeWorld {
@@ -183,7 +185,7 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
       }
       const paths = resolvePaths({
         cwd: options.cwd,
-        env: { WANLI_HOME: '/nonexistent/wanli-home' },
+        env: { WANLI_HOME: spec.home ?? '/nonexistent/wanli-home' },
       })
       return {
         config,

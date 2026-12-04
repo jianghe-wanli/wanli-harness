@@ -24,6 +24,7 @@ import type {
 } from '../core/types.ts'
 import { undoTarget } from '../core/undo.ts'
 import { LineSplitter, type InputLine } from './lines.ts'
+import { memoryMethods } from './memory.ts'
 import { restoreProblem } from './rewind.ts'
 
 /** Longest input line accepted, in bytes; a turn's whole input travels in one line. */
@@ -220,6 +221,11 @@ export class ProtocolServer {
         return this.#compact(params)
       case 'status/get':
         return this.#status(params)
+      case 'memory/list':
+      case 'memory/read':
+      case 'memory/write':
+      case 'memory/delete':
+        return this.#memory(method, params)
       default:
         throw new ProtocolFailure('unknown_method', `Unknown method ${printable(method)}.`)
     }
@@ -469,6 +475,15 @@ export class ProtocolServer {
       mcp: app.mcpStatus(),
       warnings: this.#allWarnings(app),
     }
+  }
+
+  /** The user's own memory requests: no session, no approval, nothing appended to a log. */
+  async #memory(
+    method: 'memory/list' | 'memory/read' | 'memory/write' | 'memory/delete',
+    params: unknown,
+  ): Promise<unknown> {
+    const app = this.#requireApp()
+    return memoryMethods(app.memory)[method](objectParams(params))
   }
 
   // ───────────────────────── State ─────────────────────────
