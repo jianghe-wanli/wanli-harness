@@ -404,8 +404,22 @@ export class Store {
   }
 
   /** Reconnects the session in `mode`; false when the session did not come back in that mode. */
+  /** WSL 2 and native Windows keep separate sessions: one cannot be reopened in the other. */
+  private elsewhere(live: Live | undefined): boolean {
+    const engine = this.state.settings?.sandboxEngine
+    if (live?.engine === undefined || engine === undefined || live.engine === engine) return false
+    const name = (e: SandboxEngine): string => (e === 'native' ? '原生 MXC' : 'WSL 2')
+    this.toast(
+      `这个会话属于 ${name(live.engine)}，现在的沙箱引擎是 ${name(engine)}。请新建会话，或在设置里改回 ${name(live.engine)}。`,
+    )
+    return true
+  }
+
   private async switchMode(live: Live, mode: PermissionMode): Promise<boolean> {
     const id = live.summary.meta.id
+    if ((mode !== live.state.info.permissionMode || live.state.closed) && this.elsewhere(live)) {
+      return false
+    }
     if (mode !== live.state.info.permissionMode || live.state.closed) {
       this.set({ busy: 'mode' })
       await this.drop(id)
@@ -471,6 +485,7 @@ export class Store {
     const live = this.state.live[route.sessionId]
     // A session started a moment ago is not in the listed sessions yet; its connection knows the project.
     const projectId = live?.projectId
+    if (this.elsewhere(live)) return
     await this.drop(route.sessionId)
     await this.openSession(route.sessionId, live?.state.info.permissionMode, projectId)
   }
@@ -809,7 +824,11 @@ export class Store {
     try {
       const native = await this.api.acknowledgeNativeSandbox()
       this.set({ native })
-      if (!native.acknowledged) throw new Error('内核没有记下这次确认')
+      if (!native.acknowledged) {
+        this.set({ nativeBusy: undefined })
+        this.toast('没有开启原生模式：告知没有被确认')
+        return
+      }
       this.set({ nativeBusy: undefined, nativeNotice: undefined })
       await this.applyEngine('native')
     } catch (error) {
@@ -840,9 +859,11 @@ export class Store {
       await this.api.setSettings({ sandboxEngine: engine })
       this.set({ settings: await this.api.getSettings() })
       await this.refreshEnvironment()
+      // Each engine lists its own sessions.
+      if (this.state.env?.ok) await this.loadProjects()
       const open = Object.values(this.state.live).some((live) => !live.state.closed)
       this.toast(
-        `${engine === 'native' ? '已开启原生 MXC 沙箱' : '已改回 WSL 2，原生模式的确认仍然保留'}${open ? '；已打开的会话重新连接后生效' : ''}`,
+        `${engine === 'native' ? '已开启原生 MXC 沙箱' : '已改回 WSL 2，原生模式的确认仍然保留'}${open ? '；已打开的会话留在原来的引擎里，新会话用新的引擎' : ''}`,
       )
     } catch (error) {
       this.toast(`没有切换沙箱引擎：${messageOf(error)}`)

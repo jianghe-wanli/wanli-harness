@@ -750,3 +750,19 @@ test('native is not offered where it is unavailable or the main process refuses 
   expect(refused.store.state.settings?.sandboxEngine).toBe('wsl2')
   expect(refused.store.state.toast).toContain('EPERM')
 })
+
+test('a session is not reopened in the other engine, which keeps its own sessions', async () => {
+  const { store, control } = await openWindows({
+    settings: { sandboxEngine: 'native' },
+    native: { acknowledged: true },
+  })
+  await store.openSession('s-discount')
+  expect(store.current()).toMatchObject({ engine: 'native' })
+  await store.chooseEngine('wsl2')
+  const connects = control.calls.filter((c) => c.method === 'connect').length
+
+  await store.reconnect()
+  expect(store.state.toast).toContain('这个会话属于 原生 MXC')
+  expect(control.calls.filter((c) => c.method === 'connect')).toHaveLength(connects)
+  expect(store.current()).toMatchObject({ engine: 'native' })
+})

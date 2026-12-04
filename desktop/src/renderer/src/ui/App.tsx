@@ -355,9 +355,7 @@ function Banners() {
             disabled={app.nativeBusy || app.settings?.sandboxEngine !== 'native'}
             onClick={() => void store.chooseEngine('wsl2')}
           >
-            {app.settings?.sandboxEngine === 'native'
-              ? '改回 WSL 2'
-              : '已改回 WSL 2，重新连接后生效'}
+            {app.settings?.sandboxEngine === 'native' ? '改回 WSL 2' : '已改回 WSL 2，新会话生效'}
           </button>
         </div>
       )}

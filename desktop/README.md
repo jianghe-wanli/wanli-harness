@@ -17,8 +17,12 @@ Microsoft diagnostic data that Wanli cannot turn off), so it is only ever
 chosen by hand, and only after the notice has been confirmed. The
 confirmation is the one `wanli native-sandbox acknowledge` records
 (`~/.wanli/native-sandbox.json` of the Windows user): the main process runs
-that command of the bundled kernel, the renderer cannot write it. Switching
-back to WSL2 keeps the confirmation; "撤回确认" withdraws it. When native is
+that command of the bundled kernel, and only after a second confirmation in a
+system message box that the page does not draw, so the renderer cannot record
+it on its own. Switching
+back to WSL2 keeps the confirmation; "撤回确认" withdraws it. The two engines
+keep separate sessions (WSL home and Windows home): a session opened in one
+is not reopened in the other. When native is
 chosen but cannot start, the status bar and a banner give the reason,
 commands are refused rather than run unconfined, and the banner offers
 switching back to WSL2. Nothing switches engines on its own.
