@@ -22,7 +22,7 @@ import {
   hostPathFlavour,
   isNetworkPath,
   pathProblem,
-  samePath,
+  sameFile,
   stripLongPathPrefix,
   toGlobPath,
 } from '../core/paths.ts'
@@ -463,6 +463,13 @@ export async function createPermissionEngine(
     }
     const forms = allPathForms(raw, userHome, projectRoot)
     const lexical = forms[0] as string
+    const remote = forms.find((form) => isNetworkPath(form))
+    if (remote !== undefined) {
+      return {
+        decision: 'deny',
+        reason: `The path cannot be checked: a link in ${lexical} leads to the network path ${remote}, which is not followed. Use a path on a local or mapped drive.`,
+      } as PermissionVerdict
+    }
 
     const hit = pathFloorHit(floors, forms, [request.kind])
     if (hit !== undefined) return floorVerdict(hit, hit.path)
@@ -473,7 +480,7 @@ export async function createPermissionEngine(
         if (!withAnswers) return ruled
         return applyAnswers(
           ruled,
-          (answer) => answer.kind === request.kind && samePath(answer.path, form),
+          (answer) => answer.kind === request.kind && sameFile(answer.path, form),
           true,
         )
       }),

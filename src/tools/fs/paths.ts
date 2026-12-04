@@ -4,6 +4,7 @@ import { ToolInputError } from '../../core/errors.ts'
 import {
   hostPathFlavour,
   isNetworkPath,
+  NetworkPathError,
   pathProblem,
   realpathExisting,
   stripLongPathPrefix,
@@ -33,30 +34,34 @@ export function resolveReal(absPath: string): string {
   let current = resolve(absPath)
   for (let hop = 0; hop <= MAX_SYMLINK_HOPS; hop += 1) {
     // Looking at a network path would already contact the host.
-    if (isNetworkPath(current)) {
-      throw new ToolInputError(
-        `${absPath} leads to a network (UNC) path. Copy the file into the project or map a drive letter and use that.`,
-      )
-    }
-    const { existing, rest } = splitExisting(current)
+    if (isNetworkPath(current)) throw leadsToNetwork(absPath)
+    const { existing, rest } = splitExisting(current, absPath)
     const first = rest[0]
     if (first === undefined) return existing
     const next = join(existing, first)
     const target = readLink(next)
     if (target === undefined) return join(existing, ...rest)
+    if (isNetworkPath(target)) throw leadsToNetwork(absPath)
     current = resolve(existing, target, ...rest.slice(1))
   }
   throw new ToolInputError(`Too many levels of symbolic links: ${absPath}`)
 }
 
-function splitExisting(absPath: string): { existing: string; rest: string[] } {
+function leadsToNetwork(absPath: string): ToolInputError {
+  return new ToolInputError(
+    `${absPath} leads to a network (UNC) path, which is not followed. Copy the file into the project or map a drive letter and use that.`,
+  )
+}
+
+function splitExisting(absPath: string, asked: string): { existing: string; rest: string[] } {
   const rest: string[] = []
   let current = absPath
   const root = parse(absPath).root
   for (;;) {
     try {
       return { existing: realpathExisting(current), rest }
-    } catch {
+    } catch (error) {
+      if (error instanceof NetworkPathError) throw leadsToNetwork(asked)
       if (current === root) return { existing: root, rest }
       rest.unshift(basename(current))
       current = dirname(current)

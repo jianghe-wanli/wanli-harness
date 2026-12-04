@@ -1,4 +1,5 @@
-import { realpathSync } from 'node:fs'
+import { lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { dirname, join, parse, resolve } from 'node:path'
 import { HarnessError } from './errors.ts'
 
 /**
@@ -14,6 +15,26 @@ export type PathFlavour = 'posix' | 'win32'
 /** The flavour of the platform this process runs on. */
 export function hostPathFlavour(): PathFlavour {
   return process.platform === 'win32' ? 'win32' : 'posix'
+}
+
+/** What to do instead of naming a share; a mapped drive letter is treated like a local drive. */
+const NETWORK_PATH_ADVICE =
+  'copy the file into the project or map a drive letter (net use Z: \\\\host\\share) and use that'
+
+/** A path that would be resolved over the network; `target` is where it leads, never opened. */
+export class NetworkPathError extends HarnessError {
+  readonly target: string
+
+  constructor(path: string, target: string) {
+    super(
+      'network_path',
+      path === target
+        ? `${path} is a network path and is not resolved`
+        : `${path} leads to the network path ${target} and is not resolved`,
+    )
+    this.name = 'NetworkPathError'
+    this.target = target
+  }
 }
 
 const RESERVED_DEVICE = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)$/i
@@ -59,7 +80,7 @@ export function pathProblem(
     return 'it is a device namespace path (\\\\.\\ or \\\\?\\)'
   }
   if (/^[\\/]{2}/.test(path)) {
-    return 'it is a network (UNC) path; copy the file into the project or map a drive letter and use that'
+    return `it is a network (UNC) path; ${NETWORK_PATH_ADVICE}`
   }
   if (/^[A-Za-z]:/.test(path)) {
     if (!/^[A-Za-z]:[\\/]/.test(path)) {
@@ -114,12 +135,127 @@ export function toGlobPath(path: string, flavour: PathFlavour = hostPathFlavour(
 
 /**
  * `realpathSync` for an existing path. On Windows it also restores the case
- * stored on disk, the drive letter and 8.3 short names (`GIT~1` → `.git`),
- * which the portable implementation leaves as typed.
+ * stored on disk and 8.3 short names (`GIT~1` → `.git`), which the portable
+ * implementation leaves as typed.
+ *
+ * On Windows links are followed here, one at a time, and not by the system:
+ * the system would open a symlink's target before anyone could see that it
+ * is a share. A link, junction or mount point that leads to a network path
+ * throws `NetworkPathError`, as does a path that is one. A mapped network
+ * drive keeps its letter (`Z:\dir`, not `\\host\share\dir`): the person
+ * mapped it, and the drive letter is what every other check accepts.
  */
 export function realpathExisting(path: string): string {
-  if (isNetworkPath(path)) {
-    throw new HarnessError('network_path', `${path} is a network path and is not resolved`)
+  if (isNetworkPath(path)) throw new NetworkPathError(path, path)
+  return hostPathFlavour() === 'win32' ? realpathGuarded(path) : realpathSync(path)
+}
+
+/**
+ * True when opening the path would follow a link to a network path. For
+ * files the harness reads on its own, before anyone was asked: a project
+ * may carry a link named `AGENTS.md` or `.gitignore`. Always false on POSIX.
+ */
+export function leadsToNetwork(path: string): boolean {
+  if (hostPathFlavour() !== 'win32') return false
+  try {
+    realpathExisting(path)
+    return false
+  } catch (error) {
+    return error instanceof NetworkPathError
   }
-  return hostPathFlavour() === 'win32' ? realpathSync.native(path) : realpathSync(path)
+}
+
+const MAX_LINK_HOPS = 40
+
+function realpathGuarded(path: string): string {
+  const linkFree = followLinks(path)
+  const real = realpathSync.native(linkFree)
+  if (!isNetworkPath(real)) return real
+  // The system names a mapped drive by its share. Put the letter back, or refuse.
+  const root = parse(linkFree).root
+  const share = root === '' ? '' : realpathSync.native(root)
+  if (isNetworkPath(share) && isPathUnder(real, share, 'win32')) {
+    const below = real.slice(share.replace(/[\\/]+$/, '').length).replace(/^[\\/]+/, '')
+    return below === '' ? root : join(root, below)
+  }
+  throw new NetworkPathError(path, real)
+}
+
+/** The same file as `path`, spelled without a link in any segment. Throws like `lstat` when a segment is missing. */
+function followLinks(path: string): string {
+  let pending = resolve(stripLongPathPrefix(path))
+  for (let hop = 0; hop <= MAX_LINK_HOPS; hop += 1) {
+    if (isNetworkPath(pending)) throw new NetworkPathError(path, pending)
+    const root = parse(pending).root
+    const parts = pending
+      .slice(root.length)
+      .split(/[\\/]/)
+      .filter((part) => part !== '')
+    let current = root
+    let redirected: string | undefined
+    for (const [index, part] of parts.entries()) {
+      const next = join(current, part)
+      // lstat looks at the link itself; nothing below `current` is a link.
+      if (!lstatSync(next).isSymbolicLink()) {
+        current = next
+        continue
+      }
+      const rest = parts.slice(index + 1)
+      const written = readlinkSync(next)
+      const target = stripLongPathPrefix(written)
+      if (isNetworkPath(target)) throw new NetworkPathError(path, joinAsWritten(target, rest))
+      redirected = resolve(current, target, ...rest)
+      break
+    }
+    if (redirected === undefined) return current
+    pending = redirected
+  }
+  throw Object.assign(new Error(`ELOOP: too many symbolic links encountered, realpath '${path}'`), {
+    code: 'ELOOP',
+  })
+}
+
+/** A share plus the segments below it, joined as text: `node:path` on another host would reinterpret it. */
+function joinAsWritten(target: string, rest: readonly string[]): string {
+  return [target.replace(/[\\/]+$/, ''), ...rest].join('\\')
+}
+
+/**
+ * What identifies an existing file on Windows whatever its name is spelled
+ * like: the volume and the file id. `undefined` on POSIX, for a path that
+ * does not exist and for one that may not be resolved.
+ */
+export function fileIdentity(path: string): string | undefined {
+  if (hostPathFlavour() !== 'win32') return undefined
+  try {
+    const stats = statSync(realpathExisting(path), { bigint: true })
+    return `${stats.dev}:${stats.ino}`
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * A key for per-file state. Like `pathKey`, but two existing files whose
+ * names differ only by case (a case-sensitive NTFS directory) get two keys.
+ * The key of a file changes when the file is created or replaced: compute it
+ * at each use, do not store it across a write.
+ */
+export function fileKey(path: string): string {
+  const identity = fileIdentity(path)
+  return identity === undefined ? `path:${pathKey(path)}` : `file:${identity}`
+}
+
+/**
+ * True when both paths name one file. Paths with different keys never do;
+ * paths with one key do unless both exist as different files, which happens
+ * in a case-sensitive directory on Windows.
+ */
+export function sameFile(a: string, b: string): boolean {
+  if (!samePath(a, b)) return false
+  if (a === b || hostPathFlavour() !== 'win32') return true
+  const first = fileIdentity(a)
+  if (first === undefined) return true
+  const second = fileIdentity(b)
+  return second === undefined || first === second
 }

@@ -1,10 +1,16 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { HarnessError } from './errors.ts'
-import { hostPathFlavour, isNetworkPath, pathKey, realpathExisting } from './paths.ts'
+import {
+  hostPathFlavour,
+  isNetworkPath,
+  leadsToNetwork,
+  pathKey,
+  realpathExisting,
+} from './paths.ts'
 import type { Decision, HookEvent } from './types.ts'
 
 export interface ProviderConfig {
@@ -267,10 +273,22 @@ export interface LoadedConfig {
 export function findProjectRoot(cwd: string): string {
   let dir = resolve(cwd)
   for (;;) {
-    if (existsSync(join(dir, '.git'))) return dir
+    if (hasGitEntry(dir)) return dir
     const parent = dirname(dir)
     if (parent === dir) return resolve(cwd)
     dir = parent
+  }
+}
+
+/** On Windows the entry itself is looked at: following a `.git` link could reach a share. */
+function hasGitEntry(dir: string): boolean {
+  const entry = join(dir, '.git')
+  if (hostPathFlavour() !== 'win32') return existsSync(entry)
+  try {
+    lstatSync(entry)
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -340,6 +358,12 @@ export function loadConfig(input: {
 }
 
 function readConfigFile(file: string): unknown {
+  if (leadsToNetwork(file)) {
+    throw new HarnessError(
+      'config_invalid',
+      `${file}: a link in this path leads to a network (UNC) path, which wanli does not follow. Replace the link with the file itself.`,
+    )
+  }
   if (!existsSync(file)) return undefined
   try {
     return parseYaml(readFileSync(file, 'utf8')) ?? {}

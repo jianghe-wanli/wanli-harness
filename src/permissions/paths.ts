@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import {
   hostPathFlavour,
   isNetworkPath,
+  NetworkPathError,
   pathKey,
   realpathExisting,
   type PathFlavour,
@@ -33,13 +34,17 @@ export function resolveReal(path: string, hops = 0): string {
   if (isNetworkPath(path)) return path
   try {
     return realpathExisting(path)
-  } catch {
+  } catch (error) {
+    // A link that leads to a share: the share is the answer, and it is not looked at.
+    if (error instanceof NetworkPathError) return error.target
     // Falls through: the path, or part of it, does not exist yet.
   }
   if (hops < MAX_LINK_HOPS) {
     try {
       if (lstatSync(path).isSymbolicLink()) {
-        return resolveReal(resolve(dirname(path), readlinkSync(path)), hops + 1)
+        const target = readlinkSync(path)
+        if (isNetworkPath(target)) return target
+        return resolveReal(resolve(dirname(path), target), hops + 1)
       }
     } catch {
       // Not a link we can read; resolve the parent instead.
@@ -95,7 +100,8 @@ export function longForm(path: string): string {
       // Below a link the names belong to its target; they are left as typed.
       if (lstatSync(next).isSymbolicLink()) return join(next, ...parts.slice(index + 1))
       current = realpathExisting(next)
-    } catch {
+    } catch (error) {
+      if (error instanceof NetworkPathError) return join(next, ...parts.slice(index + 1))
       return join(current, ...parts.slice(index))
     }
   }
