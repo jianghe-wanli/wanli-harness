@@ -59,13 +59,17 @@ describe.skipIf(process.platform !== 'win32')('on Windows', () => {
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
 
-  const engine = (rules: PermissionRule[] = []): Promise<RuleBasedPermissionEngine> =>
+  const engine = (
+    rules: PermissionRule[] = [],
+    writableRoots: string[] = [],
+  ): Promise<RuleBasedPermissionEngine> =>
     createPermissionEngine({
       config: { mode: 'yolo', rules },
       projectRoot: project,
       home,
       rememberedRulesFile: join(home, 'projects', 'abc', 'permissions.yaml'),
       userHome,
+      writableRoots,
     })
   const write = (path: string): PermissionRequest => ({ kind: 'write', tool: 'write', path })
   const read = (path: string): PermissionRequest => ({ kind: 'read', tool: 'read', path })
@@ -82,6 +86,37 @@ describe.skipIf(process.platform !== 'win32')('on Windows', () => {
       decision: 'deny',
       hardFloor: true,
     })
+  })
+
+  it('asks before a tool writes outside the project, however the path is spelled', async () => {
+    const scratch = join(root, 'Scratch')
+    mkdirSync(join(root, 'elsewhere'))
+    mkdirSync(scratch)
+    const subject = await engine([], [scratch.toLowerCase().replace(/\\/g, '/')])
+    const inside = join(project, 'src', 'a.ts')
+    for (const path of [
+      inside,
+      inside.toUpperCase(),
+      inside.replace(/\\/g, '/'),
+      `\\\\?\\${inside}`,
+    ]) {
+      expect(subject.evaluate(write(path)).decision, path).toBe('allow')
+    }
+    const granted = join(scratch, 'new', 'a.txt')
+    for (const path of [granted, granted.toUpperCase(), granted.replace(/\\/g, '/')]) {
+      expect(subject.evaluate(write(path)).decision, path).toBe('allow')
+    }
+    for (const path of [
+      join(root, 'elsewhere', 'a.txt'),
+      join(root, 'ELSEWHERE', 'a.txt'),
+      join(project, '..', 'elsewhere', 'a.txt'),
+      `${scratch}2\\a.txt`,
+      // The same path on another drive, and the root of the project's own drive.
+      `${project[0] === 'Q' ? 'R' : 'Q'}${join(project, 'src', 'a.ts').slice(1)}`,
+      `${project.slice(0, 3)}a.txt`,
+    ]) {
+      expect(subject.evaluate(write(path)).decision, path).toBe('ask')
+    }
   })
 
   it('keeps the floors for absolute spellings of a protected file', async () => {

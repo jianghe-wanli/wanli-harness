@@ -28,6 +28,7 @@ let userHome: string
 let home: string
 let project: string
 let outside: string
+let scratch: string
 let rememberedFile: string
 
 beforeEach(() => {
@@ -36,8 +37,9 @@ beforeEach(() => {
   home = join(userHome, '.wanli')
   project = join(root, 'project')
   outside = join(root, 'outside')
+  scratch = join(root, 'scratch')
   rememberedFile = join(home, 'projects', 'abc', 'permissions.yaml')
-  for (const dir of [home, join(userHome, '.ssh'), join(project, 'src'), outside]) {
+  for (const dir of [home, join(userHome, '.ssh'), join(project, 'src'), outside, scratch]) {
     mkdirSync(dir, { recursive: true })
   }
   mkdirSync(join(project, '.wanli'))
@@ -50,6 +52,7 @@ afterEach(() => {
 function engine(
   mode: PermissionMode = 'default',
   rules: PermissionRule[] = [],
+  writableRoots: string[] = [scratch],
 ): Promise<RuleBasedPermissionEngine> {
   return createPermissionEngine({
     config: { mode, rules },
@@ -57,6 +60,7 @@ function engine(
     home,
     rememberedRulesFile: rememberedFile,
     userHome,
+    writableRoots,
   })
 }
 
@@ -78,6 +82,7 @@ function at(text: string): string {
   return text
     .replaceAll('<project>', project)
     .replaceAll('<outside>', outside)
+    .replaceAll('<scratch>', scratch)
     .replaceAll('<userHome>', userHome)
     .replaceAll('<home>', home)
     .replaceAll('<remembered>', rememberedFile)
@@ -113,7 +118,9 @@ describe('mode defaults', () => {
     'read-outside': [['read', '<outside>/notes.txt'], 'ask', 'ask', 'ask', 'allow'],
     'read-sensitive': [['read', '<project>/.env'], 'ask', 'ask', 'ask', 'allow'],
     'write-project': [['write', '<project>/src/a.ts'], 'ask', 'allow', 'deny', 'allow'],
-    'write-outside': [['write', '<outside>/notes.txt'], 'ask', 'ask', 'deny', 'allow'],
+    'write-outside': [['write', '<outside>/notes.txt'], 'ask', 'ask', 'deny', 'ask'],
+    'write-writable-root': [['write', '<scratch>/notes.txt'], 'ask', 'ask', 'deny', 'allow'],
+    'exec-write-outside': [['exec', 'echo x > <outside>/notes.txt'], 'ask', 'ask', 'deny', 'allow'],
     'exec-read-only': [['exec', 'git status'], 'allow', 'allow', 'allow', 'allow'],
     'exec-other': [['exec', 'npm test'], 'ask', 'ask', 'deny', 'allow'],
     mcp: [['mcp', 'github/create_issue'], 'ask', 'ask', 'deny', 'allow'],
@@ -147,6 +154,144 @@ describe('mode defaults', () => {
     ['<project>/src/environment.ts', 'allow'],
   ])('reading %s: %s', async (path, decision) => {
     expect((await engine()).evaluate(read(at(path))).decision).toBe(decision)
+  })
+})
+
+describe('writing outside the project in yolo mode', () => {
+  it('asks, as a sandboxed command could not write there either', async () => {
+    const subject = await engine('yolo')
+    for (const path of [
+      join(outside, 'notes.txt'),
+      join(outside, 'new', 'deep', 'notes.txt'),
+      join(project, '..', 'outside', 'notes.txt'),
+      join(scratch, '..', 'outside', 'notes.txt'),
+      join(userHome, 'notes.txt'),
+      '~/notes.txt',
+      `${scratch}-other/notes.txt`,
+    ]) {
+      expect(subject.evaluate(write(path)).decision, path).toBe('ask')
+      expect(subject.evaluate(write(path, 'edit')).decision, path).toBe('ask')
+    }
+    expect(subject.evaluate(write(join(project, 'src', 'a.ts'))).decision).toBe('allow')
+    expect(subject.evaluate(read(join(outside, 'notes.txt'))).decision).toBe('allow')
+  })
+
+  it('allows a directory of the writable roots, and what lies below it', async () => {
+    const subject = await engine('yolo')
+    for (const path of [join(scratch, 'a.txt'), join(scratch, 'new', 'deep', 'a.txt')]) {
+      expect(subject.evaluate(write(path)).decision, path).toBe('allow')
+    }
+  })
+
+  it('judges a link by where it leads', async () => {
+    symlinkSync(outside, join(project, 'link-out'))
+    symlinkSync(outside, join(scratch, 'link-out'))
+    symlinkSync(scratch, join(project, 'link-scratch'))
+    symlinkSync(scratch, join(outside, 'link-scratch'))
+    const subject = await engine('yolo')
+    expect(subject.evaluate(write(join(project, 'link-out', 'a.txt'))).decision).toBe('ask')
+    expect(subject.evaluate(write(join(scratch, 'link-out', 'a.txt'))).decision).toBe('ask')
+    expect(subject.evaluate(write(join(project, 'link-scratch', 'a.txt'))).decision).toBe('allow')
+    // The write lands in the writable root, as it would for a command in the sandbox.
+    expect(subject.evaluate(write(join(outside, 'link-scratch', 'a.txt'))).decision).toBe('allow')
+  })
+
+  it('follows a writable root whose link is pointed elsewhere later', async () => {
+    const other = join(root, 'other')
+    mkdirSync(other)
+    symlinkSync(scratch, join(root, 'alias'))
+    const subject = await engine('yolo', [], [join(root, 'alias')])
+    expect(subject.evaluate(write(join(scratch, 'a.txt'))).decision).toBe('allow')
+
+    rmSync(join(root, 'alias'))
+    symlinkSync(other, join(root, 'alias'))
+    expect(subject.evaluate(write(join(scratch, 'a.txt'))).decision).toBe('ask')
+    expect(subject.evaluate(write(join(other, 'a.txt'))).decision).toBe('allow')
+  })
+
+  it('grants only the directory the sandbox binds for a root with a link before `..`', async () => {
+    const deep = join(outside, 'deep')
+    mkdirSync(deep)
+    mkdirSync(join(outside, 'x'))
+    mkdirSync(join(root, 'x'))
+    symlinkSync(deep, join(root, 'into'))
+    // Normalised first, as the sandbox does: <root>/x, not <outside>/x next to the link's target.
+    const subject = await engine('yolo', [], [`${root}/into/../x`])
+    expect(subject.evaluate(write(join(root, 'x', 'a.txt'))).decision).toBe('allow')
+    expect(subject.evaluate(write(join(outside, 'x', 'a.txt'))).decision).toBe('ask')
+  })
+
+  it('ignores a writable root that is not a directory', async () => {
+    writeFileSync(join(outside, 'file'), '')
+    const subject = await engine('yolo', [], [join(outside, 'file'), join(outside, 'missing')])
+    expect(subject.evaluate(write(join(outside, 'file'))).decision).toBe('ask')
+    expect(subject.evaluate(write(join(outside, 'missing', 'a.txt'))).decision).toBe('ask')
+  })
+
+  it('finds a writable root that was named through a link', async () => {
+    symlinkSync(scratch, join(root, 'alias'))
+    const subject = await engine('yolo', [], [join(root, 'alias')])
+    expect(subject.evaluate(write(join(root, 'alias', 'a.txt'))).decision).toBe('allow')
+    expect(subject.evaluate(write(join(scratch, 'a.txt'))).decision).toBe('allow')
+  })
+
+  it('ignores a writable root that is not an absolute path', async () => {
+    const subject = await engine('yolo', [], ['../outside', 'outside', '~', ''])
+    expect(subject.evaluate(write(join(outside, 'a.txt'))).decision).toBe('ask')
+    expect(subject.evaluate(write(join(userHome, 'a.txt'))).decision).toBe('ask')
+  })
+
+  it('keeps the hard floors inside a writable root', async () => {
+    const subject = await engine('yolo', [], [userHome, root])
+    expect(subject.evaluate(write(join(userHome, 'a.txt'))).decision).toBe('allow')
+    for (const path of [
+      join(home, 'config.yaml'),
+      join(userHome, '.ssh', 'authorized_keys'),
+      join(project, '.wanli', 'config.yaml'),
+    ]) {
+      expect(subject.evaluate(write(path)), path).toMatchObject({
+        decision: 'deny',
+        hardFloor: true,
+      })
+    }
+  })
+
+  it('does not let a writable root loosen the other modes', async () => {
+    for (const [mode, decision] of [
+      ['default', 'ask'],
+      ['accept-edits', 'ask'],
+      ['read-only', 'deny'],
+    ] as const) {
+      const subject = await engine(mode)
+      expect(subject.evaluate(write(join(scratch, 'a.txt'))).decision, mode).toBe(decision)
+    }
+  })
+
+  it('lets an allow rule of the configuration answer the question', async () => {
+    const subject = await engine('yolo', [
+      { action: 'allow', kind: 'write', match: `${outside}/**` },
+    ])
+    expect(subject.evaluate(write(join(outside, 'a.txt'))).decision).toBe('allow')
+    expect(subject.evaluate(write(join(userHome, 'a.txt'))).decision).toBe('ask')
+  })
+
+  it('lets a remembered answer cover exactly the file it was given for', async () => {
+    const subject = await engine('yolo')
+    await subject.remember(write(join(outside, 'a.txt')), 'allow', 'project')
+    for (const each of [subject, await engine('yolo')]) {
+      expect(each.evaluate(write(join(outside, 'a.txt')))).toMatchObject({
+        decision: 'allow',
+        answered: true,
+      })
+      expect(each.evaluate(write(join(outside, 'b.txt'))).decision).toBe('ask')
+    }
+  })
+
+  it('leaves the redirections of a command to the sandbox', async () => {
+    const subject = await engine('yolo')
+    expect(subject.evaluate(exec(`echo x > ${outside}/a.txt`)).decision).toBe('allow')
+    expect(subject.evaluate(exec(`npm test > ${outside}/test.log 2>&1`)).decision).toBe('allow')
+    expect(subject.evaluate(exec(`echo x > ${home}/config.yaml`)).hardFloor).toBe(true)
   })
 })
 
