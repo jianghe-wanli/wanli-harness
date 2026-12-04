@@ -516,6 +516,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
         event.message.role === 'user' &&
         event.message.content.startsWith(UNDO_NOTE_HEAD))
     if (turn && !undoing && event.ts > turn.lastTs) turn.lastTs = event.ts
+    if (!undoing) restored = undefined
     switch (event.type) {
       case 'checkpoint':
         if (event.turnStart) checkpoint = { seq: event.seq, ts: event.ts }
@@ -660,8 +661,8 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
           }
         }
         const t = current(event.ts)
-        // Going back several turns is logged as one restore per turn; it is told once.
-        if (previous?.type !== 'restore' || restored === undefined) {
+        // Going back several turns is logged as one restore per turn, each with its note; it is told once.
+        if (restored === undefined) {
           restored = { key: key(t), files: new Set(), turns: 0 }
           t.items.push({ kind: 'notice', key: restored.key, tone: 'info', text: '' })
         }

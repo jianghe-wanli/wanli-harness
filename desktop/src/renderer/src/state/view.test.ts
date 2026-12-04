@@ -69,10 +69,13 @@ test('going back several turns is told once, with every file and the turn it wen
     [4, checkpoint('c')],
     [4, user('three')],
     [5, assistant('ok')],
-    [9, { type: 'restore', checkpointSeq: 6, files: [] }],
-    [9, { type: 'restore', checkpointSeq: 3, files: ['a.py', 'b.py'] }],
+    [9, { type: 'restore', checkpointSeq: 6, files: ['c.py'] }],
+    [9, user(UNDO_NOTE)],
+    [9, { type: 'restore', checkpointSeq: 3, files: [] }],
+    [9, { type: 'restore', checkpointSeq: 0, files: ['a.py', 'c.py'] }],
+    [9, user(UNDO_NOTE)],
   ])
-  expect(notices(events)).toEqual(['已把 2 个文件恢复到回合 2 之前：a.py、b.py'])
+  expect(notices(events)).toEqual(['已把 2 个文件恢复到回合 1 之前：c.py、a.py'])
 })
 
 test('undoing one turn is told as before', () => {
