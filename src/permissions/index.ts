@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import picomatch from 'picomatch'
@@ -32,6 +33,7 @@ import {
   expandHome,
   isUnder,
   pathForms,
+  resolveReal,
   withoutWindowsAliases,
 } from './paths.ts'
 import {
@@ -298,6 +300,14 @@ function commandGlob(pattern: string): (text: string) => boolean {
 }
 
 /** Rule-based allow/ask/deny engine. See docs/architecture.md#permissions. */
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 export async function createPermissionEngine(
   options: PermissionEngineOptions,
 ): Promise<RuleBasedPermissionEngine> {
@@ -326,10 +336,18 @@ export async function createPermissionEngine(
   }
   const insideProject = (paths: readonly string[]): boolean =>
     paths.every((path) => projectRoots.some((root) => isUnder(path, root)))
-  const writableRoots = (options.writableRoots ?? [])
-    .filter((root) => typeof root === 'string' && isAbsolute(root) && !isNetworkPath(root))
-    .flatMap((root) => allPathForms(root, userHome, projectRoot))
-    .filter((root) => !isNetworkPath(root))
+  const configuredRoots = (options.writableRoots ?? []).filter(
+    (root) => typeof root === 'string' && isAbsolute(root) && !isNetworkPath(root),
+  )
+  /**
+   * The directories the sandbox would bind writable right now: each root
+   * normalised, then resolved, and only when it is a directory. Resolved on
+   * every decision, as the sandbox does for every command.
+   */
+  const writableRoots = (): string[] =>
+    configuredRoots
+      .map((root) => resolveReal(resolve(root)))
+      .filter((root) => !isNetworkPath(root) && isDirectory(root))
 
   const rules = options.config.rules.map(compileRule)
   const answers: RememberedAnswer[] = await loadAnswers(rememberedFile)
@@ -607,7 +625,9 @@ export async function createPermissionEngine(
     if (kind === 'write') {
       if (inside) return 'write-project'
       if (byCommand) return 'exec-write-outside'
-      const granted = writableRoots.some((root) => isUnder(path, root))
+      // Where the write lands decides, as it does for a command in the sandbox.
+      const real = resolveReal(path)
+      const granted = !isNetworkPath(real) && writableRoots().some((root) => isUnder(real, root))
       return granted ? 'write-writable-root' : 'write-outside'
     }
     if (isSensitive(path)) return 'read-sensitive'

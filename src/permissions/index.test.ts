@@ -192,8 +192,40 @@ describe('writing outside the project in yolo mode', () => {
     expect(subject.evaluate(write(join(project, 'link-out', 'a.txt'))).decision).toBe('ask')
     expect(subject.evaluate(write(join(scratch, 'link-out', 'a.txt'))).decision).toBe('ask')
     expect(subject.evaluate(write(join(project, 'link-scratch', 'a.txt'))).decision).toBe('allow')
-    // The link itself lies where nobody said tools may write.
-    expect(subject.evaluate(write(join(outside, 'link-scratch', 'a.txt'))).decision).toBe('ask')
+    // The write lands in the writable root, as it would for a command in the sandbox.
+    expect(subject.evaluate(write(join(outside, 'link-scratch', 'a.txt'))).decision).toBe('allow')
+  })
+
+  it('follows a writable root whose link is pointed elsewhere later', async () => {
+    const other = join(root, 'other')
+    mkdirSync(other)
+    symlinkSync(scratch, join(root, 'alias'))
+    const subject = await engine('yolo', [], [join(root, 'alias')])
+    expect(subject.evaluate(write(join(scratch, 'a.txt'))).decision).toBe('allow')
+
+    rmSync(join(root, 'alias'))
+    symlinkSync(other, join(root, 'alias'))
+    expect(subject.evaluate(write(join(scratch, 'a.txt'))).decision).toBe('ask')
+    expect(subject.evaluate(write(join(other, 'a.txt'))).decision).toBe('allow')
+  })
+
+  it('grants only the directory the sandbox binds for a root with a link before `..`', async () => {
+    const deep = join(outside, 'deep')
+    mkdirSync(deep)
+    mkdirSync(join(outside, 'x'))
+    mkdirSync(join(root, 'x'))
+    symlinkSync(deep, join(root, 'into'))
+    // Normalised first, as the sandbox does: <root>/x, not <outside>/x next to the link's target.
+    const subject = await engine('yolo', [], [`${root}/into/../x`])
+    expect(subject.evaluate(write(join(root, 'x', 'a.txt'))).decision).toBe('allow')
+    expect(subject.evaluate(write(join(outside, 'x', 'a.txt'))).decision).toBe('ask')
+  })
+
+  it('ignores a writable root that is not a directory', async () => {
+    writeFileSync(join(outside, 'file'), '')
+    const subject = await engine('yolo', [], [join(outside, 'file'), join(outside, 'missing')])
+    expect(subject.evaluate(write(join(outside, 'file'))).decision).toBe('ask')
+    expect(subject.evaluate(write(join(outside, 'missing', 'a.txt'))).decision).toBe('ask')
   })
 
   it('finds a writable root that was named through a link', async () => {
@@ -258,7 +290,7 @@ describe('writing outside the project in yolo mode', () => {
   it('leaves the redirections of a command to the sandbox', async () => {
     const subject = await engine('yolo')
     expect(subject.evaluate(exec(`echo x > ${outside}/a.txt`)).decision).toBe('allow')
-    expect(subject.evaluate(exec('npm test > /tmp/wanli-test.log 2>&1')).decision).toBe('allow')
+    expect(subject.evaluate(exec(`npm test > ${outside}/test.log 2>&1`)).decision).toBe('allow')
     expect(subject.evaluate(exec(`echo x > ${home}/config.yaml`)).hardFloor).toBe(true)
   })
 })
