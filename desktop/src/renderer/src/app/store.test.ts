@@ -156,6 +156,21 @@ test('allow for the session is not asked again; allow for the project carries to
   expect(rows(store).find((r) => r.kind === 'edit')?.state).toBe('done')
 })
 
+test('a write waiting for approval brings the diff tab up; a command waiting does not', async () => {
+  const { store } = await open()
+  store.set({ pane: false, paneTab: 'usage' })
+  const turn = store.send(BUG)
+  await until(() => view(store).approval?.request.kind === 'exec')
+  expect(store.state).toMatchObject({ pane: false, paneTab: 'usage' })
+
+  await answerNext(store, { decision: 'allow' })
+  await until(() => view(store).approval?.request.kind === 'write')
+  expect(store.state).toMatchObject({ pane: true, paneTab: 'diff', terminal: false })
+
+  await store.abort()
+  await turn
+})
+
 test('abort withdraws the pending approval and ends the turn as stopped', async () => {
   const { store } = await open()
   const turn = store.send(BUG)

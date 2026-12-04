@@ -94,7 +94,7 @@ export interface TurnView {
   /** `seq` of the checkpoint taken before the turn, when there is one. */
   checkpointSeq?: number
   undone: boolean
-  /** True for the turn `session/undo` would undo next. */
+  /** True for the turn `session/undo` would undo next, when it may have changed a file. */
   undoable: boolean
   /** `uptoSeq` of a `session/fork` that keeps everything before this turn; absent for a turn the log does not start. */
   forkSeq?: number
@@ -440,6 +440,12 @@ function pendingFile(request: PermissionRequest, root: string): FileChange | und
   }
 }
 
+const CHANGING: ReadonlySet<ToolKind> = new Set(['bash', 'edit', 'write', 'task', 'mcp'])
+
+function mayHaveChanged(turn: Draft): boolean {
+  return turn.files.length > 0 || [...turn.rows.values()].some((row) => CHANGING.has(row.kind))
+}
+
 interface Draft extends TurnView {
   rows: Map<string, ToolRow>
   lastTs: string
@@ -764,7 +770,8 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
   const undoTarget = info.checkpoints
     ? active.findLast((t) => t.checkpointSeq !== undefined)
     : undefined
-  if (undoTarget && !live.running) undoTarget.undoable = true
+  // `/undo` still reaches a turn that only read; the button is for a turn that may have changed a file.
+  if (undoTarget && !live.running) undoTarget.undoable = mayHaveChanged(undoTarget)
   // Going back to before a turn undoes it and every later one: each needs its checkpoint.
   let restorable = info.checkpoints
   for (let i = turns.length - 1; i >= 0; i--) {
