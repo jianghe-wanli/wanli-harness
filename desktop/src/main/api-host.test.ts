@@ -41,6 +41,7 @@ function setup() {
       disconnect: vi.fn(async () => {}),
       disconnectProject: vi.fn(async () => {}),
       listSessions: vi.fn(async () => []),
+      memory: vi.fn(async () => ({ scopes: [] })),
     },
     pickFolder: vi.fn(async (): Promise<string | undefined> => '/home/me/cart'),
     confirmNativeSandbox: vi.fn(async (_notice: string): Promise<boolean> => true),
@@ -65,6 +66,7 @@ describe('createApiHost', () => {
       addProject: true,
       removeProject: true,
       listSessions: true,
+      memory: true,
       connect: true,
       request: true,
       answer: true,
@@ -166,6 +168,11 @@ describe('createApiHost', () => {
     })
     await host('listSessions', [ID])
     expect(options.connections.listSessions).toHaveBeenCalledWith(ID)
+    expect(await host('memory', [ID, 'memory/list', {}])).toEqual({
+      ok: true,
+      value: { scopes: [] },
+    })
+    expect(options.connections.memory).toHaveBeenCalledWith(ID, 'memory/list', {})
     expect(await host('connect', [{ projectId: ID }])).toEqual({ ok: true, value: 'connection' })
     await host('request', [ID, 'turn/run', { input: 'x' }])
     expect(options.connections.request).toHaveBeenCalledWith(ID, 'turn/run', { input: 'x' })

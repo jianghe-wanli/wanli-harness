@@ -337,7 +337,7 @@ src/testing/      测试用内存替身
 
 ### memory
 
-长期记忆的 CLI 阶段（#35 Phase 1）。`createMemoryStore({ home, projectStateDir }): MemoryStore`、`createMemoryTool(store): Tool`。桌面端的记忆管理是 Phase 2，不在这里。
+长期记忆的 CLI 阶段（#35 Phase 1）。`createMemoryStore({ home, projectStateDir }): MemoryStore`、`createMemoryTool(store): Tool`。桌面端的记忆管理（Phase 2）通过协议的 `memory/*` 请求用同一个 store，见「server」和「desktop-renderer」。
 
 - **存储**：纯 Markdown 文件，都在仓库之外。用户级 `<home>/memory/`，项目级 `<projectStateDir>/memory/`；各有一个 `MEMORY.md`（每个新会话都会看到）和 `topics/<slug>.md`（按需读取，slug 是小写字母、数字和 `-`，最长 64）。目录 0700、文件 0600。没有向量库、嵌入、同步，也没有后台的自动提取。
 - **预算**是模块里的常量，配置（包括项目配置）改不了：用户级 `MEMORY.md` 60 行 / 约 1000 token，项目级 100 行 / 约 1500 token；系统提示里每个范围最多列 30 个主题，每条描述（主题文件第一行）120 字符；整段记忆约 2500 token；主题文件 32 KiB。写入超出预算时拒绝并告诉模型怎么办；手工改出来的超限文件在进系统提示时截断并给出警告。
@@ -389,6 +389,7 @@ src/testing/      测试用内存替身
 - `Approver` 把 `ask` 变成 `approval/ask` 请求并等回应；回合中止时发 `approval/cancelled`，界面断开（stdin 结束）时按拒绝处理、中止回合、关闭会话和 MCP 后退出。
 - `session/appended`：每次循环事件之后以及每个请求回应之前，把会话里新追加的事件发出去，顺序和 `seq` 一致，不重不漏。
 - `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
+- `memory/list`、`memory/read`、`memory/write`、`memory/delete`（`src/server/memory.ts`）：界面替用户查看和修改长期记忆，等同于 CLI 的 `/memory`，是用户自己的动作，所以不经过模型的审批。只需要 `initialize`，不需要打开会话；参数只有 `scope`（`user`/`project`）和可选的 `topic`，没有路径，未知字段一律拒绝；读写全部交给 `MemoryStore`（主题名校验、预算、凭据检查、不跟随符号链接都在那里）。`memory/read` 带回内容的 SHA-256 作为 `revision`，写和删可以带 `ifRevision`，对不上就回 `memory_conflict`、不动文件。这些请求不往任何会话日志里写东西，也不改变已打开会话的系统提示：改动只对之后新开的会话生效，而新会话看到的记忆照旧记在它自己的系统消息里（模型可见 ⟺ 已记录不变）。
 - `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
 - stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
 - 测试用 `src/testing` 的替身和内存流，覆盖每个方法、审批往返、中止、断开、坏输入。
@@ -443,6 +444,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - 必须有的界面：按项目分组的会话侧栏和状态标记；新会话页；对话流（Markdown 渲染、流式输出、思考内容折叠、工具调用折叠成一行摘要可展开、子 agent 卡片）；输入区和它下面一行（项目、权限模式、沙箱状态、上下文占用、模型）；停靠在输入区位置的批准提示（拒绝并附反馈、允许一次、本会话始终允许、本项目始终允许，含键盘操作）；右侧审阅面板的改动（diff）、快照（恢复即 `session/undo`）；对话流里每个回合的「回到这一回合之前」（`session/fork`：确认框里选回退即恢复文件并分叉，或只分叉对话；文件无法恢复时只提供分叉并说明原因；确认后打开新会话，原会话留在侧栏）、用量三个页签和 MCP 状态；设置（接口地址、模型、密钥、主题、权限模式）；环境不满足时的引导页；出错和连接断开的提示。
 - 权限模式切换：没有回合在跑时，断开并以新模式重新连接同一会话。
 - 计划模式：输入区的模式选择器和 Shift+Tab 里多一项「计划」（`/plan` 也可以）。它以 `read-only` 重新连接会话并记住原来的模式，说明文字和 CLI 用同一份（`desktop/src/renderer/src/state/plan.ts`，CLI 的测试核对两边一字不差），同样拼在下一条用户消息末尾；对话里只显示用户输入的部分和一行模式变化的标记。模型给出计划后输入区上方出现「批准计划并执行」（`/go`），它以原来的模式重新连接并发出批准的一回合；「退出计划模式」不批准直接回到原来的模式。打开一个日志停在计划模式的会话时，界面以 `read-only` 重新连接它。
+- 长期记忆：侧栏的「记忆」打开一个对话框，列出用户级和当前项目的项目级记忆（`MEMORY.md` 和主题文件），可以查看、编辑、新建主题、删除。渲染进程只调用 `window.wanli.memory(projectId, method, params)`；主进程校验参数后为这个项目起一个只做 `initialize` 的内核进程转发请求，渲染进程和主进程都不直接读写记忆文件。内容只放在文本框里，不当作 Markdown 渲染；保存和删除带上读到时的 `revision`，文件在此期间被改过就不覆盖并说明原因。模型的 `memory` 工具要写记忆时仍然走原有的审批卡片，卡片标明是用户级还是项目级记忆；用户级记忆的卡片没有「本会话/本项目始终允许」，因为内核不接受对它的长期许可。
 - 模型输出和工具输出是不可信内容：Markdown 渲染不得执行脚本或加载远程资源，链接不在应用内打开。
 - 浏览器预览：`npm run dev:web` 之类的方式用一个假的 `window.wanli`（内置与设计稿相同的场景数据）在普通浏览器里跑起整个界面，供开发和截图比对。
 

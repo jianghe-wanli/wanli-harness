@@ -29,7 +29,13 @@ export interface ApiHostOptions {
   }
   connections: Pick<
     ConnectionManager,
-    'connect' | 'request' | 'answer' | 'disconnect' | 'disconnectProject' | 'listSessions'
+    | 'connect'
+    | 'request'
+    | 'answer'
+    | 'disconnect'
+    | 'disconnectProject'
+    | 'listSessions'
+    | 'memory'
   >
   /** Shows the folder picker; `undefined` when dismissed. */
   pickFolder(): Promise<string | undefined>
@@ -109,6 +115,7 @@ export function createApiHost(
       store.removeProject(id)
     },
     listSessions: ([projectId]) => connections.listSessions(projectId),
+    memory: ([projectId, method, params]) => connections.memory(projectId, method, params),
     connect: ([input]) => connections.connect(input),
     request: ([connectionId, method, params]) => connections.request(connectionId, method, params),
     answer: ([connectionId, requestId, result]) =>

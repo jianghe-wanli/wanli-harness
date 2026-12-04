@@ -27,6 +27,23 @@ chosen but cannot start, the status bar and a banner give the reason,
 commands are refused rather than run unconfined, and the banner offers
 switching back to WSL2. Nothing switches engines on its own.
 
+## Long-term memory
+
+"记忆" in the sidebar shows the user-level memory and the memory of one
+project: `MEMORY.md` and the topic files of each. Files can be read,
+edited, created and deleted there; a change applies to sessions started
+afterwards. The renderer has no file access: it calls
+`window.wanli.memory`, the main process validates the request and passes
+it to a `wanli serve` process of that project (`memory/list`,
+`memory/read`, `memory/write`, `memory/delete`), and the kernel's memory
+store does the work, with the same limits and checks as the CLI's
+`/memory`. Content is shown as plain text, never rendered. A save or delete
+is refused when the file changed since it was loaded.
+
+When the model wants to change memory, the usual approval card appears and
+says which scope and file it is about. For user-level memory the card has
+no "always allow" buttons: the kernel asks for it every time.
+
 ## Layout and ownership
 
 ```

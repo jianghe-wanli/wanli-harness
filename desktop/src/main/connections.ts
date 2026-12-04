@@ -22,6 +22,7 @@ import { ProtocolClient, ProtocolRequestError } from './protocol-client.ts'
 import {
   checkApprovalAnswer,
   checkConnectInput,
+  checkMemoryRequest,
   checkId,
   checkRequest,
   checkRequestId,
@@ -152,6 +153,28 @@ export class ConnectionManager {
         throw new DesktopError('invalid_message', 'Wanli 进程返回的会话列表格式不对。')
       }
       return sessions as SessionSummary[]
+    } catch (error) {
+      throw displayable(error)
+    } finally {
+      await this.#discard(client)
+    }
+  }
+
+  /**
+   * One memory request of the user, answered by a process started for it in
+   * the project: it opens no session, so it neither needs nor disturbs a
+   * connection, and the files are only ever touched by the kernel.
+   */
+  async memory(projectId: unknown, method: unknown, params: unknown): Promise<unknown> {
+    const id = checkId(projectId, 'project id')
+    const checked = checkMemoryRequest(method, params)
+    const { client } = await this.#start(id, undefined, undefined)
+    try {
+      const result = await client.request(checked.method, checked.params, this.#timeouts.controlMs)
+      if (!isRecord(result)) {
+        throw new DesktopError('invalid_message', 'Wanli 进程返回的记忆内容格式不对。')
+      }
+      return result
     } catch (error) {
       throw displayable(error)
     } finally {
@@ -353,6 +376,15 @@ function checkOpened(value: unknown): { session: SessionSummary; events: Session
 /** Errors leave the main process as messages; make each one say something a person can act on. */
 function displayable(error: unknown): Error {
   if (error instanceof ProtocolRequestError) {
+    if (error.code === 'unknown_method') {
+      return new DesktopError(error.code, '内核的版本太旧，不支持这个功能，请更新 Wanli。')
+    }
+    if (error.code === 'memory_conflict') {
+      return new DesktopError(
+        error.code,
+        '这个文件在你编辑期间被改动或删除了（可能是模型或另一个窗口）。没有保存，请重新载入后再改。',
+      )
+    }
     if (error.code === 'session_locked') {
       return new DesktopError(
         error.code,

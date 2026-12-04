@@ -10,7 +10,12 @@ import type {
   SettingsPatch,
 } from '../../../shared/api.ts'
 import type { PermissionMode } from '../../../../../src/core/config.ts'
-import type { ServerInfo, SessionSummary } from '../../../../../src/core/protocol.ts'
+import type {
+  MemoryScopeInfo,
+  MemoryScopeName,
+  ServerInfo,
+  SessionSummary,
+} from '../../../../../src/core/protocol.ts'
 import type { ApprovalAnswer } from '../../../../../src/core/types.ts'
 import {
   messageAction,
@@ -20,6 +25,7 @@ import {
   type SessionState,
 } from '../state/reduce.ts'
 import { modeAfterPlan, planLogged, planNote, planProposed, withPlanNote } from '../state/plan.ts'
+import { isTopicName } from '../state/memory.ts'
 import type { Snapshot } from '../state/view.ts'
 
 export const MODES: PermissionMode[] = ['read-only', 'default', 'accept-edits', 'yolo']
@@ -65,6 +71,33 @@ export interface RewindConfirm {
   turns: number
 }
 
+export interface MemoryTarget {
+  scope: MemoryScopeName
+  /** Absent for `MEMORY.md`. */
+  topic?: string
+}
+
+/** The memory panel: the files of the user and of one project, and the one being edited. */
+export interface MemoryPanel {
+  projectId: string
+  /** Absent until the first list arrived. */
+  scopes?: MemoryScopeInfo[]
+  loading: boolean
+  /** Why the list could not be loaded. */
+  error?: string
+  selected?: MemoryTarget
+  /** The selected file as the kernel last returned it; `content` is null for a file that does not exist. */
+  file?: { content: string | null; revision: string | null }
+  /** What the text box holds, once it differs from `file`. */
+  draft?: string
+  /** A request about the selected file is under way. */
+  busy?: 'read' | 'write' | 'delete'
+  /** Why the last read, save or delete failed, as the kernel said it. */
+  fileError?: string
+  /** The delete button was pressed once; the next press deletes. */
+  confirmDelete?: boolean
+}
+
 export interface AppState {
   boot: 'loading' | 'ready' | 'failed'
   bootError?: string
@@ -102,6 +135,7 @@ export interface AppState {
   nativeNotice?: boolean
   nativeBusy?: boolean
   searchOpen: boolean
+  memory?: MemoryPanel
   undoConfirm?: UndoConfirm
   rewindConfirm?: RewindConfirm
   toast?: string
@@ -779,6 +813,194 @@ export class Store {
     } catch (error) {
       this.toast(`保存失败：${messageOf(error)}`)
       return false
+    }
+  }
+
+  // ───────── long-term memory ─────────
+
+  /** Opens the memory panel for a project and shows its `MEMORY.md` of the user scope first. */
+  async openMemory(projectId = this.memoryProject()): Promise<void> {
+    if (projectId === undefined) {
+      this.toast('先添加一个项目')
+      return
+    }
+    if (this.memoryDirty()) {
+      this.toast('有未保存的改动：先保存或放弃')
+      return
+    }
+    this.set({ memory: { projectId, loading: true }, popover: undefined })
+    await this.refreshMemory()
+    const panel = this.state.memory
+    if (panel?.projectId === projectId && panel.scopes && !panel.selected) {
+      await this.selectMemory({ scope: 'user' })
+    }
+  }
+
+  private memoryProject(): string | undefined {
+    return this.current()?.projectId ?? this.state.projectId ?? this.state.projects[0]?.id
+  }
+
+  /** False while there are unsaved edits; the panel then stays as it is. */
+  closeMemory(): boolean {
+    if (this.memoryDirty()) {
+      this.toast('有未保存的改动：先保存或放弃')
+      return false
+    }
+    this.set({ memory: undefined })
+    return true
+  }
+
+  memoryDirty(): boolean {
+    const panel = this.state.memory
+    return panel?.draft !== undefined && panel.draft !== (panel.file?.content ?? '')
+  }
+
+  /**
+   * Applies the answer of a request to the panel as it is now. An answer about
+   * a file is dropped when another file was selected or the panel was closed
+   * meanwhile; one about the list only needs the same project.
+   */
+  private patchMemory(panel: MemoryPanel, patch: Partial<MemoryPanel>, list = false): boolean {
+    const now = this.state.memory
+    if (!now || now.projectId !== panel.projectId) return false
+    if (!list && now.selected !== panel.selected) return false
+    const next = { ...now, ...patch }
+    for (const key of Object.keys(patch) as (keyof MemoryPanel)[]) {
+      if (patch[key] === undefined) delete next[key]
+    }
+    this.set({ memory: next })
+    return true
+  }
+
+  async refreshMemory(): Promise<void> {
+    const panel = this.state.memory
+    if (!panel) return
+    this.patchMemory(panel, { loading: true }, true)
+    try {
+      const { scopes } = await this.api.memory(panel.projectId, 'memory/list', {})
+      this.patchMemory(panel, { scopes, loading: false, error: undefined }, true)
+    } catch (error) {
+      this.patchMemory(panel, { loading: false, error: messageOf(error) }, true)
+    }
+  }
+
+  async selectMemory(target: MemoryTarget): Promise<void> {
+    let panel = this.state.memory
+    if (!panel || panel.busy === 'write' || panel.busy === 'delete') return
+    if (this.memoryDirty()) {
+      this.toast('有未保存的改动：先保存或放弃')
+      return
+    }
+    panel = { projectId: panel.projectId, loading: panel.loading, selected: target, busy: 'read' }
+    if (this.state.memory?.scopes) panel.scopes = this.state.memory.scopes
+    this.set({ memory: panel })
+    try {
+      const file = await this.api.memory(panel.projectId, 'memory/read', target)
+      this.patchMemory(panel, { file, busy: undefined })
+    } catch (error) {
+      this.patchMemory(panel, { busy: undefined, fileError: messageOf(error) })
+    }
+  }
+
+  /** Starts a topic file that exists only once it is saved. */
+  newMemoryTopic(scope: MemoryScopeName, name: string): boolean {
+    const panel = this.state.memory
+    const topic = name.trim()
+    if (!panel || panel.busy) return false
+    if (!isTopicName(topic)) {
+      this.toast('主题名只能用小写字母、数字和连字符，以字母或数字开头')
+      return false
+    }
+    if (this.memoryDirty()) {
+      this.toast('有未保存的改动：先保存或放弃')
+      return false
+    }
+    if (panel.scopes?.find((s) => s.scope === scope)?.topics.some((t) => t.slug === topic)) {
+      void this.selectMemory({ scope, topic })
+      return true
+    }
+    const next: MemoryPanel = {
+      projectId: panel.projectId,
+      loading: panel.loading,
+      selected: { scope, topic },
+      file: { content: null, revision: null },
+      draft: `# ${topic}\n\n`,
+    }
+    if (panel.scopes) next.scopes = panel.scopes
+    this.set({ memory: next })
+    return true
+  }
+
+  setMemoryDraft(text: string): void {
+    const panel = this.state.memory
+    if (!panel?.file || panel.busy) return
+    this.patchMemory(panel, { draft: text, confirmDelete: undefined })
+  }
+
+  discardMemoryDraft(): void {
+    const panel = this.state.memory
+    if (!panel || panel.busy) return
+    this.patchMemory(panel, { draft: undefined, fileError: undefined, confirmDelete: undefined })
+  }
+
+  discardDeleteConfirm(): void {
+    const panel = this.state.memory
+    if (panel?.confirmDelete) this.patchMemory(panel, { confirmDelete: undefined })
+  }
+
+  /** Saves the text box as the whole file, unless the file changed since it was loaded. */
+  async saveMemory(): Promise<void> {
+    let panel = this.state.memory
+    if (!panel?.selected || !panel.file || panel.busy || !this.memoryDirty()) return
+    const content = panel.draft ?? ''
+    const { selected, file } = panel
+    panel = { ...panel, busy: 'write' }
+    delete panel.fileError
+    delete panel.confirmDelete
+    this.set({ memory: panel })
+    try {
+      await this.api.memory(panel.projectId, 'memory/write', {
+        ...selected,
+        content,
+        ifRevision: file.revision,
+      })
+      // Read back: the kernel may have normalised the text, and the list has new numbers.
+      const saved = await this.api.memory(panel.projectId, 'memory/read', selected)
+      if (!this.patchMemory(panel, { file: saved, draft: undefined, busy: undefined })) return
+      this.toast('已保存，新会话开始使用')
+      await this.refreshMemory()
+    } catch (error) {
+      this.patchMemory(panel, { busy: undefined, fileError: messageOf(error) })
+    }
+  }
+
+  /** The first call arms the button, the second deletes the selected file. */
+  async deleteMemory(): Promise<void> {
+    let panel = this.state.memory
+    if (!panel?.selected || !panel.file || panel.file.revision === null || panel.busy) return
+    if (!panel.confirmDelete) {
+      this.patchMemory(panel, { confirmDelete: true })
+      return
+    }
+    const { selected, file } = panel
+    panel = { ...panel, busy: 'delete' }
+    delete panel.fileError
+    delete panel.confirmDelete
+    this.set({ memory: panel })
+    try {
+      await this.api.memory(panel.projectId, 'memory/delete', {
+        ...selected,
+        ifRevision: file.revision,
+      })
+      const cleared: Partial<MemoryPanel> = { draft: undefined, busy: undefined }
+      if (selected.topic === undefined) cleared.file = { content: null, revision: null }
+      else Object.assign(cleared, { selected: undefined, file: undefined })
+      if (!this.patchMemory(panel, cleared)) return
+      this.toast('已删除，新会话不再包含它')
+      await this.refreshMemory()
+      if (selected.topic !== undefined) await this.selectMemory({ scope: selected.scope })
+    } catch (error) {
+      this.patchMemory(panel, { busy: undefined, fileError: messageOf(error) })
     }
   }
 

@@ -1,6 +1,6 @@
 import type { Project } from '../../../shared/api.ts'
 import type { AgentEvent, ToolCall, Usage } from '../../../../../src/core/types.ts'
-import { appendEvent, type FakeSession, type Step } from './fake.ts'
+import { appendEvent, type FakeMemoryFile, type FakeSession, type Step } from './fake.ts'
 import { PLAN_ON_NOTE, splitPlanNote, withPlanNote } from '../state/plan.ts'
 
 export const CART = '/home/me/code/cart'
@@ -461,6 +461,8 @@ function stub(id: string, projectId: string, title: string, at: number): FakeSes
 }
 
 export type ScenarioName =
+  | 'memory'
+  | 'memory-ask'
   | 'approval'
   | 'fetch'
   | 'new'
@@ -535,7 +537,74 @@ export function seed(scenario: ScenarioName, now: number): FakeSession[] {
   ]
 }
 
+/** Memory files of the mockups: a user-level index, and a project with an index and two topics. */
+export const MEMORY: FakeMemoryFile[] = [
+  {
+    scope: 'user',
+    content: [
+      '- 回答用中文，代码注释用英文',
+      '- 提交信息用祈使句，不超过 72 个字符',
+      '- 改动前先跑一遍测试，确认基线',
+    ].join('\n'),
+  },
+  {
+    scope: 'project',
+    projectId: 'p-cart',
+    content: [
+      '- 测试用 node --test，不用 jest',
+      '- 金额一律以分为单位的整数存储，显示时才转成元',
+      '- 折扣是百分比（10 表示九折），见 topics/discount-rules',
+      '- 发布流程见 topics/release',
+    ].join('\n'),
+  },
+  {
+    scope: 'project',
+    projectId: 'p-cart',
+    topic: 'discount-rules',
+    content: '# 折扣规则\n\n- 百分比折扣先于满减计算\n- 折后金额向下取整到分\n',
+  },
+  {
+    scope: 'project',
+    projectId: 'p-cart',
+    topic: 'release',
+    content: '# 发布流程\n\n1. npm test\n2. npm version patch\n3. git push --follow-tags\n',
+  },
+]
+
+const USER_MEMORY = '/home/me/.wanli/memory/MEMORY.md'
+
+/** A turn in which the model asks to add a line to the user's memory. */
+export function memoryTurn(): Step[] {
+  const content = `${MEMORY[0]?.content ?? ''}\n- 表格里的金额右对齐，保留两位小数\n`
+  const write = call('m-1', 'memory', { action: 'write', scope: 'user', content })
+  const preview = [
+    '@@ -1,3 +1,4 @@',
+    ' - 回答用中文，代码注释用英文',
+    ' - 提交信息用祈使句，不超过 72 个字符',
+    ' - 改动前先跑一遍测试，确认基线',
+    '+- 表格里的金额右对齐，保留两位小数',
+  ].join('\n')
+  return [
+    {
+      do: 'say',
+      text: '好的，我把这条偏好记到用户级记忆里，之后每个项目的新会话都会带上它。',
+      usage: u(3120, 96, 2048),
+      calls: [write],
+      ms: 900,
+    },
+    {
+      do: 'tool',
+      call: write,
+      result: `Saved user memory MEMORY.md (4 lines). It applies from the next session.\n${preview}`,
+      ms: 20,
+      needs: { kind: 'write', tool: 'memory', path: USER_MEMORY, preview },
+    },
+    { do: 'say', text: '已记下。这条从下一个新会话开始生效。', usage: u(3300, 30, 3072), ms: 400 },
+  ]
+}
+
 export function scriptFor(input: string, session: FakeSession): Step[] {
+  if (input.startsWith('记住：')) return memoryTurn()
   if (splitPlanNote(input).mark === 'approved') return percentTurn()
   if (input.startsWith('测试挂了')) return discountTurn()
   if (input.includes('Python 文档')) return fetchTurn()

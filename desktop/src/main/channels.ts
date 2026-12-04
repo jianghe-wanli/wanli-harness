@@ -17,6 +17,7 @@ export const API_METHODS = [
   'addProject',
   'removeProject',
   'listSessions',
+  'memory',
   'connect',
   'request',
   'answer',

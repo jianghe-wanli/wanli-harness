@@ -7,6 +7,7 @@ import type { SandboxEngine } from '../../../shared/api.ts'
 import { engineText, networkText, relativePath } from '../state/format.ts'
 import type { Approval } from '../state/view.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
+import { memoryAsk, SCOPE_NAME, type MemoryAsk } from '../state/memory.ts'
 import { Icon } from './icons.tsx'
 
 const SLASH = [
@@ -262,7 +263,15 @@ function Composer(props: {
 function describe(
   request: PermissionRequest,
   root: string,
+  memory: MemoryAsk | undefined,
 ): { verb: string; code: string; more?: string } {
+  if (memory !== undefined) {
+    const scope = memory.scope === undefined ? '' : `${SCOPE_NAME[memory.scope]} · `
+    return {
+      verb: request.kind === 'read' ? '读取长期记忆' : '修改长期记忆',
+      code: `${scope}${memory.file}`,
+    }
+  }
   switch (request.kind) {
     case 'read':
       return { verb: '读取', code: relativePath(request.path, root) }
@@ -288,8 +297,19 @@ function describe(
   }
 }
 
-function explain(request: PermissionRequest, mode: PermissionMode): string {
+function explain(
+  request: PermissionRequest,
+  mode: PermissionMode,
+  memory: MemoryAsk | undefined,
+): string {
   const where = `${MODE_TEXT[mode].chip}下，`
+  if (memory !== undefined && request.kind === 'write') {
+    const reach =
+      memory.scope === 'project'
+        ? '项目级记忆会写进这个项目之后每个新会话的开头。'
+        : '用户级记忆会写进之后所有项目每个新会话的开头，每次修改都要单独确认。'
+    return `Wanli 想改它跨会话记住的内容。${reach}改动内容见右侧，批准之前不会写入；当前会话不受影响。`
+  }
   switch (request.kind) {
     case 'write':
       return `${where}写入项目内的文件前需要你确认。改动内容见右侧，批准之前不会写入磁盘。`
@@ -311,7 +331,10 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
   const [sending, setSending] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const info = props.live.state.info
-  const text = describe(approval.request, info.projectRoot)
+  const memory = memoryAsk(approval.request, approval.verdict)
+  const text = describe(approval.request, info.projectRoot, memory)
+  // The kernel never keeps an allow for user memory; a button that promised it would lie.
+  const standing = memory === undefined || memory.scope === 'project'
 
   useEffect(() => {
     setFeedback('')
@@ -338,6 +361,7 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
         e.isComposing ||
         store.state.settingsOpen ||
         store.state.searchOpen ||
+        store.state.memory ||
         store.state.undoConfirm ||
         store.state.rewindConfirm ||
         store.state.popover
@@ -376,7 +400,7 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
         {props.waiting > 1 && <span className="ask-n">还有 {props.waiting - 1} 项等待</span>}
       </div>
       <div className="ask-p" title={approval.verdict.reason}>
-        {explain(approval.request, info.permissionMode)}
+        {explain(approval.request, info.permissionMode, memory)}
       </div>
       {text.more && <div className="ask-more">{text.more}</div>}
       <input
@@ -393,22 +417,26 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
           <kbd>{typed ? 'Enter' : 'Esc'}</kbd>
         </button>
         <span style={{ flex: 1 }} />
-        <button
-          type="button"
-          className="btn"
-          disabled={sending}
-          onClick={() => answer('allow', 'project')}
-        >
-          本项目始终允许
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={sending}
-          onClick={() => answer('allow', 'session')}
-        >
-          本会话始终允许
-        </button>
+        {standing && (
+          <>
+            <button
+              type="button"
+              className="btn"
+              disabled={sending}
+              onClick={() => answer('allow', 'project')}
+            >
+              本项目始终允许
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={sending}
+              onClick={() => answer('allow', 'session')}
+            >
+              本会话始终允许
+            </button>
+          </>
+        )}
         <button type="button" className="btn p" disabled={sending} onClick={() => answer('allow')}>
           允许一次{!typed && <kbd>Enter</kbd>}
         </button>

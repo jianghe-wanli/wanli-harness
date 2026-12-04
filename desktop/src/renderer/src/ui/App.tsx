@@ -14,6 +14,7 @@ import {
 } from './Dialogs.tsx'
 import { Dock, Home } from './Dock.tsx'
 import { Icon, Logo } from './icons.tsx'
+import { MemoryDialog } from './Memory.tsx'
 import { Pane } from './Pane.tsx'
 
 function sessionTitle(live: Live | undefined, fallback: string | undefined): string {
@@ -65,6 +66,10 @@ function Sidebar() {
             </>
           )}
         </span>
+      </button>
+      <button type="button" className="nav" onClick={() => void store.openMemory()}>
+        <Icon name="book" />
+        记忆
       </button>
       <div className="list">
         {app.projects.map((project) => {
@@ -467,6 +472,7 @@ export function App() {
       const modal = Boolean(
         store.state.settingsOpen ||
         store.state.searchOpen ||
+        store.state.memory ||
         store.state.undoConfirm ||
         store.state.rewindConfirm,
       )
@@ -520,6 +526,7 @@ export function App() {
       {app.settingsOpen && <SettingsDialog />}
       {app.nativeNotice && <NativeNoticeDialog />}
       {app.searchOpen && <SearchDialog />}
+      {app.memory && <MemoryDialog panel={app.memory} />}
       {app.undoConfirm && <UndoConfirmDialog confirm={app.undoConfirm} />}
       {app.rewindConfirm && <RewindConfirmDialog confirm={app.rewindConfirm} />}
       {app.toast && (

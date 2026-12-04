@@ -3,13 +3,20 @@ import type {
   ConnectionMessage,
   DesktopApi,
   EnvironmentStatus,
+  MemoryMethod,
   NativeSandboxState,
   SandboxEngine,
   Project,
   Settings,
 } from '../../../shared/api.ts'
 import type { PermissionMode } from '../../../../../src/core/config.ts'
-import type { ServerInfo, SessionSummary } from '../../../../../src/core/protocol.ts'
+import type {
+  ClientMethods,
+  MemoryScopeInfo,
+  MemoryScopeName,
+  ServerInfo,
+  SessionSummary,
+} from '../../../../../src/core/protocol.ts'
 import type {
   AgentEvent,
   ApprovalAnswer,
@@ -67,6 +74,18 @@ export interface FakeOptions {
   pace?: number
   /** The sandbox's network state, on top of the default (no network). */
   sandbox?: Partial<ServerInfo['sandbox']>
+  /** Memory files to start with. */
+  memory?: FakeMemoryFile[]
+  /** Makes every memory request fail, as a kernel without them does. */
+  memoryFailure?: string
+}
+
+export interface FakeMemoryFile {
+  scope: MemoryScopeName
+  /** Needed for the project scope. */
+  projectId?: string
+  topic?: string
+  content: string
 }
 
 export interface FakeControl {
@@ -76,6 +95,9 @@ export interface FakeControl {
   setPace(ms: number): void
   /** Everything the interface asked for, for tests. */
   calls: { method: string; params: unknown }[]
+  /** Changes a memory file the way the model or another window does, behind the interface's back. */
+  writeMemory(file: FakeMemoryFile): void
+  memoryFile(file: Omit<FakeMemoryFile, 'content'>): string | undefined
 }
 
 interface Conn {
@@ -281,12 +303,106 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
           ? `fetch:${request.host}`
           : `${request.kind}:${request.tool}`
 
+  // Long-term memory: what the kernel's store does, without files.
+  const BUDGET = { user: { lines: 60, tokens: 1000 }, project: { lines: 100, tokens: 1500 } }
+  const memory = new Map<string, { content: string; revision: string }>()
+  let revisions = 0
+  const memoryKey = (scope: MemoryScopeName, projectId: string, topic?: string): string =>
+    `${scope === 'user' ? 'user' : `project:${projectId}`}/${topic ?? ''}`
+  const putMemory = (file: FakeMemoryFile): string => {
+    const content = file.content.endsWith('\n') ? file.content : `${file.content}\n`
+    const revision = `r${++revisions}`
+    memory.set(memoryKey(file.scope, file.projectId ?? '', file.topic), { content, revision })
+    return revision
+  }
+  for (const file of options.memory ?? []) putMemory(file)
+  const linesOf = (text: string): number => text.replace(/\n$/, '').split('\n').length
+
+  const memoryRequest = (
+    projectId: string,
+    method: MemoryMethod,
+    params: ClientMethods[MemoryMethod]['params'],
+  ): unknown => {
+    if (options.memoryFailure !== undefined) throw new Error(options.memoryFailure)
+    if (method === 'memory/list') {
+      const scopes = (['user', 'project'] as const).map((scope): MemoryScopeInfo => {
+        const prefix = memoryKey(scope, projectId)
+        const index = memory.get(prefix)?.content
+        const lines = index === undefined ? 0 : linesOf(index)
+        return {
+          scope,
+          dir:
+            scope === 'user'
+              ? '/home/me/.wanli/memory'
+              : `/home/me/.wanli/projects/${projectId}/memory`,
+          index: index !== undefined,
+          indexLines: lines,
+          indexTokens: Math.ceil((index ?? '').length / 4),
+          budget: BUDGET[scope],
+          topics: [...memory.entries()]
+            .filter(([key]) => key.startsWith(prefix) && key !== prefix)
+            .map(([key, file]) => ({
+              slug: key.slice(prefix.length),
+              description: (file.content.split('\n')[0] ?? '').replace(/^#+\s*/, ''),
+              bytes: new TextEncoder().encode(file.content).length,
+            }))
+            .sort((a, b) => a.slug.localeCompare(b.slug)),
+          problems:
+            lines > BUDGET[scope].lines
+              ? [
+                  `MEMORY.md has ${lines} lines; the limit is ${BUDGET[scope].lines}. Only the first ${BUDGET[scope].lines} are loaded.`,
+                ]
+              : [],
+        }
+      })
+      return { scopes }
+    }
+    const { scope, topic } = params as ClientMethods['memory/read']['params']
+    const key = memoryKey(scope, projectId, topic)
+    const current = memory.get(key)
+    if (method === 'memory/read') {
+      return { content: current?.content ?? null, revision: current?.revision ?? null }
+    }
+    const { ifRevision } = params as ClientMethods['memory/delete']['params']
+    if (ifRevision !== undefined && ifRevision !== (current?.revision ?? null)) {
+      throw new Error(
+        '这个文件在你编辑期间被改动或删除了（可能是模型或另一个窗口）。没有保存，请重新载入后再改。',
+      )
+    }
+    if (method === 'memory/delete') return { deleted: memory.delete(key) }
+    const { content } = params as ClientMethods['memory/write']['params']
+    if (content.trim() === '')
+      throw new Error('Memory content is empty. To remove a file, delete it.')
+    if (/sk-[A-Za-z0-9]{16,}/.test(content)) {
+      throw new Error(
+        'The content looks like it contains a credential (API key); secrets must not be stored in memory. Remove it and try again.',
+      )
+    }
+    if (topic === undefined && linesOf(content) > BUDGET[scope].lines) {
+      throw new Error(
+        `MEMORY.md would have ${linesOf(content)} lines; the limit is ${BUDGET[scope].lines}. Move details into a topic file and keep one line per topic here.`,
+      )
+    }
+    return { revision: putMemory({ scope, projectId, content, ...(topic ? { topic } : {}) }) }
+  }
+
   const decide = (conn: Conn, request: PermissionRequest): PermissionVerdict => {
     const known =
       remembered.get(conn.session.id)?.has(scopeKey(request)) ||
       remembered.get(`project:${conn.session.projectId}`)?.has(scopeKey(request))
     if (conn.mode === 'read-only') {
       return { decision: 'deny', reason: `"read-only" mode refuses every ${request.kind} request` }
+    }
+    if (request.tool === 'memory' && request.kind === 'write') {
+      // As the kernel does: user memory asks every time, whatever was remembered.
+      const place = request.path.includes('/projects/') ? 'project' : 'user'
+      if (conn.mode === 'yolo') return { decision: 'allow', reason: '"yolo" mode allows this' }
+      if (place === 'user' || !known) {
+        return {
+          decision: 'ask',
+          reason: `Changing long-term memory asks in "${conn.mode}" mode: ${place} memory (${request.path})`,
+        }
+      }
     }
     if (known)
       return { decision: 'allow', reason: 'allowed by a remembered answer', answered: true }
@@ -529,6 +645,11 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
     removeProject: async (projectId) => {
       projects = projects.filter((p) => p.id !== projectId)
     },
+    memory: async (projectId, method, params) => {
+      calls.push({ method, params: { projectId, ...params } })
+      if (!projects.some((p) => p.id === projectId)) throw new Error('找不到这个项目')
+      return memoryRequest(projectId, method, params) as never
+    },
     listSessions: async (projectId) =>
       sessions
         .filter((s) => s.projectId === projectId)
@@ -682,6 +803,9 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       connections: () => [...conns.keys()],
       setPace: (ms) => (pace = ms),
       calls,
+      writeMemory: (file) => void putMemory(file),
+      memoryFile: (file) =>
+        memory.get(memoryKey(file.scope, file.projectId ?? '', file.topic))?.content,
     },
   }
 }
