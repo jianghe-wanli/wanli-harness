@@ -352,8 +352,11 @@ src/testing/      测试用内存替身
 
 内核本身也要能在 Windows 原生运行（原生沙箱计划的第一步，见 #33、#63）：
 
-- `src/core/paths.ts` 是各模块共用的路径原语。`pathProblem` 说明一个外来路径为什么必须拒绝；`pathKey`、`samePath`、`isPathUnder` 用于比较和做 map 的键（win32 上不分大小写、统一成 `/`）；`realpathExisting` 在 win32 上用 `realpathSync.native`，得到磁盘上的大小写并解开 8.3 短名。POSIX 上这些函数不改变路径。
+- `src/core/paths.ts` 是各模块共用的路径原语。`pathProblem` 说明一个外来路径为什么必须拒绝；`pathKey`、`samePath`、`isPathUnder` 用于比较和做 map 的键（win32 上不分大小写、统一成 `/`）；`realpathExisting` 在 win32 上得到磁盘上的大小写并解开 8.3 短名（链接的处理见下）。POSIX 上这些函数不改变路径。
 - win32 上在工具边界和权限边界都拒绝：NUL、ADS、以点或空格结尾的路径段、设备命名空间（`\\.\`、`\\?\`、`\??\`）、保留设备名、盘符相对路径（`C:foo`）、没有盘符的根路径、一切 UNC／远程路径（`\\\\host\\share`、`//host/share`、`\\\\?\\UNC\\…`、`\\\\host@SSL\\…`）。访问 UNC 路径会让 Windows 向对方主机发起 SMB/WebDAV 连接并送出用户的 NTLM 凭据，所以权限引擎的路径函数对这类路径只做字面判断，绝不调用文件系统（`isNetworkPath`）；项目本身在 UNC 路径上时启动即拒绝，提示映射盘符或拷到本地。硬底线按 `/` 分隔、不分大小写匹配，`.GIT\config`、`GIT~1\config`、`C:\…\.git\config` 都命中。
+- 链接（#69）：win32 上 `realpathExisting` 不把整条路径交给系统去解析，而是逐段 `lstat`／`readlink` 自己跟随符号链接、junction 和挂载点，全部确认落在本地之后才调用 `realpathSync.native` 取磁盘上的大小写和长名。链接目标是网络路径时抛 `NetworkPathError`（`code: 'network_path'`，`target` 是它通向的共享路径，只当文本用）：文件工具在申请权限之前就拒绝，权限引擎在任何模式下 `deny`，都不会打开它。内核自己在审批之外读的文件同样处理（`leadsToNetwork`）：`AGENTS.md`、`SKILL.md` 跳过并给出警告，`.wanli/config.yaml` 报 `config_invalid`，遍历目录时不读这样的 `.gitignore`，找项目根时只看 `.git` 这一项本身。系统报告成网络路径而又对不上盘符的结果（比如没有盘符的卷）一律拒绝。检查和打开之间链接被换掉的竞态没有消除；ripgrep 和 git 自己读 `.gitignore` 等文件时不经过这层检查。
+- 映射的网络盘（`net use Z: \\host\share`）当作本地盘符对待：盘符是用户自己映射的，连接和凭据在映射时已经给出。`realpathSync.native` 会把 `Z:\dir` 报成 `\\host\share\dir`，`realpathExisting` 把它换回 `Z:\dir`，所以 `pathProblem` 里“映射一个盘符”的建议成立，项目也可以放在映射盘上。直接写 `\\host\share\…` 仍然拒绝。项目状态目录的 key 例外：它用 `volumePath`（系统对这个目录的叫法，映射盘上就是共享路径，只当文本用），所以盘符改映射到另一个共享时，原来记住的许可和检查点不会跟过去。
+- 文件身份：`pathKey` 对 win32 路径一律折叠大小写，而 NTFS 目录可以单独设成区分大小写（`fsutil file setCaseSensitiveInfo`，或由 WSL 创建），这时 `Notes.txt` 和 `notes.txt` 是两个文件。`fileIdentity` 取卷序列号加文件 ID（`stat` 的 `dev`／`ino`），`fileKey` 对存在的文件用它、对还不存在的文件退回 `pathKey`，`sameFile` 在两条路径 key 相同但都存在且身份不同时判为不同。`ReadTracker` 用 `fileKey`（每次调用现算：原子写会换文件 ID），记住的回答和 `stillAuthorised` 用 `sameFile`。`withPathLock`、会话 `cwd`、项目 key、上下文文件去重仍用 `pathKey`：它们折叠过头只会多串行化或多去重一次，不会放行什么。硬链接共用一个身份；ReFS 的 128 位文件 ID 被 Node 截成 64 位，理论上可能相撞，这时只是退回到与 `pathKey` 相同的判断。POSIX 上这些函数不碰文件系统，行为不变。
 - 原生 Windows 还没有沙箱后端：bash 工具拒绝执行（fail closed），不退化成无沙箱。hooks 需要 POSIX shell，在原生 Windows 上同样不可用。
 - CI 的 `check-windows` 在 `windows-latest` 上跑 `npm run check` 和 `npm run build`，不上传 artifact。依赖 bubblewrap、POSIX shell、Unix 权限位的测试在 win32 上跳过（见 `vitest.config.ts` 和各测试里的 `skipIf`）。
 
