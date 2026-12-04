@@ -46,7 +46,14 @@ function name(args: MemoryArgs): string {
 }
 
 /** The `memory` tool. See docs/architecture.md#memory. */
-export function createMemoryTool(store: MemoryStore): Tool {
+export interface MemoryToolOptions {
+  /** Whether a session working in `cwd` belongs to the project the store keeps memory for. Absent: every session does. */
+  ownsProject?: (cwd: string) => boolean
+}
+
+const ARGUMENTS = ['action', 'scope', 'topic', 'content']
+
+export function createMemoryTool(store: MemoryStore, options: MemoryToolOptions = {}): Tool {
   /** What an approval prompt shows for a change; undefined when the change cannot be planned. */
   function preview(args: MemoryArgs): string | undefined {
     try {
@@ -89,6 +96,17 @@ export function createMemoryTool(store: MemoryStore): Tool {
     },
     parse(raw) {
       const input = asObject(raw)
+      // An argument that is dropped would turn a call into another one: `path` instead of `topic` would hit MEMORY.md.
+      for (const key of Object.keys(input)) {
+        if (!ARGUMENTS.includes(key)) {
+          throw new ToolInputError(
+            `Unknown argument "${key}". Use "topic" to name a topic file; the tool takes no path.`,
+          )
+        }
+      }
+      if ('topic' in input && typeof input['topic'] !== 'string') {
+        throw new ToolInputError(`"topic" must be a string. Leave it out for ${INDEX_FILE}.`)
+      }
       const action = oneOf(requireString(input, 'action'), ['read', 'write', 'delete'], 'action')
       const scope = oneOf(requireString(input, 'scope'), ['user', 'project'], 'scope')
       const topic = optionalString(input, 'topic')
@@ -105,7 +123,13 @@ export function createMemoryTool(store: MemoryStore): Tool {
         ...(action === 'write' && content !== undefined ? { content } : {}),
       }
     },
-    permissions(args): PermissionRequest[] {
+    permissions(args, ctx): PermissionRequest[] {
+      // A session resumed from another directory keeps that project's prompt; this store is not its project's.
+      if (args.scope === 'project' && options.ownsProject?.(ctx.cwd) === false) {
+        throw new ToolInputError(
+          `This session was created in another project (${ctx.cwd}), so project memory is not available in it. Tell the user to start wanli in that directory, or use scope "user".`,
+        )
+      }
       const path = store.file(args.scope, args.topic)
       if (args.action === 'read') return [{ kind: 'read', tool: MEMORY_TOOL_NAME, path }]
       const shown = preview(args)

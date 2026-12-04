@@ -303,6 +303,30 @@ describe('memory tool', () => {
   })
 })
 
+describe('memory tool arguments and sessions of another project', () => {
+  it.each([
+    [{ action: 'delete', scope: 'project', path: 'topics/release.md' }, 'Unknown argument "path"'],
+    [{ action: 'delete', scope: 'project', topic: null }, '"topic" must be a string'],
+    [{ action: 'write', scope: 'user', topic: 7, content: 'x' }, '"topic" must be a string'],
+    [{ action: 'read', scope: 'user', file: 'MEMORY.md' }, 'Unknown argument "file"'],
+  ])('refuses %j instead of applying it to MEMORY.md', (args, message) => {
+    expect(() => tool.parse(args)).toThrow(message)
+  })
+
+  it('refuses project memory in a session that belongs to another project, and still serves user memory', () => {
+    const guarded = createMemoryTool(store, { ownsProject: (cwd) => cwd === '/here' })
+    const there = { cwd: '/there', sessionId: 's', signal: new AbortController().signal }
+    const here = { ...there, cwd: '/here' }
+    for (const action of ['read', 'write', 'delete']) {
+      const args = guarded.parse({ action, scope: 'project', content: '- x' })
+      expect(() => guarded.permissions(args, there)).toThrow('another project')
+      expect(guarded.permissions(args, here)).toHaveLength(1)
+    }
+    const user = guarded.parse({ action: 'write', scope: 'user', content: '- x' })
+    expect(guarded.permissions(user, there)).toHaveLength(1)
+  })
+})
+
 describe('memoryDiff', () => {
   it('is empty when nothing changes and shows only the changed region otherwise', () => {
     expect(memoryDiff('f', 'a\nb\n', 'a\nb\n')).toBe('')
