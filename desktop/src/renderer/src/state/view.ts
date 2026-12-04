@@ -158,6 +158,7 @@ export interface Overlay {
 }
 
 const EMPTY_REMINDER_HEAD = 'Your last reply had no text and no tool call.'
+const UNANSWERED_NOTE_HEAD = 'The turn above was stopped before you replied.'
 const UNDO_NOTE_HEAD = 'The user undid the file changes of your last turn'
 
 function parseArgs(raw: string): Record<string, unknown> {
@@ -515,7 +516,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
       case 'message': {
         const message = event.message
         if (message.role === 'user') {
-          // Two user messages are written by the harness, not typed by the person.
+          // Three user messages are written by the harness, not typed by the person.
           const undoNote =
             previous?.type === 'restore' && message.content.startsWith(UNDO_NOTE_HEAD)
           const reminder =
@@ -523,7 +524,9 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
             !reminded &&
             !checkpoint &&
             message.content.startsWith(EMPTY_REMINDER_HEAD)
-          if (undoNote) break
+          // A person's turn follows its checkpoint; the note is logged in the middle of one.
+          const stopNote = !checkpoint && message.content.startsWith(UNANSWERED_NOTE_HEAD)
+          if (undoNote || stopNote) break
           if (reminder) {
             reminded = true
             break
