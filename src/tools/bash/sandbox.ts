@@ -1,13 +1,5 @@
 import { execFile } from 'node:child_process'
-import {
-  accessSync,
-  constants,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-} from 'node:fs'
+import { accessSync, constants, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { SandboxConfig } from '../../core/config.ts'
 import { errorMessage } from '../../core/errors.ts'
@@ -39,12 +31,6 @@ export function cacheEnv(
     ([name, value]) => name.toLowerCase() === 'npm_config_cache' && value !== '',
   )
   if (chosen || layout.userHome === undefined) return {}
-  // The variable would win over a cache the project's own .npmrc names.
-  try {
-    if (/^\s*cache\s*=/m.test(readFileSync(join(layout.projectRoot, '.npmrc'), 'utf8'))) return {}
-  } catch {
-    // No .npmrc in the project.
-  }
   const cache = join(layout.userHome, '.npm')
   const writable = [layout.projectRoot, ...layout.sandbox.writableRoots]
   // A root that does not exist is not mounted, so it makes nothing writable.

@@ -154,7 +154,7 @@ src/testing/      测试用内存替身
   - `sandbox.network` 为 false 时断网（`--unshare-net`）。
   - 出口白名单（`sandbox.allowedDomains`，`egress.ts`、`network.ts`）：`sandbox.network` 为 false 且名单非空时，命令仍在独立的网络命名空间里（`--unshare-net` 不变），另外得到一个只放行名单内主机的 HTTP(S) 代理。`sandbox.network` 为 true 时命令有完整网络，名单不起作用并给出警告；名单为空就是断网。
     - 匹配：条目是精确主机名或 `*.example.com`。`*.github.com` 匹配任意层级的子域名，不匹配 `github.com` 本身；两者都要用时两条都写。
-    - npm 缓存：沙箱里家目录只读，npm 默认缓存 `~/.npm` 写不进去，`npm install` 会报 `EROFS`。沙箱内的命令因此带上 `npm_config_cache=/tmp/.npm`（每条命令自己的 `/tmp`，不跨命令保留）；用户环境里已设置非空的 `npm_config_cache`、项目根的 `.npmrc` 自己指定了 `cache`，或 `~/.npm` 位于一个存在的 `sandbox.writableRoots` 目录之内时不改。
+    - npm 缓存：沙箱里家目录只读，npm 默认缓存 `~/.npm` 写不进去，`npm install` 会报 `EROFS`。沙箱内的命令因此带上 `npm_config_cache=/tmp/.npm`（每条命令自己的 `/tmp`，不跨命令保留）；用户环境里已设置非空的 `npm_config_cache`，或 `~/.npm` 位于一个存在的 `sandbox.writableRoots` 目录之内时不改。环境变量优先于项目 `.npmrc`，项目在 `.npmrc` 里指定的 `cache` 因此不生效（harness 不在宿主机上读项目文件来判断），需要时在命令里写 `--cache`。
     - 状态显示：名单生效时，CLI 启动信息和协议的 `SandboxInfo.allowedDomains`（条目数，桌面端据此显示）报告 `network: allowlist (N domains)`；退回断网时，`SandboxInfo.networkUnavailable` 和 CLI 的启动警告给出原因。完整网络和断网的显示不变。
     - 通路：代理是 harness 进程里的一个 HTTP 服务器，监听一个 Unix 套接字，每条命令一个，放在只有本用户能进的临时目录（0700）里。这个目录只读挂到沙箱的 `/tmp/.wanli-net`，harness 自己的 node 可执行文件只读挂到 `/tmp/.wanli-net/node`。沙箱里的第一个进程是转发器（这个 node 运行的一小段脚本）：在沙箱的 `127.0.0.1` 上监听一个端口，把每个连接原样转到套接字，设好 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`（及小写）、`NO_PROXY`、`NODE_USE_ENV_PROXY`，再启动命令，并以命令的退出码退出。没有额外的宿主机进程，也不依赖 socat。
     - 不理会代理变量的程序、非 HTTP 协议：命名空间里只有回环接口，没有路由，连接直接失败。任何情况下都不退回宿主机网络。
