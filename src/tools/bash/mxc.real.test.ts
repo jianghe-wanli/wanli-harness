@@ -151,6 +151,20 @@ describe.runIf(real)('bash in the real MXC process container', () => {
   )
 
   it(
+    'writes in a working directory below the project root',
+    async () => {
+      const sub = join(root, 'packages', 'app')
+      mkdirSync(sub, { recursive: true })
+      const result = await run(tool, sub, {
+        command: "Set-Content -Path sub.txt -Value 'below'; 'done'",
+      })
+      expect(result.content).toMatch(/done/)
+      expect(readFileSync(join(sub, 'sub.txt'), 'utf8')).toMatch(/below/)
+    },
+    SLOW,
+  )
+
+  it(
     'keeps .git\\config, .git\\hooks and .wanli out of reach in every spelling, while commits work',
     async () => {
       const attempts = [
