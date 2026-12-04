@@ -4,13 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { HarnessError } from './errors.ts'
-import {
-  hostPathFlavour,
-  isNetworkPath,
-  leadsToNetwork,
-  pathKey,
-  realpathExisting,
-} from './paths.ts'
+import { hostPathFlavour, isNetworkPath, leadsToNetwork, pathKey, volumePath } from './paths.ts'
 import type { Decision, HookEvent } from './types.ts'
 
 export interface ProviderConfig {
@@ -292,11 +286,15 @@ function hasGitEntry(dir: string): boolean {
   }
 }
 
-/** What the project's state is keyed by: on Windows every spelling of the root gives one key. */
+/**
+ * What the project's state is keyed by: on Windows every spelling of the root
+ * gives one key, and a mapped drive is keyed by its share, so approvals and
+ * checkpoints do not move to another share when the letter is reassigned.
+ */
 function projectIdentity(projectRoot: string): string {
   if (hostPathFlavour() !== 'win32') return projectRoot
   try {
-    return pathKey(realpathExisting(projectRoot))
+    return pathKey(volumePath(projectRoot))
   } catch {
     return pathKey(projectRoot)
   }

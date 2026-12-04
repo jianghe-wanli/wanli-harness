@@ -168,16 +168,30 @@ export function leadsToNetwork(path: string): boolean {
 const MAX_LINK_HOPS = 40
 
 function realpathGuarded(path: string): string {
+  const { real, root, share } = resolveOnVolume(path)
+  if (share === undefined) return real
+  const below = real.slice(share.replace(/[\\/]+$/, '').length).replace(/^[\\/]+/, '')
+  return below === '' ? root : join(root, below)
+}
+
+/**
+ * The path as the system names it once every link is followed: like
+ * `realpathExisting`, except that a path on a mapped drive is named by its
+ * share. For keys that must not move to another share when a drive letter is
+ * reassigned; never open the result. The path itself on POSIX.
+ */
+export function volumePath(path: string): string {
+  return hostPathFlavour() === 'win32' ? resolveOnVolume(path).real : realpathSync(path)
+}
+
+function resolveOnVolume(path: string): { real: string; root: string; share?: string } {
   const linkFree = followLinks(path)
   const real = realpathSync.native(linkFree)
-  if (!isNetworkPath(real)) return real
-  // The system names a mapped drive by its share. Put the letter back, or refuse.
   const root = parse(linkFree).root
+  if (!isNetworkPath(real)) return { real, root }
+  // The system names a mapped drive by its share; anything else it calls remote is refused.
   const share = root === '' ? '' : realpathSync.native(root)
-  if (isNetworkPath(share) && isPathUnder(real, share, 'win32')) {
-    const below = real.slice(share.replace(/[\\/]+$/, '').length).replace(/^[\\/]+/, '')
-    return below === '' ? root : join(root, below)
-  }
+  if (isNetworkPath(share) && isPathUnder(real, share, 'win32')) return { real, root, share }
   throw new NetworkPathError(path, real)
 }
 

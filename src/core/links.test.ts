@@ -28,6 +28,7 @@ import {
   pathKey,
   realpathExisting,
   sameFile,
+  volumePath,
 } from './paths.ts'
 
 // Every call into node:fs with the paths it was given, to show what the system was asked to follow.
@@ -271,6 +272,18 @@ describe.skipIf(!windows)('a mapped network drive', () => {
     if (typeof drive === 'string') return ctx.skip(drive)
     const paths = resolvePaths({ cwd: `${drive.root}Project`, env: { WANLI_HOME: root } })
     expect(paths.projectRoot).toBe(`${drive.root}Project`)
+  })
+
+  it('keys the project by the share, so another share under the same letter is another project', (ctx) => {
+    if (typeof drive === 'string') return ctx.skip(drive)
+    const project = `${drive.root}Project`
+    expect(isNetworkPath(volumePath(project))).toBe(true)
+    const mapped = resolvePaths({ cwd: project, env: { WANLI_HOME: root } }).projectStateDir
+    drive.unmap()
+    drive = 'unmapped'
+    // The letter now leads nowhere: the key falls back to the spelling, as for a local disk.
+    const unmapped = resolvePaths({ cwd: project, env: { WANLI_HOME: root } }).projectStateDir
+    expect(mapped).not.toBe(unmapped)
   })
 })
 
