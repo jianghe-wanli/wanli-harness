@@ -409,7 +409,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - 命令：写进本次命令私有目录里的 `command.ps1`（UTF-8 带 BOM），由系统目录下的 Windows PowerShell 5.1 以 `-NoProfile -NonInteractive -File` 执行。脚本开头显式 `Import-Module Microsoft.PowerShell.Utility/.Management`（容器里模块自动加载不可靠），结尾把最后一条语句的成败变成退出码。工具名仍是 `bash`，但工具描述改为 PowerShell，权限请求带 `shell: 'powershell'`，由 PowerShell 分析器和 Windows 硬性底线审批。没有 PTY；Git Bash 在容器里起不来，也不需要。
 - 文件范围是**逐路径授权**，由 Windows 按容器身份做访问检查，不是 bubblewrap 那样的挂载视图：没列出的路径（Windows 和 Program Files 这类所有容器都能读的系统目录除外）一律读不到，用户主目录也读不到。同一位置上更深的条目优先。
   - 可写：项目根（`workspace-write`）、`sandbox.writableRoots`、本次命令私有的临时目录（`TEMP`/`TMP`，命令结束即删）。`read-only` 模式下只有临时目录可写。
-  - 只读：项目（`read-only` 模式）、`sandbox.readableRoots`、`<home>/skills`、截断输出目录、harness 自己的 Node 所在目录（不在系统目录下时）。**`sandbox.readableRoots` 在这里的含义与 Linux 不同**：Linux 上它只是把默认被隐藏的目录重新露出来，这里它是让项目之外的目录可读的唯一办法（比如装在用户目录下的工具链）。
+  - 只读：项目（`read-only` 模式）、`sandbox.readableRoots`、`<home>/skills`、截断输出目录、harness 自己的 Node 所在目录（不在系统目录下时）、用户的 `.gitconfig`（在命令环境的 `HOME`／`USERPROFILE` 下、存在时；用户目录读不到，而 git 读不了一个存在的配置文件时每条命令都直接失败）。**`sandbox.readableRoots` 在这里的含义与 Linux 不同**：Linux 上它只是把默认被隐藏的目录重新露出来，这里它是让项目之外的目录可读的唯一办法（比如装在用户目录下的工具链）。
   - 受保护的路径：项目里的 `.wanli`、每个 git 目录的 `hooks` 和 `config`。存在的列为只读；**不存在的列为拒绝**（对不存在的路径给只读授权，命令反而能把它创建出来），并且拒绝的是路径上第一段不存在的部分（拒绝项的父目录必须存在）。受保护的路径是可写目录里的链接、或可写目录落在受保护路径之内时拒绝执行。
   - 拒绝：harness home、用户主目录下的凭据路径（`HIDDEN_HOME_PATHS`），即使主目录被 `readableRoots` 授权也读不到。
   - 所有路径和工作目录先用 `realpathSync.native` 换成长文件名：策略不认 8.3 短名（`C:\Users\RUNNER~1\…` 等于没授权）。

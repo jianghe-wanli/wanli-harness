@@ -163,7 +163,7 @@ export interface MxcPlaces {
   scriptDir: string
   /** The command's private temp directory. */
   tempDir: string
-  /** Directories of programs commands need that the container cannot read on its own. */
+  /** Directories and files programs need that the container cannot read on its own. */
   toolDirs: string[]
 }
 
@@ -611,6 +611,21 @@ function hostValue(name: string): string | undefined {
   return found?.[1]
 }
 
+/**
+ * The user's own git configuration, where git will look for it. The user profile is unreadable
+ * in the container, and git gives up on every command when it cannot read a file that exists.
+ */
+function gitConfigFiles(environment: Record<string, string>): string[] {
+  const found: string[] = []
+  for (const name of ['HOME', 'USERPROFILE']) {
+    const home = Object.entries(environment).find(([key]) => key.toUpperCase() === name)?.[1]
+    if (home === undefined || !isAbsolute(home)) continue
+    const file = resolveNative(join(home, '.gitconfig'))
+    if (entryKind(file) === 'file' && !found.includes(file)) found.push(file)
+  }
+  return found
+}
+
 /** Directories every container can read without a grant. */
 function systemDirs(): string[] {
   return ['SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432']
@@ -683,16 +698,16 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
   ):
     | { ok: true; request: MxcRequest; policy: Extract<MxcPolicy, { ok: true }> }
     | { ok: false; reason: string } => {
-    const policy = buildMxcPolicy(request.layout, cwd, {
-      scriptDir: session.scriptDir,
-      tempDir: session.tempDir,
-      toolDirs: toolDirs(),
-    })
-    if (!policy.ok) return refuse(policy.reason)
     const environment = mxcEnvironment(request.env, request.hiddenEnv ?? [], session.tempDir)
     if (!Object.keys(environment).some((name) => name.toUpperCase() === 'LOCALAPPDATA')) {
       return refuse('the environment has no LOCALAPPDATA, which a process container needs')
     }
+    const policy = buildMxcPolicy(request.layout, cwd, {
+      scriptDir: session.scriptDir,
+      tempDir: session.tempDir,
+      toolDirs: [...toolDirs(), ...gitConfigFiles(environment)],
+    })
+    if (!policy.ok) return refuse(policy.reason)
     return {
       ok: true,
       policy,
