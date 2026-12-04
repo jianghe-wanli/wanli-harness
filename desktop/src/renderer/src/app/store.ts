@@ -3,7 +3,9 @@ import type {
   ConnectionMessage,
   DesktopApi,
   EnvironmentStatus,
+  NativeSandboxState,
   Project,
+  SandboxEngine,
   Settings,
   SettingsPatch,
 } from '../../../shared/api.ts'
@@ -36,6 +38,8 @@ export interface Live {
   projectId: string
   summary: SessionSummary
   state: SessionState
+  /** What the process of this connection runs under; absent on Linux. */
+  engine?: SandboxEngine
 }
 
 export interface UndoConfirm {
@@ -92,6 +96,11 @@ export interface AppState {
   terminal: boolean
   popover?: Popover
   settingsOpen: boolean
+  /** The native Windows sandbox as the kernel reports it; loaded when the settings open. */
+  native?: NativeSandboxState
+  /** The notice is on screen, waiting for the user to accept or decline it. */
+  nativeNotice?: boolean
+  nativeBusy?: boolean
   searchOpen: boolean
   undoConfirm?: UndoConfirm
   rewindConfirm?: RewindConfirm
@@ -233,6 +242,7 @@ export class Store {
       projectId: connection.projectId,
       summary: connection.session,
       state: openSession(connection),
+      ...(connection.engine !== undefined ? { engine: connection.engine } : {}),
     }
     const id = connection.session.meta.id
     this.byConnection.set(connection.id, id)
@@ -753,6 +763,99 @@ export class Store {
       this.toast(`保存失败：${messageOf(error)}`)
       return false
     }
+  }
+
+  // ───────── native Windows sandbox ─────────
+
+  async loadNative(): Promise<void> {
+    try {
+      this.set({ native: await this.api.nativeSandbox() })
+    } catch (error) {
+      this.set({
+        native: {
+          available: false,
+          unavailable: messageOf(error),
+          acknowledged: false,
+          notice: '',
+        },
+      })
+    }
+  }
+
+  /**
+   * Chooses what confines commands on Windows. Native is never chosen without the notice: an
+   * unacknowledged one is shown first and `acceptNativeNotice` finishes the choice.
+   */
+  async chooseEngine(engine: SandboxEngine): Promise<void> {
+    if (this.state.nativeBusy || this.state.settings?.sandboxEngine === engine) return
+    if (engine === 'native') {
+      if (this.state.native === undefined) await this.loadNative()
+      const native = this.state.native
+      if (!native?.available) {
+        this.toast(native?.unavailable ?? '原生沙箱在这台电脑上不可用')
+        return
+      }
+      if (!native.acknowledged) {
+        this.set({ nativeNotice: true })
+        return
+      }
+    }
+    await this.applyEngine(engine)
+  }
+
+  async acceptNativeNotice(): Promise<void> {
+    if (this.state.nativeBusy) return
+    this.set({ nativeBusy: true })
+    try {
+      const native = await this.api.acknowledgeNativeSandbox()
+      this.set({ native })
+      if (!native.acknowledged) throw new Error('内核没有记下这次确认')
+      this.set({ nativeBusy: undefined, nativeNotice: undefined })
+      await this.applyEngine('native')
+    } catch (error) {
+      this.set({ nativeBusy: undefined })
+      this.toast(`没有开启原生模式：${messageOf(error)}`)
+    }
+  }
+
+  /** Withdraws the acknowledgement; the main process puts the engine back to WSL 2 with it. */
+  async revokeNative(): Promise<void> {
+    if (this.state.nativeBusy) return
+    this.set({ nativeBusy: true })
+    try {
+      const native = await this.api.revokeNativeSandbox()
+      this.set({ native, settings: await this.api.getSettings() })
+      await this.refreshEnvironment()
+      this.toast('已撤回确认，沙箱引擎是 WSL 2')
+    } catch (error) {
+      this.toast(`撤回失败：${messageOf(error)}`)
+    } finally {
+      this.set({ nativeBusy: undefined })
+    }
+  }
+
+  private async applyEngine(engine: SandboxEngine): Promise<void> {
+    this.set({ nativeBusy: true })
+    try {
+      await this.api.setSettings({ sandboxEngine: engine })
+      this.set({ settings: await this.api.getSettings() })
+      await this.refreshEnvironment()
+      const open = Object.values(this.state.live).some((live) => !live.state.closed)
+      this.toast(
+        `${engine === 'native' ? '已开启原生 MXC 沙箱' : '已改回 WSL 2，原生模式的确认仍然保留'}${open ? '；已打开的会话重新连接后生效' : ''}`,
+      )
+    } catch (error) {
+      this.toast(`没有切换沙箱引擎：${messageOf(error)}`)
+    } finally {
+      this.set({ nativeBusy: undefined })
+    }
+  }
+
+  private async refreshEnvironment(): Promise<void> {
+    const had = this.state.env?.ok === true
+    const env = await this.api.environment()
+    this.set({ env })
+    if (env.ok && !had) await this.loadProjects()
   }
 
   async addProject(): Promise<void> {

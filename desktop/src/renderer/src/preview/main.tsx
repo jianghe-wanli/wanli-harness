@@ -1,5 +1,5 @@
 // Browser preview: the renderer on a fake `window.wanli`, with the states of the design mockups.
-//   ?scenario=approval|fetch|new|finished|live|env|plan  &theme=dark|light|system  &frame=mock
+//   ?scenario=approval|fetch|new|finished|live|env|plan|native-off|native-notice|native-on|native-failed  &theme=dark|light|system  &frame=mock
 //   &network=allowlist|unavailable|full
 import { start } from '../boot.tsx'
 import type { Store } from '../app/store.ts'
@@ -14,7 +14,19 @@ declare global {
 }
 
 const query = new URLSearchParams(location.search)
-const NAMES: ScenarioName[] = ['approval', 'fetch', 'new', 'finished', 'live', 'env', 'plan']
+const NAMES: ScenarioName[] = [
+  'approval',
+  'fetch',
+  'new',
+  'finished',
+  'live',
+  'env',
+  'plan',
+  'native-off',
+  'native-notice',
+  'native-on',
+  'native-failed',
+]
 const scenario = NAMES.find((n) => n === query.get('scenario')) ?? 'live'
 const theme = (['dark', 'light', 'system'] as const).find((t) => t === query.get('theme')) ?? 'dark'
 const NETWORKS = {
@@ -52,6 +64,15 @@ const { api, control } = createFake({
   pace: still ? 0 : 18,
   elapse: (ms) => (offset += ms),
   ...(network !== undefined ? { sandbox: network } : {}),
+  ...(scenario === 'native-on' || scenario === 'native-failed'
+    ? { settings: { theme, sandboxEngine: 'native' as const }, native: { acknowledged: true } }
+    : {}),
+  ...(scenario === 'native-failed'
+    ? {
+        nativeFailure:
+          'The native Windows sandbox did not start: this Windows build has no usable process container. Run wanli in WSL2 instead; commands are not run unconfined.',
+      }
+    : {}),
   ...(scenario === 'env'
     ? {
         environment: {
@@ -102,6 +123,17 @@ async function stage(store: Store): Promise<void> {
     await approve()
     await turn
     store.set({ paneTab: 'snapshots' })
+  } else if (scenario === 'native-off' || scenario === 'native-notice') {
+    await store.openSession('s-format')
+    store.set({ settingsOpen: true })
+    await until(() => store.state.native !== undefined)
+    if (scenario === 'native-notice') await store.chooseEngine('native')
+  } else if (scenario === 'native-on') {
+    await store.openSession('s-format')
+    store.set({ settingsOpen: true })
+    await until(() => store.state.native !== undefined)
+  } else if (scenario === 'native-failed') {
+    await store.openSession('s-format')
   } else if (scenario === 'plan') {
     await store.openSession('s-plan')
   } else if (scenario === 'live') {

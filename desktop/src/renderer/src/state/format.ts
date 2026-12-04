@@ -88,3 +88,19 @@ export function networkText(sandbox: SandboxInfo): { chip: string; short: string
   }
   return { chip: '断网', short: '断网', long: '不能联网' }
 }
+
+/** What confines the commands of a connection, as the status bar names it. */
+export function engineText(
+  sandbox: SandboxInfo,
+  engine: 'wsl2' | 'native' | undefined,
+): { name: string; refused?: string } {
+  const native = sandbox.native
+  if (native?.active) return { name: '原生 MXC' }
+  if (native?.requested || engine === 'native') {
+    return {
+      name: '原生 MXC',
+      refused: native?.reason ?? sandbox.reason ?? '原生沙箱没有启动。',
+    }
+  }
+  return { name: engine === 'wsl2' ? 'WSL 2' : '沙箱' }
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { networkText } from './format.ts'
+import { engineText, networkText } from './format.ts'
 
 const base = { active: true, backend: 'bubblewrap', mode: 'workspace-write' as const }
 
@@ -26,5 +26,31 @@ describe('networkText', () => {
       chip: '断网',
       long: '不能联网',
     })
+  })
+})
+
+describe('engineText', () => {
+  const sandbox = { ...base, network: false }
+  const native = { requested: true, acknowledged: true, fallback: 'wsl2' as const }
+
+  it('names the engine that is in use', () => {
+    expect(engineText(sandbox, undefined)).toEqual({ name: '沙箱' })
+    expect(engineText(sandbox, 'wsl2')).toEqual({ name: 'WSL 2' })
+    expect(
+      engineText({ ...sandbox, backend: 'mxc', native: { ...native, active: true } }, 'native'),
+    ).toEqual({ name: '原生 MXC' })
+  })
+
+  it('gives the reason when native was asked for and is not in use', () => {
+    const refused = { ...sandbox, active: false, backend: 'none' }
+    expect(
+      engineText(
+        { ...refused, native: { ...native, active: false, reason: 'no container' } },
+        'native',
+      ),
+    ).toEqual({ name: '原生 MXC', refused: 'no container' })
+    expect(engineText({ ...refused, reason: 'probe failed' }, 'native').refused).toBe(
+      'probe failed',
+    )
   })
 })

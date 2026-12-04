@@ -59,7 +59,7 @@ export function shipsSdkFile(path: string, arch: WindowsArch): boolean {
   }
   const koffi = within('koffi')
   if (koffi !== undefined) {
-    return /^(package\.json|LICENSE\.txt|(src\/koffi\/)?(index|indirect)\.c?js)$/.test(koffi)
+    return /^(package\.json|LICENSE\.txt|(index|indirect)\.c?js|src\/koffi\/.+\.c?js)$/.test(koffi)
   }
   return within(`@koromix/koffi-win32-${arch}`) !== undefined || within('semver') !== undefined
 }

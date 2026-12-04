@@ -1246,3 +1246,91 @@ html.mock .shade {
   font-size: 12px;
   color: var(--text3);
 }
+
+/* native Windows sandbox */
+.veil.top {
+  z-index: 60;
+}
+.dlg.notice {
+  width: 560px;
+  max-height: calc(100% - 64px);
+  display: flex;
+  flex-direction: column;
+}
+.dlg.notice .dlg-b {
+  overflow-y: auto;
+  min-height: 0;
+}
+.points {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 4px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--amber-line);
+  background: var(--amber-bg);
+}
+.points li {
+  display: flex;
+  gap: 9px;
+  padding: 7px 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text2);
+}
+.points li + li {
+  border-top: 1px solid var(--amber-line);
+}
+.points svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--amber);
+}
+.points b {
+  color: var(--text);
+  font-weight: 600;
+  margin-right: 8px;
+}
+.notice-text {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 190px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--line2);
+  background: var(--inset);
+  font: 11.5px/1.6 var(--mono);
+  color: var(--text2);
+  white-space: pre-wrap;
+  user-select: text;
+}
+.ackline {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text2);
+}
+.ackline > span {
+  flex: 1;
+  min-width: 0;
+}
+.ackline svg {
+  flex: none;
+  margin-top: 2px;
+}
+.lnk {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.lnk:disabled,
+.seg button:disabled {
+  opacity: 0.5;
+}
+.ban .btn {
+  flex: none;
+}

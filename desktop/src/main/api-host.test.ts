@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { DesktopApi, Settings } from '../shared/api.ts'
+import type { DesktopApi, NativeSandboxState, Settings } from '../shared/api.ts'
 import { createApiHost } from './api-host.ts'
 import type { ApiHostOptions } from './api-host.ts'
 import { API_METHODS } from './channels.ts'
@@ -14,7 +14,7 @@ const SETTINGS: Settings = {
   wslDistro: 'Ubuntu',
   sandboxEngine: 'wsl2',
 }
-const NATIVE = { available: true, acknowledged: false, notice: 'the notice' }
+const NATIVE: NativeSandboxState = { available: true, acknowledged: false, notice: 'the notice' }
 
 function setup() {
   const options = {

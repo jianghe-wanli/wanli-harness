@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import type { ServerInfo } from '../../../../../src/core/protocol.ts'
 import type { Live } from '../app/store.ts'
 import { formatAge } from '../state/format.ts'
 import { Conversation } from './Conversation.tsx'
@@ -7,6 +8,7 @@ import {
   Guide,
   RewindConfirmDialog,
   SearchDialog,
+  NativeNoticeDialog,
   SettingsDialog,
   UndoConfirmDialog,
 } from './Dialogs.tsx'
@@ -340,15 +342,37 @@ function Banners() {
           </button>
         </div>
       )}
-      {state && !state.closed && !state.info.sandbox.active && (
-        <div className="ban warn">
+      {state && !state.closed && nativeRefused(state.info) !== undefined && (
+        <div className="ban warn" role="alert">
           <Icon name="alert" />
           <span>
-            沙箱没有启用，命令不受限制地运行。
-            {state.info.sandbox.reason ?? ''}
+            原生 MXC 沙箱没有启用。命令会被拒绝，不会不受限制地运行。
+            {nativeRefused(state.info)}
           </span>
+          <button
+            type="button"
+            className="btn"
+            disabled={app.nativeBusy || app.settings?.sandboxEngine !== 'native'}
+            onClick={() => void store.chooseEngine('wsl2')}
+          >
+            {app.settings?.sandboxEngine === 'native'
+              ? '改回 WSL 2'
+              : '已改回 WSL 2，重新连接后生效'}
+          </button>
         </div>
       )}
+      {state &&
+        !state.closed &&
+        !state.info.sandbox.active &&
+        nativeRefused(state.info) === undefined && (
+          <div className="ban warn">
+            <Icon name="alert" />
+            <span>
+              沙箱没有启用，命令不受限制地运行。
+              {state.info.sandbox.reason ?? ''}
+            </span>
+          </div>
+        )}
       {state && !state.closed && state.info.sandbox.networkUnavailable !== undefined && (
         <div className="ban warn">
           <Icon name="alert" />
@@ -496,6 +520,7 @@ export function App() {
         )}
       </div>
       {app.settingsOpen && <SettingsDialog />}
+      {app.nativeNotice && <NativeNoticeDialog />}
       {app.searchOpen && <SearchDialog />}
       {app.undoConfirm && <UndoConfirmDialog confirm={app.undoConfirm} />}
       {app.rewindConfirm && <RewindConfirmDialog confirm={app.rewindConfirm} />}
@@ -506,4 +531,11 @@ export function App() {
       )}
     </div>
   )
+}
+
+/** Why the native sandbox that was asked for is not in use; commands are then refused. */
+function nativeRefused(info: ServerInfo): string | undefined {
+  const native = info.sandbox.native
+  if (!native?.requested || native.active || info.sandbox.mode === 'off') return undefined
+  return native.reason ?? info.sandbox.reason ?? ''
 }

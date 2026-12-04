@@ -21,6 +21,7 @@ export function Guide() {
   }
   const env = app.env
   const failed = app.boot === 'failed' || !env
+  const native = app.settings?.sandboxEngine === 'native'
   return (
     <div className="guide">
       <Icon name="alert" />
@@ -42,13 +43,28 @@ export function Guide() {
           <pre>{env.fix}</pre>
         </div>
       )}
-      {!failed && !env.ok && env.platform === 'win32' && (
+      {!failed && !env.ok && env.platform === 'win32' && native && (
+        <p style={{ fontSize: 12.5 }}>
+          沙箱引擎选的是原生 MXC。它不能用的时候 Wanli 不会运行任何命令；可以改回 WSL 2。
+        </p>
+      )}
+      {!failed && !env.ok && env.platform === 'win32' && !native && (
         <p style={{ fontSize: 12.5 }}>Wanli 在 WSL 里运行命令和沙箱。装好之后回到这里重新检查。</p>
       )}
       <div className="acts">
         <button type="button" className="btn" onClick={() => store.set({ settingsOpen: true })}>
           设置
         </button>
+        {!failed && !env.ok && native && (
+          <button
+            type="button"
+            className="btn"
+            disabled={app.nativeBusy}
+            onClick={() => void store.chooseEngine('wsl2')}
+          >
+            改回 WSL 2
+          </button>
+        )}
         <button type="button" className="btn p" onClick={() => void store.recheckEnvironment()}>
           重新检查
         </button>
@@ -71,10 +87,17 @@ export function SettingsDialog() {
   const [saving, setSaving] = useState(false)
   const close = (): void => store.set({ settingsOpen: false })
 
+  const windows = app.env?.platform === 'win32'
+  useEffect(() => {
+    if (windows) void store.loadNative()
+  }, [store, windows])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.stopPropagation()
+        // The notice is on top and closes first.
+        if (store.state.nativeNotice) return
         store.set({ settingsOpen: false })
       }
     }
@@ -195,7 +218,8 @@ export function SettingsDialog() {
             </select>
             <small>{MODE_TEXT[mode].about}</small>
           </label>
-          {app.env?.platform === 'win32' && (
+          {windows && <EngineField />}
+          {windows && (
             <label className="fld">
               <span>WSL 发行版</span>
               <input
@@ -220,6 +244,163 @@ export function SettingsDialog() {
           >
             保存
           </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const ENGINE_NAME = { wsl2: 'WSL 2', native: '原生 MXC' } as const
+
+/** The engine choice of Windows. It applies at once, apart from the rest of the dialog. */
+function EngineField() {
+  const store = useStore()
+  const app = useApp()
+  const engine = app.settings?.sandboxEngine ?? 'wsl2'
+  const native = app.native
+  const since =
+    native?.acknowledgedAt !== undefined ? `（${formatDate(native.acknowledgedAt)}）` : ''
+  return (
+    <div className="fld">
+      <span>沙箱引擎</span>
+      <div className="seg" role="radiogroup" aria-label="沙箱引擎">
+        {(['wsl2', 'native'] as const).map((e) => (
+          <button
+            type="button"
+            key={e}
+            role="radio"
+            aria-checked={engine === e}
+            className={engine === e ? 'on' : ''}
+            disabled={app.nativeBusy || (e === 'native' && native?.available === false)}
+            onClick={() => void store.chooseEngine(e)}
+          >
+            {ENGINE_NAME[e]}
+            {e === 'wsl2' ? '（默认）' : ''}
+          </button>
+        ))}
+      </div>
+      <small>
+        {engine === 'native'
+          ? '命令在 Windows 上的 Microsoft MXC 进程容器里运行，不经过 WSL。启动检查没通过时命令会被拒绝，不会不受限制地运行。'
+          : '命令在 WSL 2 里的 bubblewrap 沙箱中运行。原生 MXC 不需要 WSL，但隔离比它弱，开启前会先显示告知。'}
+      </small>
+      {native === undefined ? (
+        <small>正在读取原生沙箱的状态…</small>
+      ) : !native.available ? (
+        <small style={{ color: 'var(--amber)' }}>原生 MXC 不可用：{native.unavailable}</small>
+      ) : (
+        <div className="ackline">
+          <Icon name={native.acknowledged ? 'check' : 'info'} size="s" />
+          <span>
+            {native.acknowledged
+              ? engine === 'native'
+                ? `原生模式的告知已确认${since}。`
+                : `原生模式现在是关闭的。告知的确认${since}仍然保留，再次开启不会再询问。`
+              : '原生模式的告知还没有确认，选择原生 MXC 时会先显示。'}
+          </span>
+          <button type="button" className="lnk" onClick={() => store.set({ nativeNotice: true })}>
+            查看告知
+          </button>
+          {native.acknowledged && (
+            <button
+              type="button"
+              className="lnk"
+              disabled={app.nativeBusy}
+              title={engine === 'native' ? '撤回后沙箱引擎改回 WSL 2' : undefined}
+              onClick={() => void store.revokeNative()}
+            >
+              撤回确认
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function formatDate(iso: string): string {
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString('zh-CN')
+}
+
+const NOTICE_POINTS: { title: string; text: string }[] = [
+  { title: '能截屏', text: '沙箱里的程序能截取你的屏幕。' },
+  { title: '能清空剪贴板', text: '沙箱里的程序能清空剪贴板；在测试过的设置下不能读取或写入。' },
+  { title: '能探测窗口', text: '沙箱里的程序能知道某个标题的窗口是否开着。' },
+  {
+    title: '诊断数据发给 Microsoft',
+    text: '每运行一条命令，Microsoft MXC 都会发送它要求的诊断数据。Wanli 无法关闭。',
+  },
+]
+
+/** The notice of the native sandbox. Accepting it is what turns native mode on. */
+export function NativeNoticeDialog() {
+  const store = useStore()
+  const app = useApp()
+  const native = app.native
+  const close = (): void => store.set({ nativeNotice: undefined })
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        store.set({ nativeNotice: undefined })
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [store])
+  if (!native?.available) return null
+  const reading = native.acknowledged
+  return (
+    <div className="veil top" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div
+        className="dlg notice"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label="原生 Windows 沙箱告知"
+      >
+        <div className="dlg-h">
+          {reading ? '原生 Windows 沙箱的告知' : '开启原生 Windows 沙箱之前'}
+          <button type="button" className="ib" aria-label="关闭" onClick={close}>
+            <Icon name="x" />
+          </button>
+        </div>
+        <div className="dlg-b">
+          <p className="dlg-lead">
+            原生模式用 Microsoft MXC 进程容器代替 WSL 2。它的隔离比 WSL 2 弱：
+          </p>
+          <ul className="points">
+            {NOTICE_POINTS.map((point) => (
+              <li key={point.title}>
+                <Icon name="alert" size="s" />
+                <span>
+                  <b>{point.title}</b>
+                  {point.text}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="dlg-note">
+            文件、网络、环境变量、凭据和接口密钥仍然按下面的原文受限。以下是内核给出的告知全文，确认记录的就是这一份：
+          </p>
+          <pre className="notice-text" tabIndex={0}>
+            {native.notice}
+          </pre>
+        </div>
+        <div className="dlg-f">
+          <button type="button" className="btn g" onClick={close}>
+            {reading ? '关闭' : '不开启，继续用 WSL 2'}
+          </button>
+          {!reading && (
+            <button
+              type="button"
+              className="btn p"
+              disabled={app.nativeBusy}
+              onClick={() => void store.acceptNativeNotice()}
+            >
+              我已了解，开启原生模式
+            </button>
+          )}
         </div>
       </div>
     </div>

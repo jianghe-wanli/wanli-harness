@@ -3,6 +3,8 @@ import type {
   ConnectionMessage,
   DesktopApi,
   EnvironmentStatus,
+  NativeSandboxState,
+  SandboxEngine,
   Project,
   Settings,
 } from '../../../shared/api.ts'
@@ -50,6 +52,10 @@ export interface FakeSession {
 export interface FakeOptions {
   now(): number
   environment?: EnvironmentStatus
+  /** The native Windows sandbox: whether its notice is acknowledged, or why it is unavailable. */
+  native?: { acknowledged?: boolean; unavailable?: string }
+  /** Why the native sandbox does not start although it is chosen and acknowledged. */
+  nativeFailure?: string
   settings?: Partial<Settings>
   projects: Project[]
   sessions: FakeSession[]
@@ -81,7 +87,25 @@ interface Conn {
   asks: Map<number, (answer: ApprovalAnswer) => void>
   /** Events not yet sent as `session/appended`. */
   unsent: SessionEvent[]
+  engine: SandboxEngine
 }
+
+/** The kernel's notice as `wanli native-sandbox notice` prints it. */
+export const NATIVE_NOTICE = `Native Windows sandbox (Microsoft MXC process container)
+
+By default wanli confines commands on Windows with bubblewrap inside WSL2. The native
+sandbox runs them as PowerShell commands in a Microsoft MXC process container instead, so
+Windows toolchains work. It is weaker than the WSL2 sandbox in these ways:
+
+  - A program in the sandbox can capture the screen: it sees whatever is on your display,
+    including other windows.
+  - A program in the sandbox can clear the clipboard (it cannot read or set it).
+  - A program in the sandbox can find out whether a window with a given title is open.
+  - Microsoft MXC sends required diagnostic data to Microsoft for every command it runs.
+    wanli cannot turn this off.
+
+Files, network and environment are confined as in WSL2: writes stay in the project, the
+network is off, credentials in your home directory and the API key are out of reach.`
 
 const MCP_TOOLS =
   'echo add longRunningOperation printEnv sampleLLM getTinyImage annotatedMessage getResourceReference startElicitation getResourceLinks structuredContent zip listRoots'.split(
@@ -105,6 +129,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
     provider: { baseUrl: 'https://api.example.com/v1', model: 'gemini-3.8-flash' },
     hasApiKey: true,
     permissionMode: 'default',
+    sandboxEngine: 'wsl2',
     ...options.settings,
   }
   let projects = [...options.projects]
@@ -118,6 +143,44 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
   let requestId = 0
 
   const iso = (): string => new Date(options.now()).toISOString()
+  let acknowledgedAt = options.native?.acknowledged ? '2026-11-20T02:14:00.000Z' : undefined
+  const nativeState = (): NativeSandboxState =>
+    options.native?.unavailable !== undefined
+      ? {
+          available: false,
+          unavailable: options.native.unavailable,
+          acknowledged: false,
+          notice: '',
+        }
+      : {
+          available: true,
+          acknowledged: acknowledgedAt !== undefined,
+          ...(acknowledgedAt !== undefined ? { acknowledgedAt } : {}),
+          notice: NATIVE_NOTICE,
+        }
+  const sandboxOf = (conn: Conn): ServerInfo['sandbox'] => {
+    const base = { mode: 'workspace-write' as const, network: false }
+    if (conn.engine !== 'native')
+      return { ...base, active: true, backend: 'bubblewrap', ...options.sandbox }
+    const reason =
+      acknowledgedAt === undefined
+        ? 'The native Windows sandbox notice has not been acknowledged.'
+        : options.nativeFailure
+    const native = {
+      requested: true,
+      acknowledged: acknowledgedAt !== undefined,
+      fallback: 'wsl2' as const,
+    }
+    return reason === undefined
+      ? { ...base, active: true, backend: 'mxc', native: { ...native, active: true } }
+      : {
+          ...base,
+          active: false,
+          backend: 'none',
+          reason,
+          native: { ...native, active: false, reason },
+        }
+  }
   const send = (message: ConnectionMessage): void => {
     for (const listener of listeners) listener(message)
   }
@@ -142,13 +205,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       projectRoot: root,
       provider: { id: 'openai', model: settings.provider.model, contextWindow: 128_000 },
       permissionMode: conn.mode,
-      sandbox: {
-        active: true,
-        backend: 'bubblewrap',
-        mode: 'workspace-write',
-        network: false,
-        ...options.sandbox,
-      },
+      sandbox: sandboxOf(conn),
       mcp: [
         { name: 'everything', state: 'connected', tools: MCP_TOOLS },
         {
@@ -435,6 +492,9 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
     getSettings: async () => structuredClone(settings),
     setSettings: async (patch) => {
       calls.push({ method: 'setSettings', params: patch })
+      if (patch.sandboxEngine === 'native' && acknowledgedAt === undefined) {
+        throw new Error('原生 Windows 沙箱没有开启：需要先阅读并确认它的告知。')
+      }
       settings = { ...settings, ...patch, provider: { ...settings.provider, ...patch.provider } }
       return structuredClone(settings)
     },
@@ -442,6 +502,18 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       // The fake keeps no key at all, only whether one was given.
       calls.push({ method: 'setApiKey', params: { length: key.length } })
       settings = { ...settings, hasApiKey: key !== '' }
+    },
+    nativeSandbox: async () => nativeState(),
+    acknowledgeNativeSandbox: async () => {
+      calls.push({ method: 'acknowledgeNativeSandbox', params: undefined })
+      acknowledgedAt = iso()
+      return nativeState()
+    },
+    revokeNativeSandbox: async () => {
+      calls.push({ method: 'revokeNativeSandbox', params: undefined })
+      acknowledgedAt = undefined
+      settings = { ...settings, sandboxEngine: 'wsl2' }
+      return nativeState()
     },
     listProjects: async () => [...projects],
     addProject: async () => {
@@ -488,11 +560,13 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
         running: false,
         asks: new Map(),
         unsent: [],
+        engine: settings.sandboxEngine,
       }
       conns.set(conn.id, conn)
       const connection: Connection = {
         id: conn.id,
         projectId: input.projectId,
+        engine: conn.engine,
         info: infoOf(conn),
         session: summary(session),
         events: structuredClone(session.events),

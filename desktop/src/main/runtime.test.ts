@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { locateRuntime } from './runtime.ts'
+import { DesktopError } from './errors.ts'
+import { locateNativeRuntime, locateRuntime } from './runtime.ts'
 
 describe('locateRuntime', () => {
   let dir: string
@@ -90,5 +91,43 @@ describe('locateRuntime', () => {
     expect(packaged).toThrow(/Node/)
     put('runtime/node/bin/node')
     expect(packaged).toThrow(/内核/)
+  })
+})
+
+describe('locateNativeRuntime', () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'wanli-native-runtime-'))
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  const manifest = (node: unknown): void => {
+    const root = join(dir, 'runtime-win')
+    for (const file of ['node/node.exe', 'kernel/dist/bin.js']) {
+      mkdirSync(dirname(join(root, file)), { recursive: true })
+      writeFileSync(join(root, file), '')
+    }
+    writeFileSync(
+      join(root, 'manifest.json'),
+      JSON.stringify({ version: '0.3.1-abc', node, kernel: { entry: 'kernel/dist/bin.js' } }),
+    )
+  }
+  const locate = () => locateNativeRuntime({ packaged: true, resourcesPath: dir, repoRoot: dir })
+
+  it('gives host paths of the Windows Node and the kernel', () => {
+    manifest({ platform: 'win32', binary: 'node/node.exe' })
+    expect(locate()).toEqual({
+      node: join(dir, 'runtime-win', 'node', 'node.exe'),
+      entry: join(dir, 'runtime-win', 'kernel', 'dist', 'bin.js'),
+      version: '0.3.1-abc',
+    })
+  })
+
+  it('refuses a missing runtime, a Linux one and a path that leaves it', () => {
+    expect(locate).toThrow(DesktopError)
+    manifest({ platform: 'linux', binary: 'node/bin/node' })
+    expect(locate).toThrow(/Windows/)
+    manifest({ platform: 'win32', binary: '../../evil.exe' })
+    expect(locate).toThrow(DesktopError)
   })
 })
