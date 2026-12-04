@@ -54,6 +54,8 @@ export interface MemoryScopeSummary {
   dir: string
   indexLines: number
   indexTokens: number
+  /** What `MEMORY.md` of this scope may hold. */
+  budget: { lines: number; tokens: number }
   topics: MemoryTopic[]
 }
 
@@ -87,6 +89,8 @@ export interface MemoryStore {
   /** Appends one entry to `MEMORY.md`, without writing. */
   planAdd(scope: MemoryScope, entry: string): MemoryChange
   write(scope: MemoryScope, topic: string | undefined, content: string): MemoryChange
+  /** Creates the directory of a file, so an editor can be pointed at it; returns the file's path. */
+  prepare(scope: MemoryScope, topic?: string): string
   /** Deletes a file. False when it did not exist. */
   remove(scope: MemoryScope, topic?: string): boolean
   /** Deletes every memory file of a scope; returns how many. */
@@ -274,6 +278,10 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
       dir: dirs[scope],
       indexLines: lineCount(index),
       indexTokens: estimateTextTokens(index),
+      budget: {
+        lines: MEMORY_LIMITS.indexLines[scope],
+        tokens: MEMORY_LIMITS.indexTokens[scope],
+      },
       topics,
     }
   }
@@ -364,6 +372,13 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
       }
       if (process.platform !== 'win32') chmodSync(change.path, 0o600)
       return change
+    },
+    prepare(scope, topic) {
+      const path = file(scope, topic)
+      makeDir(dirs[scope])
+      if (topic !== undefined) makeDir(join(dirs[scope], TOPICS_DIR))
+      checkFile(scope, path, topic !== undefined)
+      return path
     },
     remove(scope, topic) {
       const path = file(scope, topic)

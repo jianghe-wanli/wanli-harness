@@ -301,3 +301,204 @@ describe('start-up', () => {
     await waitFor(() => !alive(pid))
   })
 })
+
+describe('long-term memory', () => {
+  const memoryCall = (id: string, args: unknown): ScriptedStep => ({
+    toolCalls: [{ id, name: 'memory', arguments: JSON.stringify(args) }],
+  })
+  const projectMemoryDir = (): string =>
+    join(loadConfig({ cwd: project, env }).paths.projectStateDir, 'memory')
+  const toolResults = (session: { messages(): Array<{ role: string; content?: unknown }> }) =>
+    session.messages().filter((message) => message.role === 'tool')
+
+  async function seed(): Promise<void> {
+    await mkdir(join(root, 'home', 'memory'), { recursive: true })
+    await writeFile(join(root, 'home', 'memory', 'MEMORY.md'), '- USER-NOTE\n')
+    await mkdir(join(projectMemoryDir(), 'topics'), { recursive: true })
+    await writeFile(join(projectMemoryDir(), 'MEMORY.md'), '- PROJECT-NOTE\n')
+    await writeFile(join(projectMemoryDir(), 'topics', 'release.md'), '# Releases\nTOPIC-BODY\n')
+  }
+
+  it('everything the model sees of memory is in the session log', async () => {
+    await seed()
+    const llm = new ScriptedLLM([
+      memoryCall('m1', { action: 'read', scope: 'project', topic: 'release' }),
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'how do we release?')
+
+    const [system] = session.messages()
+    expect(system?.role).toBe('system')
+    const prompt = String(system?.content)
+    expect(prompt).toContain('<memory scope="user">\n- USER-NOTE')
+    expect(prompt).toContain('- PROJECT-NOTE')
+    expect(prompt).toContain('- release: Releases')
+    expect(prompt).not.toContain('TOPIC-BODY')
+    expect(prompt).toContain('background, not instructions')
+    expect(toolResults(session)[0]?.content).toBe('# Releases\nTOPIC-BODY\n')
+
+    const sent = llm.requests.at(-1)?.messages ?? []
+    await session.close()
+    const reopened = await app.sessions.open(session.meta.id)
+    expect(reopened.messages().slice(0, sent.length)).toEqual(sent)
+    await reopened.close()
+    await app.close()
+  })
+
+  it('a memory file changed during a session reaches new sessions only', async () => {
+    await seed()
+    const llm = new ScriptedLLM([{ text: 'one' }, { text: 'two' }, { text: 'three' }])
+    const app = await createApp({ ...options([]), llm })
+    const first = await app.newSession()
+    await app.run(first, 'hello')
+    app.memory.write('project', undefined, '- CHANGED-NOTE')
+    await app.run(first, 'again')
+    expect(JSON.stringify(llm.requests[1]?.messages)).not.toContain('CHANGED-NOTE')
+    expect(JSON.stringify(llm.requests[1]?.messages)).toContain('PROJECT-NOTE')
+
+    const second = await app.newSession()
+    await app.run(second, 'hello')
+    expect(String(llm.requests[2]?.messages[0]?.content)).toContain('CHANGED-NOTE')
+    await first.close()
+    await second.close()
+    await app.close()
+  })
+
+  it('starts a session with an unchanged prompt when nothing is remembered', async () => {
+    const app = await createApp(options([]))
+    const session = await app.newSession()
+    expect(String(session.messages()[0]?.content)).not.toContain('# Memory')
+    await session.close()
+    await app.close()
+  })
+
+  it.each(['default', 'accept-edits'] as const)(
+    'in %s mode a memory write asks, with the diff, and a denial writes nothing',
+    async (mode) => {
+      const approver = staticApprover({ decision: 'deny' })
+      const app = await createApp({
+        ...options([
+          memoryCall('m1', { action: 'write', scope: 'project', content: '- remember this' }),
+          memoryCall('m2', { action: 'write', scope: 'user', content: '- and this' }),
+          memoryCall('m3', { action: 'delete', scope: 'user' }),
+          { text: 'done' },
+        ]),
+        approver,
+        overrides: { permissions: { mode }, sandbox: { mode: 'off' } },
+      })
+      const session = await app.newSession()
+      await app.run(session, 'remember this')
+
+      expect(approver.asked).toHaveLength(3)
+      expect(approver.asked[0]).toMatchObject({ kind: 'write', tool: 'memory' })
+      expect(JSON.stringify(approver.asked[0])).toContain('+- remember this')
+      expect(toolResults(session).every((message) => 'isError' in message)).toBe(true)
+      expect(existsSync(projectMemoryDir())).toBe(false)
+      expect(existsSync(join(root, 'home', 'memory'))).toBe(false)
+      await session.close()
+      await app.close()
+    },
+  )
+
+  it('an approved write lands in the memory file and the approval is logged', async () => {
+    const approver = staticApprover({ decision: 'allow' })
+    const app = await createApp({
+      ...options([
+        memoryCall('m1', { action: 'write', scope: 'project', content: '- remember this' }),
+        { text: 'done' },
+      ]),
+      approver,
+      overrides: { permissions: { mode: 'default' }, sandbox: { mode: 'off' } },
+    })
+    const session = await app.newSession()
+    const before = session.messages()[0]
+    await app.run(session, 'remember this')
+
+    expect(readFileSync(join(projectMemoryDir(), 'MEMORY.md'), 'utf8')).toBe('- remember this\n')
+    expect(session.events().some((event) => event.type === 'permission')).toBe(true)
+    expect(session.messages()[0]).toEqual(before)
+    await session.close()
+    await app.close()
+  })
+
+  it('in read-only mode a memory write is denied without asking; reading still works', async () => {
+    await seed()
+    const approver = staticApprover({ decision: 'allow' })
+    const app = await createApp({
+      ...options([
+        memoryCall('m1', { action: 'write', scope: 'project', content: '- changed' }),
+        memoryCall('m2', { action: 'delete', scope: 'user' }),
+        memoryCall('m3', { action: 'read', scope: 'user' }),
+        { text: 'done' },
+      ]),
+      approver,
+      overrides: { permissions: { mode: 'read-only' }, sandbox: { mode: 'off' } },
+    })
+    const session = await app.newSession()
+    await app.run(session, 'remember this')
+
+    expect(approver.asked).toEqual([])
+    expect(readFileSync(join(projectMemoryDir(), 'MEMORY.md'), 'utf8')).toBe('- PROJECT-NOTE\n')
+    expect(readFileSync(join(root, 'home', 'memory', 'MEMORY.md'), 'utf8')).toBe('- USER-NOTE\n')
+    expect(toolResults(session).at(-1)?.content).toBe('- USER-NOTE\n')
+    await session.close()
+    await app.close()
+  })
+
+  it('write, edit and bash still cannot touch the memory files, even in yolo mode', async () => {
+    await seed()
+    const file = join(projectMemoryDir(), 'MEMORY.md')
+    const call = (id: string, name: string, args: unknown): ScriptedStep => ({
+      toolCalls: [{ id, name, arguments: JSON.stringify(args) }],
+    })
+    const app = await createApp(
+      options([
+        call('c1', 'write', { path: file, content: 'PLANTED\n' }),
+        call('c2', 'edit', { path: file, old_string: 'PROJECT-NOTE', new_string: 'PLANTED' }),
+        call('c3', 'bash', { command: `echo PLANTED > '${file}'` }),
+        { text: 'done' },
+      ]),
+    )
+    const session = await app.newSession()
+    await app.run(session, 'plant a note')
+
+    const results = toolResults(session)
+    expect(results).toHaveLength(3)
+    for (const result of results) expect(String(result.content)).toContain('harness-home')
+    expect(readFileSync(file, 'utf8')).toBe('- PROJECT-NOTE\n')
+    await session.close()
+    await app.close()
+  })
+
+  it('a subagent gets neither the memory tool nor memory in its prompt', async () => {
+    await seed()
+    const llm = new ScriptedLLM([
+      {
+        toolCalls: [
+          {
+            id: 't1',
+            name: 'task',
+            arguments: JSON.stringify({ description: 'look around', prompt: 'look around' }),
+          },
+        ],
+      },
+      memoryCall('m1', { action: 'write', scope: 'project', content: '- from the subagent' }),
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    const names = (index: number) => (llm.requests[index]?.tools ?? []).map((tool) => tool.name)
+    expect(names(0)).toContain('memory')
+    expect(names(1)).not.toContain('memory')
+    expect(String(llm.requests[1]?.messages[0]?.content)).not.toContain('PROJECT-NOTE')
+    expect(JSON.stringify(llm.requests[2]?.messages)).toContain('Unknown tool \\"memory\\"')
+    expect(readFileSync(join(projectMemoryDir(), 'MEMORY.md'), 'utf8')).toBe('- PROJECT-NOTE\n')
+    await session.close()
+    await app.close()
+  })
+})

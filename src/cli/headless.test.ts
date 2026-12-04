@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { HarnessError } from '../core/errors.ts'
+import { asObject, defineTool, requireString } from '../core/tool.ts'
 import type { AgentEvent, Message } from '../core/types.ts'
 import { HEADLESS_DENIAL } from './approval.ts'
 import { call, cli, hang, waitFor } from './testkit.test.ts'
@@ -109,6 +110,33 @@ describe('headless mode (-p)', () => {
     expect(events[0]).toEqual({ type: 'text_delta', text: 'multi\nline' })
     expect(events[3]).toMatchObject({ type: 'tool_end', result: { content: 'ok' } })
     expect(events.at(-1)).toEqual({ type: 'turn_end', reason: 'done' })
+  })
+
+  it('denies a memory write that needs approval: nobody is there to approve it', async () => {
+    const saved: string[] = []
+    const t = cli({
+      decide: (request) =>
+        request.tool === 'memory' && request.kind === 'write' ? 'ask' : 'allow',
+      tools: () => [
+        defineTool<{ content: string }>({
+          spec: { name: 'memory', description: 'Memory.', parameters: { type: 'object' } },
+          parse: (raw) => ({ content: requireString(asObject(raw), 'content') }),
+          permissions: () => [{ kind: 'write', tool: 'memory', path: '/home/memory/MEMORY.md' }],
+          execute: async (args) => {
+            saved.push(args.content)
+            return { content: 'saved' }
+          },
+        }),
+      ],
+      steps: [{ toolCalls: [call('c1', 'memory', { content: '- note' })] }, { text: 'skipped' }],
+    })
+    expect(await t.run(['-p', 'remember this'])).toBe(0)
+
+    expect(saved).toEqual([])
+    const [denied] = toolMessages(t.world.store.sessions[0]?.messages() ?? [])
+    expect(denied).toMatchObject({ isError: true })
+    expect(denied?.content).toContain(HEADLESS_DENIAL)
+    expect(t.world.apps[0]?.permissions.remembered).toEqual([])
   })
 
   it('denies every request that needs approval, tells the model why, and remembers nothing', async () => {

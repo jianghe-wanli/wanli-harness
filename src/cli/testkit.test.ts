@@ -303,7 +303,10 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         model: config.provider.model,
       }) ?? []),
     ])
-    const paths = resolvePaths({ cwd: options.cwd, env: { WANLI_HOME: join(options.cwd, '.home') } })
+    const paths = resolvePaths({
+      cwd: options.cwd,
+      env: { WANLI_HOME: join(options.cwd, '.home') },
+    })
     const app: FakeApp = {
       options,
       closed: 0,
