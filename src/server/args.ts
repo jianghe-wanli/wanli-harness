@@ -16,10 +16,12 @@ export interface ServeOptions {
   apiKeyEnv?: string
   mode?: PermissionMode
   sandbox?: SandboxConfig['mode']
+  windowsSandbox?: NonNullable<SandboxConfig['windows']>
 }
 
 const MODES = ['default', 'accept-edits', 'read-only', 'yolo'] as const
 const SANDBOX_MODES = ['off', 'read-only', 'workspace-write'] as const
+const WINDOWS_SANDBOXES = ['wsl2', 'mxc'] as const
 
 export const SERVE_HELP = `Usage: wanli serve [options]
 
@@ -33,6 +35,9 @@ Options:
                          Environment variable that holds the API key.
       --mode <mode>      Permission mode: ${MODES.join(', ')}.
       --sandbox <mode>   Sandbox mode: ${SANDBOX_MODES.join(', ')}.
+      --windows-sandbox <engine>
+                         On native Windows: ${WINDOWS_SANDBOXES.join(' or ')}, as \`sandbox.windows\` in the
+                         user config. mxc still needs its acknowledged notice.
   -h, --help             Print this help (to stderr).
 `
 
@@ -98,6 +103,9 @@ export function parseServeArgs(argv: readonly string[]): ServeOptions {
       case '--sandbox':
         options.sandbox = oneOf(flag, value(), SANDBOX_MODES)
         break
+      case '--windows-sandbox':
+        options.windowsSandbox = oneOf(flag, value(), WINDOWS_SANDBOXES)
+        break
       default:
         throw new ServeUsageError(
           arg.startsWith('-') ? `unknown option ${flag}` : 'unexpected argument',
@@ -115,6 +123,9 @@ export function serveOverrides(options: ServeOptions): ConfigOverrides {
   if (options.apiKeyEnv !== undefined) provider.apiKeyEnv = options.apiKeyEnv
   if (Object.keys(provider).length > 0) overrides.provider = provider
   if (options.mode !== undefined) overrides.permissions = { mode: options.mode }
-  if (options.sandbox !== undefined) overrides.sandbox = { mode: options.sandbox }
+  const sandbox: NonNullable<ConfigOverrides['sandbox']> = {}
+  if (options.sandbox !== undefined) sandbox.mode = options.sandbox
+  if (options.windowsSandbox !== undefined) sandbox.windows = options.windowsSandbox
+  if (Object.keys(sandbox).length > 0) overrides.sandbox = sandbox
   return overrides
 }

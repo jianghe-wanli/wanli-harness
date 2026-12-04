@@ -1,7 +1,7 @@
 import type { ClientMethod, ClientMethods } from '../../../src/core/protocol.ts'
 import type { PermissionMode } from '../../../src/core/config.ts'
 import type { ApprovalAnswer } from '../../../src/core/types.ts'
-import type { SettingsPatch } from '../shared/api.ts'
+import type { SandboxEngine, SettingsPatch } from '../shared/api.ts'
 import { DesktopError } from './errors.ts'
 import { isDistroName } from './wsl.ts'
 
@@ -34,6 +34,10 @@ function onlyKeys(value: Record<string, unknown>, allowed: readonly string[], wh
 
 export function isPermissionMode(value: unknown): value is PermissionMode {
   return typeof value === 'string' && (MODES as readonly string[]).includes(value)
+}
+
+export function isSandboxEngine(value: unknown): value is SandboxEngine {
+  return value === 'wsl2' || value === 'native'
 }
 
 export function isTheme(value: unknown): value is (typeof THEMES)[number] {
@@ -90,7 +94,7 @@ export function checkModel(value: unknown): string {
 
 export function checkSettingsPatch(value: unknown): SettingsPatch {
   const raw = record(value, 'settings')
-  onlyKeys(raw, ['theme', 'provider', 'permissionMode', 'wslDistro'], 'settings')
+  onlyKeys(raw, ['theme', 'provider', 'permissionMode', 'wslDistro', 'sandboxEngine'], 'settings')
   const patch: SettingsPatch = {}
   if (raw.theme !== undefined) {
     if (!isTheme(raw.theme)) throw invalid('theme')
@@ -113,6 +117,10 @@ export function checkSettingsPatch(value: unknown): SettingsPatch {
     if (raw.wslDistro === undefined || raw.wslDistro === '') patch.wslDistro = undefined
     else if (isDistroName(raw.wslDistro)) patch.wslDistro = raw.wslDistro
     else throw invalid('WSL distribution name')
+  }
+  if (raw.sandboxEngine !== undefined) {
+    if (!isSandboxEngine(raw.sandboxEngine)) throw invalid('sandbox engine')
+    patch.sandboxEngine = raw.sandboxEngine
   }
   return patch
 }

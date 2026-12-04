@@ -19,7 +19,7 @@ import type { CallOutcome } from './channels.ts'
 import { ConnectionManager } from './connections.ts'
 import { Launcher } from './launcher.ts'
 import { nodeProcessRunner } from './process-runner.ts'
-import { locateRuntime } from './runtime.ts'
+import { locateNativeRuntime, locateRuntime } from './runtime.ts'
 import { SettingsStore } from './settings-store.ts'
 import type { Cipher } from './settings-store.ts'
 import {
@@ -179,6 +179,12 @@ function start(): void {
         resourcesPath: process.resourcesPath,
         repoRoot: dirname(app.getAppPath()),
       }),
+    nativeRuntime: () =>
+      locateNativeRuntime({
+        packaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        repoRoot: dirname(app.getAppPath()),
+      }),
   })
   const manager = new ConnectionManager({
     launcher,
@@ -201,6 +207,20 @@ function start(): void {
         properties: ['openDirectory', 'createDirectory'],
       })
       return picked.canceled ? undefined : picked.filePaths[0]
+    },
+    confirmNativeSandbox: async (notice) => {
+      if (mainWindow === undefined) return false
+      const answer = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'Wanli',
+        message: '开启原生 Windows 沙箱？沙箱里的程序能截屏。',
+        detail: notice,
+        buttons: ['不开启', '我已了解，开启'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      return answer.response === 1
     },
     windowControl: (action) => {
       const window = mainWindow

@@ -23,6 +23,15 @@ it('takes the provider address and the name of the key variable', () => {
   })
 })
 
+it('takes the native Windows engine as the user config would', () => {
+  expect(serveOverrides(parseServeArgs(['--windows-sandbox', 'mxc']))).toEqual({
+    sandbox: { windows: 'mxc' },
+  })
+  expect(serveOverrides(parseServeArgs(['--sandbox=read-only', '--windows-sandbox=wsl2']))).toEqual(
+    { sandbox: { mode: 'read-only', windows: 'wsl2' } },
+  )
+})
+
 it('rejects what it does not know', () => {
   for (const argv of [
     ['--base-url', 'file:///etc/passwd'],
@@ -31,6 +40,8 @@ it('rejects what it does not know', () => {
     ['--mode'],
     ['--mode', 'x'],
     ['--sandbox=on'],
+    ['--windows-sandbox'],
+    ['--windows-sandbox', 'native'],
     ['-p', 'hi'],
     ['--cwd', '/'],
   ]) {

@@ -368,8 +368,10 @@ function UsageSection(props: { live: Live }) {
         <span>沙箱</span>
         <b>
           {info.sandbox.active
-            ? `${info.sandbox.backend} · ${networkText(info.sandbox).short}`
-            : '未启用'}
+            ? `${info.sandbox.native?.active ? '原生 MXC' : info.sandbox.backend} · ${networkText(info.sandbox).short}`
+            : info.sandbox.native?.requested && info.sandbox.mode !== 'off'
+              ? '原生 MXC 未启用，命令被拒绝'
+              : '未启用'}
         </b>
       </div>
       <div className="kv">

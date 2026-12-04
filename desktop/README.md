@@ -8,6 +8,25 @@ On Windows the harness processes run inside WSL2, where the Linux sandbox
 works unchanged. The app starts them with `wsl.exe`; when WSL2 is missing it
 says so and starts nothing. On Linux it starts them directly.
 
+WSL2 is the default and stays the default. Settings has a second engine for
+Windows 11, the native sandbox (Microsoft MXC process container): the harness
+then runs as a Windows process from `resources/runtime-win/` and confines
+commands with MXC. It is weaker than WSL2 (a program in it can capture the
+screen, clear the clipboard and find a window by title, and MXC sends
+Microsoft diagnostic data that Wanli cannot turn off), so it is only ever
+chosen by hand, and only after the notice has been confirmed. The
+confirmation is the one `wanli native-sandbox acknowledge` records
+(`~/.wanli/native-sandbox.json` of the Windows user): the main process runs
+that command of the bundled kernel, and only after a second confirmation in a
+system message box that the page does not draw, so the renderer cannot record
+it on its own. Switching
+back to WSL2 keeps the confirmation; "撤回确认" withdraws it. The two engines
+keep separate sessions (WSL home and Windows home): a session opened in one
+is not reopened in the other. When native is
+chosen but cannot start, the status bar and a banner give the reason,
+commands are refused rather than run unconfined, and the banner offers
+switching back to WSL2. Nothing switches engines on its own.
+
 ## Layout and ownership
 
 ```
@@ -87,6 +106,16 @@ all files>`: it changes exactly when a file of the runtime changes and is safe
 as a directory name. `manifest.files` lets a copy be checked against the
 original.
 
+- `resources/runtime-win/`, Windows installer only, used by the native
+  engine: `node/node.exe` (Node.js 24.23.0 for Windows x64, 87 MB; MXC needs
+  Node 24.21 or later), the same kernel and runtime dependencies, and
+  `@microsoft/mxc-sdk@1.1.0` cut down to what Windows x64 loads: its
+  JavaScript, `bin/x64/mxc_ffi.dll` and `bin/x64/wxc-exec.exe`, and of its
+  dependencies `koffi` with the one Windows x64 binary and `semver`
+  (21 MB of the package's 114 MB; `node-pty` and the other platforms'
+  binaries are left out). 112 MB unpacked in total, with its own
+  `manifest.json`.
+
 ### Preparing the runtime
 
 `npm run runtime` (`scripts/prepare-runtime.ts`) writes `release/runtime/`:
@@ -107,6 +136,17 @@ manifest (default `release/runtime`) and runs the same start-up test;
 `--require-run` fails where the binary cannot be executed. electron-builder
 runs the manifest check on the packed app (`scripts/after-pack.mjs`), so an
 installer cannot be produced with a missing or altered runtime.
+
+`npm run runtime:win` (`prepare-runtime.ts --windows x64|arm64`) writes
+`release/runtime-win/` the same way: `node.exe` and the Node.js licence are
+downloaded and compared with the hashes in `WINDOWS_NODE_RELEASE`, and the
+SDK is installed from `scripts/native-sdk/package-lock.json` with
+`--ignore-scripts` and copied file by file through the list in
+`shipsSdkFile`. `npm run dist:win` prepares both runtimes. The `native-windows`
+job of the workflow prepares it on `windows-11-arm`, the only hosted runner
+with a process container, and drives the desktop's launcher and connection
+manager against real MXC (`src/main/native.real.test.ts`,
+`WANLI_DESKTOP_MXC_REAL=1`); it uploads nothing.
 
 To move to another Node.js version, change `NODE_RELEASE` in
 `scripts/lib/runtime.ts`: the version and the hash of the `linux-x64.tar.gz`

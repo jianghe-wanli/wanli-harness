@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { DesktopApi, Settings } from '../shared/api.ts'
+import type { DesktopApi, NativeSandboxState, Settings } from '../shared/api.ts'
 import { createApiHost } from './api-host.ts'
 import type { ApiHostOptions } from './api-host.ts'
 import { API_METHODS } from './channels.ts'
@@ -12,7 +12,9 @@ const SETTINGS: Settings = {
   hasApiKey: false,
   permissionMode: 'default',
   wslDistro: 'Ubuntu',
+  sandboxEngine: 'wsl2',
 }
+const NATIVE: NativeSandboxState = { available: true, acknowledged: false, notice: 'the notice' }
 
 function setup() {
   const options = {
@@ -22,6 +24,7 @@ function setup() {
         platform: 'linux' as const,
         detail: 'ok',
       })),
+      nativeSandbox: vi.fn(async (_command: string) => NATIVE),
     },
     store: {
       settings: vi.fn(() => SETTINGS),
@@ -40,6 +43,7 @@ function setup() {
       listSessions: vi.fn(async () => []),
     },
     pickFolder: vi.fn(async (): Promise<string | undefined> => '/home/me/cart'),
+    confirmNativeSandbox: vi.fn(async (_notice: string): Promise<boolean> => true),
     windowControl: vi.fn(),
     settingsChanged: vi.fn(),
     log: vi.fn(),
@@ -54,6 +58,9 @@ describe('createApiHost', () => {
       getSettings: true,
       setSettings: true,
       setApiKey: true,
+      nativeSandbox: true,
+      acknowledgeNativeSandbox: true,
+      revokeNativeSandbox: true,
       listProjects: true,
       addProject: true,
       removeProject: true,
@@ -67,13 +74,84 @@ describe('createApiHost', () => {
     expect([...API_METHODS].sort()).toEqual(Object.keys(methods).sort())
   })
 
+  it('turns the native sandbox on only when the kernel says the notice is acknowledged', async () => {
+    const { options, host } = setup()
+    const refused = await host('setSettings', [{ sandboxEngine: 'native' }])
+    expect(refused).toMatchObject({ ok: false, message: expect.stringContaining('告知') })
+    expect(options.store.update).not.toHaveBeenCalled()
+
+    options.launcher.nativeSandbox.mockResolvedValue({
+      available: false,
+      unavailable: '原生 MXC 沙箱只存在于 Windows 11。',
+      acknowledged: false,
+      notice: '',
+    })
+    expect(await host('setSettings', [{ sandboxEngine: 'native' }])).toEqual({
+      ok: false,
+      message: '原生 MXC 沙箱只存在于 Windows 11。',
+    })
+    expect(options.store.update).not.toHaveBeenCalled()
+
+    options.launcher.nativeSandbox.mockResolvedValue({ ...NATIVE, acknowledged: true })
+    expect((await host('setSettings', [{ sandboxEngine: 'native' }])).ok).toBe(true)
+    expect(options.store.update).toHaveBeenCalledWith({ sandboxEngine: 'native' })
+    expect(
+      options.launcher.nativeSandbox.mock.calls.every(([command]) => command === 'status'),
+    ).toBe(true)
+  })
+
+  it('records nothing unless the user accepts the notice in the main process window', async () => {
+    const { options, host } = setup()
+    options.confirmNativeSandbox.mockResolvedValueOnce(false)
+    expect(await host('acknowledgeNativeSandbox', [])).toEqual({ ok: true, value: NATIVE })
+    expect(options.confirmNativeSandbox).toHaveBeenCalledWith('the notice')
+    expect(options.launcher.nativeSandbox).not.toHaveBeenCalledWith('acknowledge')
+  })
+
+  it('records and withdraws the acknowledgement through the kernel, never by itself', async () => {
+    const { options, host } = setup()
+    expect(await host('nativeSandbox', [])).toEqual({ ok: true, value: NATIVE })
+    await host('acknowledgeNativeSandbox', [])
+    expect(options.confirmNativeSandbox).toHaveBeenCalledTimes(1)
+    expect(options.launcher.nativeSandbox).toHaveBeenLastCalledWith('acknowledge')
+    // Acknowledging is not choosing: the engine stays what it was.
+    expect(options.store.update).not.toHaveBeenCalled()
+
+    await host('revokeNativeSandbox', [])
+    expect(options.launcher.nativeSandbox).toHaveBeenLastCalledWith('revoke')
+    expect(options.store.update).not.toHaveBeenCalled()
+
+    options.store.settings.mockReturnValue({ ...SETTINGS, sandboxEngine: 'native' })
+    await host('revokeNativeSandbox', [])
+    expect(options.store.update).toHaveBeenCalledWith({ sandboxEngine: 'wsl2' })
+    expect(options.settingsChanged).toHaveBeenCalled()
+  })
+
+  it('checks the environment of the engine the user chose', async () => {
+    const { options, host } = setup()
+    await host('environment', [])
+    expect(options.launcher.environment).toHaveBeenLastCalledWith({
+      wslDistro: 'Ubuntu',
+      engine: 'wsl2',
+    })
+    options.store.settings.mockReturnValue({ ...SETTINGS, sandboxEngine: 'native' })
+    await host('environment', [])
+    expect(options.launcher.environment).toHaveBeenLastCalledWith({
+      wslDistro: 'Ubuntu',
+      engine: 'native',
+    })
+  })
+
   it('routes every method', async () => {
     const { options, host } = setup()
     expect(await host('environment', [])).toEqual({
       ok: true,
       value: { ok: true, platform: 'linux', detail: 'ok' },
     })
-    expect(options.launcher.environment).toHaveBeenCalledWith({ wslDistro: 'Ubuntu' })
+    expect(options.launcher.environment).toHaveBeenCalledWith({
+      wslDistro: 'Ubuntu',
+      engine: 'wsl2',
+    })
     expect(await host('getSettings', [])).toEqual({ ok: true, value: SETTINGS })
     expect(await host('setSettings', [{ theme: 'dark' }])).toMatchObject({
       value: { theme: 'dark' },

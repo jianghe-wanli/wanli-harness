@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { API_KEY_ENV, Launcher } from './launcher.ts'
+import { API_KEY_ENV, Launcher, nodeRunsMxc } from './launcher.ts'
 import type { StartInput } from './launcher.ts'
 import { nodeProcessRunner } from './process-runner.ts'
 import type { ProcessRunner, RunOptions, RunResult } from './process-runner.ts'
@@ -344,6 +344,185 @@ describe('Launcher on Windows (injected wsl.exe)', () => {
       '/mnt/c/Users/me/My Projects/cart',
     ])
     expect(runner.calls.filter((call) => call.kind === 'spawn')).toEqual([])
+  })
+})
+
+describe('Launcher on Windows with the native engine', () => {
+  const NODE = 'C:\\Program Files\\Wanli\\resources\\runtime-win\\node\\node.exe'
+  const ENTRY = 'C:\\Program Files\\Wanli\\resources\\runtime-win\\kernel\\dist\\bin.js'
+  const NOTICE = 'Native Windows sandbox\n\n  - A program in the sandbox can capture the screen.'
+
+  function nativeLauncher(
+    overrides: {
+      version?: string
+      acknowledged?: boolean
+      cli?: (args: string[]) => RunResult | undefined
+      directories?: string[]
+      platform?: NodeJS.Platform
+    } = {},
+  ) {
+    let acknowledged = overrides.acknowledged ?? false
+    const runner = fakeRunner((call) => {
+      if (call.file !== NODE)
+        return {
+          code: null,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.alloc(0),
+          failure: 'not_found',
+        }
+      if (call.args[0] === '--version') return ok(`${overrides.version ?? 'v24.23.0'}\r\n`)
+      const args = call.args.slice(2)
+      const scripted = overrides.cli?.(args)
+      if (scripted !== undefined) return scripted
+      if (args[0] === 'notice')
+        return ok(
+          `${NOTICE}\r\n\r\nTo accept this and allow native mode: wanli native-sandbox acknowledge\r\n`,
+        )
+      if (args[0] === 'acknowledge' && args[1] === '--yes') acknowledged = true
+      if (args[0] === 'revoke') acknowledged = false
+      if (args[0] === 'status') {
+        return ok(
+          JSON.stringify({
+            platform: 'win32',
+            requested: false,
+            acknowledged,
+            ...(acknowledged ? { acknowledgedAt: '2026-12-04T00:00:00.000Z' } : {}),
+            fallback: 'wsl2',
+          }),
+        )
+      }
+      return ok('')
+    })
+    const launcher = new Launcher({
+      platform: overrides.platform ?? 'win32',
+      runner,
+      runtime: () => BUNDLED,
+      nativeRuntime: () => ({ node: NODE, entry: ENTRY, version: '0.3.1-abc' }),
+      env: { PATH: 'C:\\Windows', [API_KEY_ENV]: 'stale', ELECTRON_RUN_AS_NODE: '1' },
+      isDirectory: (path) => (overrides.directories ?? [START.projectPath]).includes(path),
+    })
+    return { runner, launcher }
+  }
+
+  it('starts the Windows kernel in the project with the engine as the user chose it', async () => {
+    const { runner, launcher } = nativeLauncher()
+    const started = await launcher.start({ ...START, engine: 'native' })
+    expect(started.engine).toBe('native')
+    const spawned = runner.calls.at(-1)
+    expect(spawned).toMatchObject({ kind: 'spawn', file: NODE, cwd: START.projectPath })
+    expect(spawned?.args).toEqual([
+      ENTRY,
+      'serve',
+      '--mode',
+      'accept-edits',
+      '--windows-sandbox',
+      'mxc',
+      '--model',
+      'model-x',
+      '--base-url',
+      'https://api.example.com/v1',
+      '--api-key-env',
+      API_KEY_ENV,
+    ])
+    expect(spawned?.env?.[API_KEY_ENV]).toBe(SECRET)
+    expect(spawned?.env?.ELECTRON_RUN_AS_NODE).toBeUndefined()
+    // WSL is not involved at all.
+    expect(runner.calls.some((call) => call.file === 'wsl.exe')).toBe(false)
+    for (const call of runner.calls) expect(call.args.join(' ')).not.toContain(SECRET)
+  })
+
+  it('keeps the WSL 2 path for every other engine value', async () => {
+    for (const engine of [undefined, 'wsl2'] as const) {
+      const { runner, launcher } = windowsLauncher(windowsAnswers())
+      const started = await launcher.start({ ...START, ...(engine ? { engine } : {}) })
+      expect(started.engine).toBe('wsl2')
+      expect(runner.calls.every((call) => call.file === 'wsl.exe')).toBe(true)
+      expect(runner.calls.at(-1)?.args).not.toContain('--windows-sandbox')
+    }
+  })
+
+  it('starts nothing when the bundled Node is too old for MXC or the project is gone', async () => {
+    const old = nativeLauncher({ version: 'v22.23.5' })
+    await expect(old.launcher.start({ ...START, engine: 'native' })).rejects.toThrow(/24\.21/)
+    expect(
+      await old.launcher.environment({ wslDistro: undefined, engine: 'native' }),
+    ).toMatchObject({ ok: false, fix: expect.stringContaining('WSL 2') })
+    const gone = nativeLauncher({ directories: [] })
+    await expect(gone.launcher.start({ ...START, engine: 'native' })).rejects.toThrow(/项目文件夹/)
+    for (const { runner } of [old, gone]) {
+      expect(runner.calls.some((call) => call.kind === 'spawn')).toBe(false)
+    }
+  })
+
+  it('reports a healthy native runtime, and refuses native outside Windows', async () => {
+    const { launcher } = nativeLauncher()
+    expect(await launcher.environment({ wslDistro: undefined, engine: 'native' })).toEqual({
+      ok: true,
+      platform: 'win32',
+      detail: 'Windows 原生 · MXC 进程容器 · Node 24.23.0 · 运行环境 0.3.1-abc',
+    })
+    const linux = nativeLauncher({ platform: 'linux' })
+    await expect(linux.launcher.start({ ...START, engine: 'native' })).rejects.toThrow(/Windows 11/)
+    expect(await linux.launcher.nativeSandbox('status')).toMatchObject({
+      available: false,
+      acknowledged: false,
+    })
+    expect(linux.runner.calls).toEqual([])
+  })
+
+  it('reads, records and withdraws the acknowledgement with the kernel CLI', async () => {
+    const { runner, launcher } = nativeLauncher()
+    expect(await launcher.nativeSandbox('status')).toEqual({
+      available: true,
+      acknowledged: false,
+      notice: NOTICE,
+    })
+    expect(runner.calls.some((call) => call.args.includes('acknowledge'))).toBe(false)
+
+    expect(await launcher.nativeSandbox('acknowledge')).toEqual({
+      available: true,
+      acknowledged: true,
+      acknowledgedAt: '2026-12-04T00:00:00.000Z',
+      notice: NOTICE,
+    })
+    expect(runner.calls.find((call) => call.args.includes('acknowledge'))?.args).toEqual([
+      ENTRY,
+      'native-sandbox',
+      'acknowledge',
+      '--yes',
+    ])
+    expect((await launcher.nativeSandbox('revoke')).acknowledged).toBe(false)
+    for (const call of runner.calls) expect(call.env?.[API_KEY_ENV]).toBeUndefined()
+  })
+
+  it('does not report an acknowledgement the kernel did not confirm', async () => {
+    const failing = nativeLauncher({
+      cli: (args) =>
+        args[0] === 'acknowledge'
+          ? { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('EPERM: cannot write') }
+          : undefined,
+    })
+    await expect(failing.launcher.nativeSandbox('acknowledge')).rejects.toThrow(/EPERM/)
+    const garbled = nativeLauncher({
+      cli: (args) => (args[0] === 'status' ? ok('yes') : undefined),
+    })
+    await expect(garbled.launcher.nativeSandbox('status')).rejects.toThrow(/格式不对/)
+  })
+
+  it('knows which Node versions the MXC SDK works on', () => {
+    expect(['v24.21.0', 'v24.23.0', 'v26.8.0', 'v27.0.0'].map(nodeRunsMxc)).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ])
+    expect(['v22.23.5', 'v24.20.9', 'v25.9.0', 'v26.7.0', ''].map(nodeRunsMxc)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+    ])
   })
 })
 

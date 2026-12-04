@@ -78,6 +78,51 @@ export function locateRuntime(input: {
   return { kind: 'bundled', dir, version, node, entry }
 }
 
+/** The Windows Node and kernel that run outside WSL, for the native MXC sandbox. Host paths. */
+export interface NativeRuntime {
+  node: string
+  entry: string
+  version: string
+}
+
+/**
+ * Finds `resources/runtime-win/`, which only the Windows installer carries. Running from
+ * source it is `desktop/release/runtime-win/`, written by `npm run runtime:win`.
+ */
+export function locateNativeRuntime(input: {
+  packaged: boolean
+  resourcesPath: string
+  repoRoot: string
+}): NativeRuntime {
+  const dir = input.packaged
+    ? join(input.resourcesPath, 'runtime-win')
+    : join(input.repoRoot, 'desktop', 'release', 'runtime-win')
+  const broken = (what: string): DesktopError =>
+    new DesktopError(
+      'runtime_missing',
+      input.packaged
+        ? `安装包里没有完整的原生 Windows 运行环境（${what}）。请重新安装 Wanli。`
+        : `找不到原生 Windows 运行环境 ${dir}（${what}）。请先在 desktop/ 里运行 npm run runtime:win。`,
+    )
+  let manifest: unknown
+  try {
+    manifest = JSON.parse(readFileSync(join(dir, MANIFEST_NAME), 'utf8'))
+  } catch {
+    throw broken('缺少清单文件')
+  }
+  if (!isRecord(manifest)) throw broken('清单文件无效')
+  const version = manifest.version
+  if (typeof version !== 'string' || !VERSION.test(version)) throw broken('清单里的版本号无效')
+  if (!isRecord(manifest.node) || manifest.node.platform !== 'win32') {
+    throw broken('不是 Windows 的 Node')
+  }
+  const node = inside(dir, manifest.node.binary)
+  if (node === undefined) throw broken('缺少 Node')
+  const entry = isRecord(manifest.kernel) ? inside(dir, manifest.kernel.entry) : undefined
+  if (entry === undefined) throw broken('缺少内核')
+  return { node: join(dir, ...node.split('/')), entry: join(dir, ...entry.split('/')), version }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

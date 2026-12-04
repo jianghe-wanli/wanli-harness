@@ -10,7 +10,9 @@ import {
   NODE_BINARY,
   parseManifest,
   RuntimeError,
+  shipsSdkFile,
   verifyRuntime,
+  WINDOWS_NODE_BINARY,
 } from './runtime.ts'
 
 let root: string
@@ -67,6 +69,66 @@ describe('buildManifest', () => {
     expect(() => buildManifest({ kernelVersion: '../x', files: hashTree(root) })).toThrow(
       RuntimeError,
     )
+  })
+})
+
+describe('the native Windows runtime', () => {
+  const SDK = 'kernel/node_modules/@microsoft/mxc-sdk'
+  const windowsFiles = (): Record<string, string> => {
+    put(WINDOWS_NODE_BINARY, 'node')
+    put(`${SDK}/package.json`, '{}')
+    put(`${SDK}/dist/v1/index.js`, 'sdk')
+    put(`${SDK}/bin/arm64/mxc_ffi.dll`, 'dll')
+    put(`${SDK}/bin/arm64/wxc-exec.exe`, 'exe')
+    return hashTree(root)
+  }
+
+  it('names the Windows Node and needs the SDK with the binaries of its architecture', () => {
+    const files = windowsFiles()
+    const manifest = buildManifest({ kernelVersion: '1.2.3', files, windows: 'arm64' })
+    expect(manifest.node).toEqual({
+      version: '24.23.0',
+      platform: 'win32',
+      arch: 'arm64',
+      binary: 'node/node.exe',
+    })
+    expect(() => buildManifest({ kernelVersion: '1.2.3', files, windows: 'x64' })).toThrow(
+      /missing .*bin\/x64\/mxc_ffi\.dll/,
+    )
+    delete files[`${SDK}/dist/v1/index.js`]
+    expect(() => buildManifest({ kernelVersion: '1.2.3', files, windows: 'arm64' })).toThrow(
+      /missing .*dist\/v1\/index\.js/,
+    )
+  })
+
+  it('ships only what the kernel loads on that architecture', () => {
+    const shipped = (path: string): boolean => shipsSdkFile(path, 'x64')
+    expect(
+      [
+        '@microsoft/mxc-sdk/package.json',
+        '@microsoft/mxc-sdk/dist/v1/index.js',
+        '@microsoft/mxc-sdk/bin/x64/mxc_ffi.dll',
+        '@microsoft/mxc-sdk/bin/x64/wxc-exec.exe',
+        'koffi/index.js',
+        'koffi/src/koffi/src/static.js',
+        '@koromix/koffi-win32-x64/koffi.node',
+        'semver/index.js',
+      ].filter((path) => !shipped(path)),
+    ).toEqual([])
+    expect(
+      [
+        '@microsoft/mxc-sdk/bin/arm64/mxc_ffi.dll',
+        '@microsoft/mxc-sdk/bin/x64/wxc-test-proxy.exe',
+        '@microsoft/mxc-sdk/bin/linux-x64/lxc-exec',
+        '@microsoft/mxc-sdk/dist/v1/index.d.ts',
+        '@koromix/koffi-win32-arm64/koffi.node',
+        '@koromix/koffi-linux-x64/koffi.node',
+        'koffi/src/koffi/src/ffi.cc',
+        'koffi/vendor/node-api-headers/include/node_api.h',
+        'node-pty/prebuilds/win32-x64/pty.node',
+        'node-addon-api/napi.h',
+      ].filter(shipped),
+    ).toEqual([])
   })
 })
 

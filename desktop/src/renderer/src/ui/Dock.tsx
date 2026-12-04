@@ -3,7 +3,8 @@ import type { PermissionMode } from '../../../../../src/core/config.ts'
 import type { ServerInfo } from '../../../../../src/core/protocol.ts'
 import type { PermissionRequest } from '../../../../../src/core/types.ts'
 import { DOCK_MODES, type Live } from '../app/store.ts'
-import { networkText, relativePath } from '../state/format.ts'
+import type { SandboxEngine } from '../../../shared/api.ts'
+import { engineText, networkText, relativePath } from '../state/format.ts'
 import type { Approval } from '../state/view.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { Icon } from './icons.tsx'
@@ -48,12 +49,43 @@ function ModePopover(props: { up?: boolean; style?: React.CSSProperties }) {
   )
 }
 
+/** The engine that confines commands, and why it does not when it does not. */
+function SandboxChip(props: { sandbox: ServerInfo['sandbox']; engine: SandboxEngine | undefined }) {
+  const { sandbox } = props
+  const engine = engineText(sandbox, props.engine)
+  const refused = sandbox.mode !== 'off' ? engine.refused : undefined
+  const ok = sandbox.active && sandbox.networkUnavailable === undefined && refused === undefined
+  return (
+    <span
+      // The engine name is never squeezed out of the bar; the plain sandbox chip gives way first.
+      className={`chip ${engine.name === '沙箱' ? 'shrink first' : 'engine'}${ok ? '' : ' warn'}`}
+      title={
+        refused !== undefined
+          ? `原生 MXC 沙箱没有启用，命令会被拒绝，不会不受限制地运行。${refused}`
+          : sandbox.active
+            ? `${engine.name === '沙箱' ? sandbox.backend : `${engine.name}（${sandbox.backend}）`} · ${sandbox.mode === 'read-only' ? '项目只读' : '只能写项目目录'} · ${networkText(sandbox).long}`
+            : (sandbox.reason ?? '命令不受限制地运行')
+      }
+    >
+      <Icon name="box" />
+      <span>
+        {refused !== undefined
+          ? '原生 MXC 未启用'
+          : sandbox.active
+            ? `${engine.name} · ${networkText(sandbox).chip}`
+            : '无沙箱'}
+      </span>
+    </span>
+  )
+}
+
 /** The row of facts under the input: project, mode, sandbox, context, model. */
 function Chips(props: {
   info: ServerInfo | undefined
   ratio: number
   projectName: string
   home?: boolean
+  engine?: SandboxEngine
 }) {
   const store = useStore()
   const app = useApp()
@@ -84,23 +116,7 @@ function Chips(props: {
         {MODE_TEXT[mode].chip}
         <Icon name="chevron" className="cv" />
       </button>
-      {sandbox && (
-        <span
-          className={
-            sandbox.active && sandbox.networkUnavailable === undefined
-              ? 'chip shrink first'
-              : 'chip shrink first warn'
-          }
-          title={
-            sandbox.active
-              ? `${sandbox.backend} · ${sandbox.mode === 'read-only' ? '项目只读' : '只能写项目目录'} · ${networkText(sandbox).long}`
-              : (sandbox.reason ?? '命令不受限制地运行')
-          }
-        >
-          <Icon name="box" />
-          <span>{sandbox.active ? `沙箱 · ${networkText(sandbox).chip}` : '无沙箱'}</span>
-        </span>
-      )}
+      {sandbox && <SandboxChip sandbox={sandbox} engine={props.engine} />}
       <span style={{ flex: 1 }} />
       <button
         type="button"
@@ -443,7 +459,12 @@ export function Dock(props: { live: Live }) {
   const view = state.view
   const project = app.projects.find((p) => p.id === live.projectId)
   const chips = (
-    <Chips info={state.info} ratio={view.usage.contextRatio} projectName={project?.name ?? ''} />
+    <Chips
+      info={state.info}
+      ratio={view.usage.contextRatio}
+      projectName={project?.name ?? ''}
+      engine={live.engine}
+    />
   )
   return (
     <div className="dock">

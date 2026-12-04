@@ -30,6 +30,11 @@ forceCodeSigning: false
 publish: null
 
 win:
+  # Windows only: Node.js for Windows, the kernel again and the Windows part of the MXC SDK,
+  # for the opt-in native sandbox. Lands in resources/runtime-win/.
+  extraResources:
+    - from: release/runtime-win
+      to: runtime-win
   target:
     - target: nsis
       arch: [x64]

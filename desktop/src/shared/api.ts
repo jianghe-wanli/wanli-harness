@@ -36,6 +36,12 @@ export type EnvironmentStatus =
       fix?: string
     }
 
+/**
+ * What confines commands on Windows. `wsl2`: bubblewrap inside a WSL 2 distribution, the default.
+ * `native`: a Microsoft MXC process container on Windows itself, weaker, chosen only by the user.
+ */
+export type SandboxEngine = 'wsl2' | 'native'
+
 export interface Settings {
   theme: 'system' | 'light' | 'dark'
   provider: { baseUrl: string; model: string }
@@ -45,14 +51,33 @@ export interface Settings {
   permissionMode: PermissionMode
   /** WSL distribution harness processes run in; `undefined` uses the default one. Windows only. */
   wslDistro?: string
+  /**
+   * Windows only; `wsl2` elsewhere and until the user picks `native`. The main process accepts
+   * `native` only while the notice is acknowledged (`DesktopApi.acknowledgeNativeSandbox`).
+   */
+  sandboxEngine: SandboxEngine
 }
 
 export type SettingsPatch = Partial<Omit<Settings, 'hasApiKey'>>
+
+/** The native Windows sandbox as the main process and the kernel on Windows see it. */
+export interface NativeSandboxState {
+  /** False where native mode cannot be chosen at all; `unavailable` says why. */
+  available: boolean
+  unavailable?: string
+  /** Whether the notice in its current version is acknowledged, in the file the CLI uses too. */
+  acknowledged: boolean
+  acknowledgedAt?: string
+  /** The kernel's notice, verbatim; this is the text an acknowledgement refers to. */
+  notice: string
+}
 
 /** A running harness process serving one session. */
 export interface Connection {
   id: string
   projectId: string
+  /** What the process was started under; absent on Linux, where there is no choice. */
+  engine?: SandboxEngine
   info: ServerInfo
   session: SessionSummary
   events: SessionEvent[]
@@ -91,6 +116,17 @@ export interface DesktopApi {
   setSettings(patch: SettingsPatch): Promise<Settings>
   /** Stores the key encrypted for this OS user; an empty string removes it. */
   setApiKey(key: string): Promise<void>
+
+  /** Reads the notice and whether it is acknowledged. Changes nothing. */
+  nativeSandbox(): Promise<NativeSandboxState>
+  /**
+   * Records that the user accepted the notice, through the kernel's own
+   * `wanli native-sandbox acknowledge`. Call only from the user's click under the full notice.
+   * Does not switch the engine; `setSettings({ sandboxEngine: 'native' })` does.
+   */
+  acknowledgeNativeSandbox(): Promise<NativeSandboxState>
+  /** Withdraws the acknowledgement and goes back to WSL 2. */
+  revokeNativeSandbox(): Promise<NativeSandboxState>
 
   listProjects(): Promise<Project[]>
   /** Shows the folder picker. Resolves `undefined` when dismissed. */

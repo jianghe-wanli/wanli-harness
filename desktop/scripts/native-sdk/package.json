@@ -1,0 +1,9 @@
+{
+  "name": "wanli-desktop-native-sdk",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "@microsoft/mxc-sdk": "1.1.0"
+  },
+  "description": "Pins @microsoft/mxc-sdk and its dependencies for the Windows runtime; see scripts/prepare-runtime.ts."
+}

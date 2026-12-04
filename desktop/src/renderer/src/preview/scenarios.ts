@@ -460,7 +460,18 @@ function stub(id: string, projectId: string, title: string, at: number): FakeSes
   return session
 }
 
-export type ScenarioName = 'approval' | 'fetch' | 'new' | 'finished' | 'live' | 'env' | 'plan'
+export type ScenarioName =
+  | 'approval'
+  | 'fetch'
+  | 'new'
+  | 'finished'
+  | 'live'
+  | 'env'
+  | 'plan'
+  | 'native-off'
+  | 'native-notice'
+  | 'native-on'
+  | 'native-failed'
 
 /** Sessions as the mockups show them, relative to `now`. */
 export function seed(scenario: ScenarioName, now: number): FakeSession[] {

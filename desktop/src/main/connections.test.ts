@@ -78,6 +78,7 @@ describe('ConnectionManager', () => {
       provider: { baseUrl: 'https://api.example.com/v1', model: 'model-x' },
       hasApiKey: true,
       permissionMode: 'default',
+      sandboxEngine: 'wsl2',
     }
     manager = create()
   })
@@ -103,6 +104,7 @@ describe('ConnectionManager', () => {
         model: 'model-x',
         baseUrl: 'https://api.example.com/v1',
         apiKey: SECRET,
+        engine: 'wsl2',
         wslDistro: undefined,
       },
     ])

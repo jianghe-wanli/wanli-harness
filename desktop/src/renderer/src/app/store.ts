@@ -3,7 +3,9 @@ import type {
   ConnectionMessage,
   DesktopApi,
   EnvironmentStatus,
+  NativeSandboxState,
   Project,
+  SandboxEngine,
   Settings,
   SettingsPatch,
 } from '../../../shared/api.ts'
@@ -36,6 +38,8 @@ export interface Live {
   projectId: string
   summary: SessionSummary
   state: SessionState
+  /** What the process of this connection runs under; absent on Linux. */
+  engine?: SandboxEngine
 }
 
 export interface UndoConfirm {
@@ -92,6 +96,11 @@ export interface AppState {
   terminal: boolean
   popover?: Popover
   settingsOpen: boolean
+  /** The native Windows sandbox as the kernel reports it; loaded when the settings open. */
+  native?: NativeSandboxState
+  /** The notice is on screen, waiting for the user to accept or decline it. */
+  nativeNotice?: boolean
+  nativeBusy?: boolean
   searchOpen: boolean
   undoConfirm?: UndoConfirm
   rewindConfirm?: RewindConfirm
@@ -233,6 +242,7 @@ export class Store {
       projectId: connection.projectId,
       summary: connection.session,
       state: openSession(connection),
+      ...(connection.engine !== undefined ? { engine: connection.engine } : {}),
     }
     const id = connection.session.meta.id
     this.byConnection.set(connection.id, id)
@@ -394,8 +404,22 @@ export class Store {
   }
 
   /** Reconnects the session in `mode`; false when the session did not come back in that mode. */
+  /** WSL 2 and native Windows keep separate sessions: one cannot be reopened in the other. */
+  private elsewhere(live: Live | undefined): boolean {
+    const engine = this.state.settings?.sandboxEngine
+    if (live?.engine === undefined || engine === undefined || live.engine === engine) return false
+    const name = (e: SandboxEngine): string => (e === 'native' ? '原生 MXC' : 'WSL 2')
+    this.toast(
+      `这个会话属于 ${name(live.engine)}，现在的沙箱引擎是 ${name(engine)}。请新建会话，或在设置里改回 ${name(live.engine)}。`,
+    )
+    return true
+  }
+
   private async switchMode(live: Live, mode: PermissionMode): Promise<boolean> {
     const id = live.summary.meta.id
+    if ((mode !== live.state.info.permissionMode || live.state.closed) && this.elsewhere(live)) {
+      return false
+    }
     if (mode !== live.state.info.permissionMode || live.state.closed) {
       this.set({ busy: 'mode' })
       await this.drop(id)
@@ -427,6 +451,8 @@ export class Store {
       return
     }
     if (mode === 'plan') {
+      // Refused before it is marked: a session that cannot be reconnected must not be left planning.
+      if (now !== 'read-only' && this.elsewhere(live)) return
       // Marked first: a session that fails to come back read-only is then still treated as planning.
       this.setPlan(id, back ?? live.state.info.permissionMode)
       await this.switchMode(live, 'read-only')
@@ -461,6 +487,7 @@ export class Store {
     const live = this.state.live[route.sessionId]
     // A session started a moment ago is not in the listed sessions yet; its connection knows the project.
     const projectId = live?.projectId
+    if (this.elsewhere(live)) return
     await this.drop(route.sessionId)
     await this.openSession(route.sessionId, live?.state.info.permissionMode, projectId)
   }
@@ -753,6 +780,105 @@ export class Store {
       this.toast(`保存失败：${messageOf(error)}`)
       return false
     }
+  }
+
+  // ───────── native Windows sandbox ─────────
+
+  async loadNative(): Promise<void> {
+    try {
+      this.set({ native: await this.api.nativeSandbox() })
+    } catch (error) {
+      this.set({
+        native: {
+          available: false,
+          unavailable: messageOf(error),
+          acknowledged: false,
+          notice: '',
+        },
+      })
+    }
+  }
+
+  /**
+   * Chooses what confines commands on Windows. Native is never chosen without the notice: an
+   * unacknowledged one is shown first and `acceptNativeNotice` finishes the choice.
+   */
+  async chooseEngine(engine: SandboxEngine): Promise<void> {
+    if (this.state.nativeBusy || this.state.settings?.sandboxEngine === engine) return
+    if (engine === 'native') {
+      if (this.state.native === undefined) await this.loadNative()
+      const native = this.state.native
+      if (!native?.available) {
+        this.toast(native?.unavailable ?? '原生沙箱在这台电脑上不可用')
+        return
+      }
+      if (!native.acknowledged) {
+        this.set({ nativeNotice: true })
+        return
+      }
+    }
+    await this.applyEngine(engine)
+  }
+
+  async acceptNativeNotice(): Promise<void> {
+    if (this.state.nativeBusy) return
+    this.set({ nativeBusy: true })
+    try {
+      const native = await this.api.acknowledgeNativeSandbox()
+      this.set({ native })
+      if (!native.acknowledged) {
+        this.set({ nativeBusy: undefined })
+        this.toast('没有开启原生模式：告知没有被确认')
+        return
+      }
+      this.set({ nativeBusy: undefined, nativeNotice: undefined })
+      await this.applyEngine('native')
+    } catch (error) {
+      this.set({ nativeBusy: undefined })
+      this.toast(`没有开启原生模式：${messageOf(error)}`)
+    }
+  }
+
+  /** Withdraws the acknowledgement; the main process puts the engine back to WSL 2 with it. */
+  async revokeNative(): Promise<void> {
+    if (this.state.nativeBusy) return
+    this.set({ nativeBusy: true })
+    try {
+      const native = await this.api.revokeNativeSandbox()
+      this.set({ native, settings: await this.api.getSettings() })
+      await this.refreshEnvironment()
+      this.toast('已撤回确认，沙箱引擎是 WSL 2')
+    } catch (error) {
+      this.toast(`撤回失败：${messageOf(error)}`)
+    } finally {
+      this.set({ nativeBusy: undefined })
+    }
+  }
+
+  private async applyEngine(engine: SandboxEngine): Promise<void> {
+    this.set({ nativeBusy: true })
+    try {
+      await this.api.setSettings({ sandboxEngine: engine })
+      this.set({ settings: await this.api.getSettings() })
+      await this.refreshEnvironment()
+      // Each engine lists its own sessions.
+      if (this.state.env?.ok) await this.loadProjects()
+      const open = Object.values(this.state.live).some((live) => !live.state.closed)
+      this.toast(
+        `${engine === 'native' ? '已开启原生 MXC 沙箱' : '已改回 WSL 2，原生模式的确认仍然保留'}${open ? '；已打开的会话留在原来的引擎里，新会话用新的引擎' : ''}`,
+      )
+    } catch (error) {
+      this.toast(`没有切换沙箱引擎：${messageOf(error)}`)
+    } finally {
+      this.set({ nativeBusy: undefined })
+    }
+  }
+
+  private async refreshEnvironment(): Promise<void> {
+    const had = this.state.env?.ok === true
+    const env = await this.api.environment()
+    this.set({ env })
+    if (env.ok && !had) await this.loadProjects()
   }
 
   async addProject(): Promise<void> {

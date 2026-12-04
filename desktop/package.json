@@ -16,8 +16,9 @@
     "check": "npm run typecheck && npm run test && npm run check:packaging",
     "check:packaging": "tsc --noEmit -p scripts/tsconfig.json && vitest run --config scripts/vitest.config.ts",
     "runtime": "node scripts/prepare-runtime.ts",
+    "runtime:win": "node scripts/prepare-runtime.ts --skip-kernel-build --windows x64",
     "runtime:verify": "node scripts/verify-runtime.ts",
-    "dist:win": "npm run build && npm run runtime && electron-builder --win nsis --x64 --publish never",
+    "dist:win": "npm run build && npm run runtime && npm run runtime:win && electron-builder --win nsis --x64 --publish never",
     "dist:linux": "npm run build && npm run runtime && electron-builder --linux AppImage --x64 --publish never"
   },
   "dependencies": {

@@ -3,7 +3,12 @@
  * `resources/runtime/`: the pinned Linux Node.js binary, the built kernel
  * with its runtime dependencies, and a manifest.
  *
- *   node scripts/prepare-runtime.ts [--skip-kernel-build]
+ * With `--windows <x64|arm64>` it prepares `release/runtime-win/` instead,
+ * which the Windows installer ships as `resources/runtime-win/` for the
+ * native MXC sandbox: the pinned Windows Node.js binary, the same kernel, and
+ * the part of `@microsoft/mxc-sdk` a Windows process container needs.
+ *
+ *   node scripts/prepare-runtime.ts [--skip-kernel-build] [--windows <x64|arm64>]
  *
  * Runs on Linux and Windows. Needs network access for the Node.js download
  * (verified against a pinned SHA-256) and for `npm ci`.
@@ -15,6 +20,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -30,10 +36,15 @@ import {
   MANIFEST_FILE,
   NODE_BINARY,
   NODE_RELEASE,
+  MXC_SDK,
   RuntimeError,
   sha256,
+  shipsSdkFile,
   verifyRuntime,
+  WINDOWS_NODE_BINARY,
+  WINDOWS_NODE_RELEASE,
 } from './lib/runtime.ts'
+import type { WindowsArch } from './lib/runtime.ts'
 import { smokeTest } from './lib/smoke.ts'
 import { readTarFiles } from './lib/tar.ts'
 
@@ -41,8 +52,8 @@ const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const repoDir = resolve(desktopDir, '..')
 const releaseDir = join(desktopDir, 'release')
 const cacheDir = join(releaseDir, '.cache')
-const runtimeDir = join(releaseDir, 'runtime')
-const stagingDir = join(releaseDir, 'runtime.staging')
+let runtimeDir = join(releaseDir, 'runtime')
+let stagingDir = join(releaseDir, 'runtime.staging')
 
 function log(message: string): void {
   process.stdout.write(`[runtime] ${message}\n`)
@@ -62,33 +73,106 @@ function npm(args: string[], cwd: string): void {
   if (result.status !== 0) throw new RuntimeError(`npm ${args.join(' ')} failed in ${cwd}`)
 }
 
-async function nodeArchive(): Promise<Buffer> {
-  const name = `node-v${NODE_RELEASE.version}-${NODE_RELEASE.platform}-${NODE_RELEASE.arch}.tar.gz`
+/** Downloads `url` once; the content must have the pinned hash. */
+async function pinned(name: string, url: string, expected: string): Promise<Buffer> {
   const cached = join(cacheDir, name)
   if (existsSync(cached)) {
     const data = readFileSync(cached)
-    if (sha256(data) === NODE_RELEASE.sha256) {
+    if (sha256(data) === expected) {
       log(`using cached ${name}`)
       return data
     }
     log(`cached ${name} does not match the pinned hash; downloading again`)
     rmSync(cached)
   }
-  const mirror = (process.env.WANLI_NODE_MIRROR ?? 'https://nodejs.org/dist').replace(/\/+$/, '')
-  const url = `${mirror}/v${NODE_RELEASE.version}/${name}`
   log(`downloading ${url}`)
   const response = await fetch(url)
   if (!response.ok) throw new RuntimeError(`download failed: ${response.status} for ${url}`)
   const data = Buffer.from(await response.arrayBuffer())
   const actual = sha256(data)
-  if (actual !== NODE_RELEASE.sha256) {
+  if (actual !== expected) {
     throw new RuntimeError(
-      `${name} has SHA-256 ${actual}, expected ${NODE_RELEASE.sha256}; refusing to use it`,
+      `${name} has SHA-256 ${actual}, expected ${expected}; refusing to use it`,
     )
   }
   mkdirSync(cacheDir, { recursive: true })
   writeFileSync(cached, data)
   return data
+}
+
+function nodeMirror(): string {
+  return (process.env.WANLI_NODE_MIRROR ?? 'https://nodejs.org/dist').replace(/\/+$/, '')
+}
+
+function nodeArchive(): Promise<Buffer> {
+  const name = `node-v${NODE_RELEASE.version}-${NODE_RELEASE.platform}-${NODE_RELEASE.arch}.tar.gz`
+  return pinned(name, `${nodeMirror()}/v${NODE_RELEASE.version}/${name}`, NODE_RELEASE.sha256)
+}
+
+async function stageWindowsNode(arch: WindowsArch): Promise<void> {
+  const { version, sha256: hashes, licenseSha256 } = WINDOWS_NODE_RELEASE
+  const binary = await pinned(
+    `node-v${version}-win-${arch}.exe`,
+    `${nodeMirror()}/v${version}/win-${arch}/node.exe`,
+    hashes[arch],
+  )
+  // The standalone node.exe comes without its licence text.
+  const license = await pinned(
+    `node-v${version}-LICENSE`,
+    `https://raw.githubusercontent.com/nodejs/node/v${version}/LICENSE`,
+    licenseSha256,
+  )
+  mkdirSync(join(stagingDir, 'node'), { recursive: true })
+  writeFileSync(join(stagingDir, WINDOWS_NODE_BINARY), binary)
+  writeFileSync(join(stagingDir, 'node/LICENSE'), license)
+}
+
+/**
+ * Adds the MXC SDK to the staged kernel's `node_modules`, from the lock file in
+ * `scripts/native-sdk/`, keeping only what a Windows process container of `arch` needs.
+ */
+function stageSdk(arch: WindowsArch): void {
+  const source = join(desktopDir, 'scripts/native-sdk')
+  const work = join(releaseDir, 'native-sdk.staging')
+  rmSync(work, { recursive: true, force: true })
+  mkdirSync(work, { recursive: true })
+  cpSync(join(source, 'package.json'), join(work, 'package.json'))
+  cpSync(join(source, 'package-lock.json'), join(work, 'package-lock.json'))
+  log(`installing ${MXC_SDK} for win32-${arch} (npm ci --ignore-scripts)`)
+  npm(
+    [
+      'ci',
+      '--omit=dev',
+      '--ignore-scripts',
+      '--no-bin-links',
+      '--no-audit',
+      '--no-fund',
+      '--os=win32',
+      `--cpu=${arch}`,
+    ],
+    work,
+  )
+  const from = join(work, 'node_modules')
+  const to = join(stagingDir, 'kernel/node_modules')
+  let count = 0
+  const walk = (dir: string, prefix: string): void => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name)
+      const relative = prefix ? `${prefix}/${name}` : name
+      const stat = lstatSync(path)
+      if (stat.isDirectory()) walk(path, relative)
+      else if (stat.isFile() && shipsSdkFile(relative, arch)) {
+        const target = join(to, relative)
+        if (existsSync(target)) throw new RuntimeError(`${relative} is already in the kernel`)
+        mkdirSync(dirname(target), { recursive: true })
+        cpSync(path, target)
+        count += 1
+      }
+    }
+  }
+  walk(from, '')
+  rmSync(work, { recursive: true, force: true })
+  log(`kept ${count} files of ${MXC_SDK} and its dependencies`)
 }
 
 function stageNode(archive: Buffer): void {
@@ -161,19 +245,38 @@ function stageKernel(): string {
   return pkg.version
 }
 
+function parseArgs(argv: string[]): { skipKernelBuild: boolean; windows: WindowsArch | undefined } {
+  let skipKernelBuild = false
+  let windows: WindowsArch | undefined
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--skip-kernel-build') skipKernelBuild = true
+    else if (arg === '--windows') {
+      const arch = argv[++i]
+      if (arch !== 'x64' && arch !== 'arm64') throw new RuntimeError('--windows takes x64 or arm64')
+      windows = arch
+    } else throw new RuntimeError(`unknown argument: ${String(arg)}`)
+  }
+  return { skipKernelBuild, windows }
+}
+
 async function main(): Promise<void> {
-  const args = process.argv.slice(2)
-  const unknown = args.filter((arg) => arg !== '--skip-kernel-build')
-  if (unknown.length > 0) throw new RuntimeError(`unknown argument: ${unknown.join(' ')}`)
+  const { skipKernelBuild, windows } = parseArgs(process.argv.slice(2))
+  if (windows !== undefined) {
+    runtimeDir = join(releaseDir, 'runtime-win')
+    stagingDir = join(releaseDir, 'runtime-win.staging')
+  }
 
   rmSync(stagingDir, { recursive: true, force: true })
   mkdirSync(stagingDir, { recursive: true })
 
-  stageNode(await nodeArchive())
-  if (!args.includes('--skip-kernel-build')) buildKernel()
+  if (windows === undefined) stageNode(await nodeArchive())
+  else await stageWindowsNode(windows)
+  if (!skipKernelBuild) buildKernel()
   const kernelVersion = stageKernel()
+  if (windows !== undefined) stageSdk(windows)
 
-  const manifest = buildManifest({ kernelVersion, files: hashTree(stagingDir) })
+  const manifest = buildManifest({ kernelVersion, files: hashTree(stagingDir), windows })
   writeFileSync(join(stagingDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`)
   verifyRuntime(stagingDir)
 

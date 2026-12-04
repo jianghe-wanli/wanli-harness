@@ -648,3 +648,126 @@ test('a refused rewind is reported in the session and nothing is opened', async 
   expect(store.state.busy).toBeUndefined()
   expect(store.current()?.state.error).toContain('回退失败：The files cannot be put back')
 })
+
+async function openWindows(options: Partial<Parameters<typeof createFake>[0]> = {}) {
+  const fake = createFake({
+    now: () => T0,
+    projects: PROJECTS,
+    sessions: seed('approval', T0),
+    script: scriptFor,
+    pace: 0,
+    ...options,
+  })
+  const store = new Store(fake.api, () => T0)
+  await store.init()
+  return { store, ...fake }
+}
+
+test('WSL 2 is the engine until the notice is accepted; choosing native only shows it', async () => {
+  const { store, control } = await openWindows()
+  expect(store.state.settings?.sandboxEngine).toBe('wsl2')
+  await store.chooseEngine('native')
+  expect(store.state.nativeNotice).toBe(true)
+  expect(store.state.native?.notice).toContain('capture the screen')
+  expect(store.state.settings?.sandboxEngine).toBe('wsl2')
+  expect(control.calls.map((c) => c.method)).not.toContain('acknowledgeNativeSandbox')
+  expect(control.calls.map((c) => c.method)).not.toContain('setSettings')
+
+  // Declining leaves everything as it was.
+  store.set({ nativeNotice: undefined })
+  expect(store.state.native?.acknowledged).toBe(false)
+
+  await store.chooseEngine('native')
+  await store.acceptNativeNotice()
+  expect(store.state.nativeNotice).toBeUndefined()
+  expect(store.state.native?.acknowledged).toBe(true)
+  expect(store.state.settings?.sandboxEngine).toBe('native')
+  expect(control.calls.map((c) => c.method).filter((m) => /Native|setSettings/.test(m))).toEqual([
+    'acknowledgeNativeSandbox',
+    'setSettings',
+  ])
+  await store.openSession('s-discount')
+  expect(store.current()).toMatchObject({ engine: 'native' })
+  expect(store.current()?.state.info.sandbox.native).toMatchObject({ active: true })
+})
+
+test('turning native off keeps the acknowledgement; revoking it is its own action', async () => {
+  const { store, api, control } = await openWindows({
+    settings: { sandboxEngine: 'native' },
+    native: { acknowledged: true },
+  })
+  await store.loadNative()
+  await store.chooseEngine('wsl2')
+  expect(store.state.settings?.sandboxEngine).toBe('wsl2')
+  expect(store.state.toast).toContain('确认仍然保留')
+  expect((await api.nativeSandbox()).acknowledged).toBe(true)
+  expect(control.calls.map((c) => c.method)).not.toContain('revokeNativeSandbox')
+
+  // Acknowledged before: no notice the second time.
+  await store.chooseEngine('native')
+  expect(store.state.nativeNotice).toBeUndefined()
+  expect(store.state.settings?.sandboxEngine).toBe('native')
+
+  await store.revokeNative()
+  expect(store.state.native?.acknowledged).toBe(false)
+  expect(store.state.settings?.sandboxEngine).toBe('wsl2')
+})
+
+test('native that does not start is reported with its reason and WSL 2 is one choice away', async () => {
+  const { store } = await openWindows({
+    settings: { sandboxEngine: 'native' },
+    native: { acknowledged: true },
+    nativeFailure: 'no usable process container',
+  })
+  await store.openSession('s-discount')
+  const sandbox = store.current()?.state.info.sandbox
+  expect(sandbox).toMatchObject({
+    active: false,
+    native: { requested: true, active: false, reason: 'no usable process container' },
+  })
+  // Nothing switches by itself.
+  expect(store.state.settings?.sandboxEngine).toBe('native')
+  await store.chooseEngine('wsl2')
+  expect(store.state.settings?.sandboxEngine).toBe('wsl2')
+})
+
+test('native is not offered where it is unavailable or the main process refuses it', async () => {
+  const absent = await openWindows({
+    native: { unavailable: '这个版本不带原生 Windows 运行环境。' },
+  })
+  await absent.store.chooseEngine('native')
+  expect(absent.store.state.nativeNotice).toBeUndefined()
+  expect(absent.store.state.toast).toContain('不带原生')
+  expect(absent.control.calls.map((c) => c.method)).not.toContain('setSettings')
+
+  const refused = await openWindows()
+  await refused.store.loadNative()
+  refused.api.acknowledgeNativeSandbox = async () => {
+    throw new Error('EPERM')
+  }
+  await refused.store.chooseEngine('native')
+  await refused.store.acceptNativeNotice()
+  expect(refused.store.state.settings?.sandboxEngine).toBe('wsl2')
+  expect(refused.store.state.toast).toContain('EPERM')
+})
+
+test('a session is not reopened in the other engine, which keeps its own sessions', async () => {
+  const { store, control } = await openWindows({
+    settings: { sandboxEngine: 'native' },
+    native: { acknowledged: true },
+  })
+  await store.openSession('s-discount')
+  expect(store.current()).toMatchObject({ engine: 'native' })
+  await store.chooseEngine('wsl2')
+  const connects = control.calls.filter((c) => c.method === 'connect').length
+
+  await store.reconnect()
+  expect(store.state.toast).toContain('这个会话属于 原生 MXC')
+  expect(control.calls.filter((c) => c.method === 'connect')).toHaveLength(connects)
+  expect(store.current()).toMatchObject({ engine: 'native' })
+
+  // Plan mode needs a reconnect too; refused, the session is not left marked as planning.
+  await store.setMode('plan')
+  expect(store.state.plans['s-discount']).toBeUndefined()
+  expect(control.calls.filter((c) => c.method === 'connect')).toHaveLength(connects)
+})
