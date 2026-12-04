@@ -1,6 +1,6 @@
 import picomatch from 'picomatch'
 import type { HookConfig, HooksConfig } from '../core/config.ts'
-import { errorMessage } from '../core/errors.ts'
+import { errorMessage, stoppedBy } from '../core/errors.ts'
 import type { HookEvent, HookRun, Tool, ToolResult, TurnEndReason } from '../core/types.ts'
 import { runHookProcess, type HookProcessResult } from './process.ts'
 
@@ -50,7 +50,6 @@ const MAX_FEEDBACK_CHARS = 8000
 const MAX_REASON_CHARS = 2000
 const MAX_LABEL_CHARS = 120
 const BLOCKED = 'Not run: a PreToolUse hook blocked this call.'
-const INTERRUPTED = 'Interrupted by the user before this tool call completed.'
 
 type Outcome = Pick<HookRun, 'outcome' | 'reason'> & { text?: string }
 
@@ -101,6 +100,9 @@ export function createHooks(options: HooksOptions): Hooks {
         spec: tool.spec,
         parse: (raw) => tool.parse(raw),
         permissions: (args, ctx) => tool.permissions(args, ctx),
+        ...(tool.refusal !== undefined
+          ? { refusal: (args, ctx) => tool.refusal?.(args, ctx) }
+          : {}),
         async execute(args, ctx) {
           const base = { sessionId: ctx.sessionId, cwd: ctx.cwd, tool: name, arguments: args }
           const runs: HookRun[] = []
@@ -116,7 +118,7 @@ export function createHooks(options: HooksOptions): Hooks {
           } catch (error) {
             // Rethrowing would lose the runs above from the log; this is what the loop would say.
             const content = ctx.signal.aborted
-              ? INTERRUPTED
+              ? `${stoppedBy(ctx.signal)} before this tool call completed.`
               : `Tool "${name}" failed: ${errorMessage(error)}`
             return { content, isError: true, hooks: runs }
           }

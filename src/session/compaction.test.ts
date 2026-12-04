@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_CONFIG } from '../core/config.ts'
-import { ContextOverflowError, HarnessError } from '../core/errors.ts'
+import { ContextOverflowError, HarnessError, RequestAbortedError } from '../core/errors.ts'
 import { runTurn } from '../core/loop.ts'
 import { COMPACTION_SUMMARY_PREFIX, projectMessages } from '../core/projection.ts'
 import { estimateTokens } from '../core/tokens.ts'
@@ -584,6 +584,32 @@ describe('compact', () => {
       compactor.compact({ session: other, llm: idle, signal: AbortSignal.abort() }),
     ).rejects.toThrow()
     expect(idle.requests).toHaveLength(0)
+  })
+
+  it('logs what an aborted summary request used before giving up', async () => {
+    const session = new MemorySession()
+    await seed(session, 3)
+    const aborted = new RequestAbortedError(undefined, {
+      usage: { inputTokens: 30, outputTokens: 4 },
+      estimated: true,
+    })
+    const llm = new ScriptedLLM([{ error: aborted }])
+
+    await expect(createCompactor({ config }).compact({ session, llm })).rejects.toBe(aborted)
+
+    expect(
+      session
+        .events()
+        .filter((event) => event.type === 'usage')
+        .slice(-1),
+    ).toMatchObject([
+      {
+        usage: { inputTokens: 30, outputTokens: 4 },
+        source: 'compaction',
+        aborted: true,
+        estimated: true,
+      },
+    ])
   })
 
   it('survives a reopen of a JSONL session', async () => {

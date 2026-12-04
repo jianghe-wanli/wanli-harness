@@ -1,5 +1,5 @@
 import type { LimitsConfig } from './config.ts'
-import { ContextOverflowError, errorMessage } from './errors.ts'
+import { ContextOverflowError, errorMessage, RequestAbortedError, stoppedBy } from './errors.ts'
 import { addUsage, emptyUsage, estimateTokens } from './tokens.ts'
 import type { ToolRegistry } from './tool.ts'
 import type {
@@ -38,7 +38,8 @@ export interface RunOptions {
   onEvent?: (event: AgentEvent) => void
 }
 
-const INTERRUPTED = 'Interrupted by the user before this tool call completed.'
+const interrupted = (signal: AbortSignal): string =>
+  `${stoppedBy(signal)} before this tool call completed.`
 const LOST =
   'No result: the session stopped before this tool call finished. It may or may not have taken effect; check before repeating it.'
 const CUT_OFF =
@@ -85,6 +86,8 @@ export async function runTurn(
   let steps = 0
   let text = ''
   let remindedOfEmptyReply = false
+  /** How long the tool call being handled ran; the wait for approval is not part of it. */
+  let executionMs = 0
 
   const finish = (reason: TurnEndReason): TurnResult => {
     emit({ type: 'turn_end', reason })
@@ -109,14 +112,23 @@ export async function runTurn(
     return true
   }
 
-  const requestModel = (): Promise<ChatResponse> =>
-    deps.llm.chat({ messages: session.messages(), tools: deps.tools.specs(), signal }, (delta) =>
-      emit(
-        delta.type === 'text'
-          ? { type: 'text_delta', text: delta.text }
-          : { type: 'reasoning_delta', text: delta.text },
-      ),
-    )
+  let abortedRequest: RequestAbortedError | undefined
+  const requestModel = async (): Promise<ChatResponse> => {
+    try {
+      return await deps.llm.chat(
+        { messages: session.messages(), tools: deps.tools.specs(), signal },
+        (delta) =>
+          emit(
+            delta.type === 'text'
+              ? { type: 'text_delta', text: delta.text }
+              : { type: 'reasoning_delta', text: delta.text },
+          ),
+      )
+    } catch (error) {
+      if (error instanceof RequestAbortedError) abortedRequest = error
+      throw error
+    }
+  }
 
   const checkpoint = async (kind: 'turnStart' | 'before' | 'after'): Promise<void> => {
     if (deps.checkpointer === undefined) return
@@ -169,8 +181,19 @@ export async function runTurn(
         response = await requestModel()
       }
     } catch (error) {
-      if (signal.aborted) return stopUnanswered()
-      throw error
+      if (!signal.aborted) throw error
+      // The provider bills what an interrupted request had used; nothing else would record it.
+      if (abortedRequest?.usage !== undefined) {
+        usage = addUsage(usage, abortedRequest.usage)
+        await session.append({
+          type: 'usage',
+          usage: abortedRequest.usage,
+          model: deps.llm.model,
+          aborted: true,
+          ...(abortedRequest.estimated ? { estimated: true as const } : {}),
+        })
+      }
+      return stopUnanswered()
     }
 
     lastUsage = response.usage
@@ -200,9 +223,9 @@ export async function runTurn(
     const cutOff = response.finishReason === 'length'
     for (const call of calls) {
       emit({ type: 'tool_start', call })
-      const startedAt = Date.now()
+      executionMs = 0
       const result = signal.aborted
-        ? failure(INTERRUPTED)
+        ? failure(interrupted(signal))
         : cutOff
           ? failure(CUT_OFF)
           : withHookFeedback(
@@ -225,7 +248,7 @@ export async function runTurn(
         usage = addUsage(usage, spend.usage)
         await session.append({ ...spend, type: 'usage', source: 'subagent' })
       }
-      emit({ type: 'tool_end', call, result, durationMs: Date.now() - startedAt })
+      emit({ type: 'tool_end', call, result, durationMs: executionMs })
     }
     await toolsPause()
 
@@ -247,13 +270,16 @@ export async function runTurn(
 
     let args: unknown
     let requests: PermissionRequest[]
+    let refusal: string | undefined
     try {
       const decoded: unknown = call.arguments.trim() === '' ? {} : JSON.parse(call.arguments)
       args = tool.parse(decoded)
       requests = tool.permissions(args, toolContext)
+      refusal = tool.refusal?.(args, toolContext)
     } catch (error) {
       return fail(`Invalid arguments for "${call.name}": ${errorMessage(error)}`)
     }
+    if (refusal !== undefined) return fail(refusal)
 
     const approved: PermissionRequest[] = []
     for (const request of requests) {
@@ -264,6 +290,7 @@ export async function runTurn(
 
     await toolsStart()
     let result: ToolResult
+    const startedAt = Date.now()
     try {
       result = capResult(
         await tool.execute(args, {
@@ -275,8 +302,10 @@ export async function runTurn(
         maxChars,
       )
     } catch (error) {
-      if (signal.aborted) return fail(INTERRUPTED)
+      if (signal.aborted) return fail(interrupted(signal))
       return fail(`Tool "${call.name}" failed: ${errorMessage(error)}`)
+    } finally {
+      executionMs = Date.now() - startedAt
     }
 
     const notes: string[] = []
@@ -311,7 +340,7 @@ export async function runTurn(
     try {
       answer = await deps.approver.ask(request, verdict, signal)
     } catch (error) {
-      if (signal.aborted) return { denial: INTERRUPTED }
+      if (signal.aborted) return { denial: interrupted(signal) }
       throw error
     }
     if (answer.remember !== undefined) {
@@ -360,7 +389,8 @@ function usageFromLog(session: Session, model: string): Usage | undefined {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
     if (event === undefined || event.type === 'compaction') return undefined
-    if (event.type !== 'usage' || event.source !== undefined) continue
+    // The reply of an aborted request never entered the conversation: it measures nothing.
+    if (event.type !== 'usage' || event.source !== undefined || event.aborted === true) continue
     if (event.model !== model) return undefined
     const later = events
       .slice(index + 1)

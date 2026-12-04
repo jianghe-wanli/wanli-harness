@@ -38,6 +38,28 @@ describe('write', () => {
     expect(text('a.txt')).toBe('old')
   })
 
+  it('tells before running that an unread file is bound to be refused, unless permissions speak first', () => {
+    box.file('a.txt', 'old')
+    const tool = box.tools.find((candidate) => candidate.spec.name === 'write')!
+    const args = tool.parse({ path: 'a.txt', content: 'new' })
+    const deciding = (write: Decision, read: Decision) => ({
+      ...box.ctx(),
+      decide: (request: { kind: string }) => (request.kind === 'read' ? read : write),
+    })
+    const refusal = 'a.txt has not been read in this session. Read it first, then write it.'
+
+    expect(tool.refusal?.(args, deciding('allow', 'allow'))).toBe(refusal)
+    expect(tool.refusal?.(args, deciding('ask', 'allow'))).toBe(refusal)
+    // A denial is reported first, and nothing is said of a file the session may not read.
+    expect(tool.refusal?.(args, deciding('allow', 'ask'))).toBeUndefined()
+    expect(tool.refusal?.(args, deciding('allow', 'deny'))).toBeUndefined()
+    expect(tool.refusal?.(args, deciding('deny', 'allow'))).toBeUndefined()
+    expect(tool.refusal?.(args, deciding('ask', 'ask'))).toBeUndefined()
+
+    const fresh = tool.parse({ path: 'missing.txt', content: 'new' })
+    expect(tool.refusal?.(fresh, deciding('allow', 'allow'))).toBeUndefined()
+  })
+
   it('does not ask a person about an overwrite that the unread file is bound to refuse', async () => {
     box.file('a.txt', 'old')
     const tool = box.tools.find((candidate) => candidate.spec.name === 'write')!

@@ -10,7 +10,7 @@ import {
   type ScriptedStep,
 } from '../testing/fakes.ts'
 import { DEFAULT_CONFIG } from './config.ts'
-import { ContextOverflowError } from './errors.ts'
+import { ContextOverflowError, RequestAbortedError, RunLimitError } from './errors.ts'
 import { EMPTY_REPLY_REMINDER, UNANSWERED_NOTE, runTurn, type LoopDeps } from './loop.ts'
 import { estimateTokens } from './tokens.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from './tool.ts'
@@ -120,6 +120,34 @@ describe('runTurn', () => {
       content: 'Permission denied: static deny',
     })
     expect(session.events().some((event) => event.type === 'permission')).toBe(true)
+  })
+
+  it('gives the refusal a tool is bound to give without asking anyone or running the call', async () => {
+    let executed = false
+    const picky = defineTool<{ text: string }>({
+      spec: { name: 'picky', description: 'Refuses.', parameters: { type: 'object' } },
+      parse: (raw) => ({ text: requireString(asObject(raw), 'text') }),
+      permissions: (args) => [{ kind: 'write', tool: 'picky', path: `/workspace/${args.text}` }],
+      refusal: (args) => (args.text === 'a' ? 'Read a first.' : undefined),
+      execute: async (args) => {
+        executed = true
+        return { content: `done:${args.text}` }
+      },
+    })
+    const approver = staticApprover({ decision: 'allow' })
+    const { run, session, events } = setup(
+      [{ toolCalls: [call('c1', 'picky', { text: 'a' })] }, { text: 'ok' }],
+      { tools: new ToolRegistry([picky]), permissions: new StaticPermissions('ask'), approver },
+    )
+    await run('go')
+
+    expect(toolMessages(session.messages())[0]).toMatchObject({
+      isError: true,
+      content: 'Read a first.',
+    })
+    expect(executed).toBe(false)
+    expect(approver.asked).toEqual([])
+    expect(events.find((event) => event.type === 'tool_end')).toMatchObject({ durationMs: 0 })
   })
 
   it('asks the approver, remembers the answer and relays feedback', async () => {
@@ -431,6 +459,104 @@ describe('runTurn', () => {
     expect(session.messages().map((message) => message.role)).toEqual(['user', 'assistant'])
   })
 
+  it('records what an aborted model request used, marked when it is an estimate', async () => {
+    for (const estimated of [true, false]) {
+      const controller = new AbortController()
+      const { run, session } = setup([
+        () => {
+          controller.abort()
+          return {
+            error: new RequestAbortedError(undefined, {
+              usage: { inputTokens: 40, outputTokens: 6 },
+              estimated,
+            }),
+          }
+        },
+      ])
+      const result = await run('go', controller.signal)
+
+      expect(result).toMatchObject({
+        reason: 'aborted',
+        usage: { inputTokens: 40, outputTokens: 6 },
+      })
+      const logged = session.events().filter((event) => event.type === 'usage')
+      expect(logged).toMatchObject([{ usage: { inputTokens: 40, outputTokens: 6 }, aborted: true }])
+      expect(session.messages().at(-1)).toEqual({ role: 'user', content: UNANSWERED_NOTE })
+      expect((logged[0] as { estimated?: true }).estimated).toBe(estimated ? true : undefined)
+    }
+  })
+
+  it('records no usage for an aborted request that reports none', async () => {
+    const controller = new AbortController()
+    const { run, session } = setup([
+      () => {
+        controller.abort()
+        return { error: new RequestAbortedError() }
+      },
+    ])
+    expect(await run('go', controller.signal)).toMatchObject({ reason: 'aborted' })
+    expect(session.events().filter((event) => event.type === 'usage')).toEqual([])
+  })
+
+  it('times a tool without the wait for approval', async () => {
+    const { run, events } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }],
+      {
+        permissions: new StaticPermissions('ask'),
+        approver: {
+          ask: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 150))
+            return { decision: 'allow' }
+          },
+        },
+      },
+    )
+    await run('go')
+    const end = events.find((event) => event.type === 'tool_end')
+    expect(end).toMatchObject({ result: { content: 'echo:a' } })
+    expect((end as { durationMs: number }).durationMs).toBeLessThan(100)
+  })
+
+  it('reports no duration for a tool call that was refused', async () => {
+    const { run, events } = setup(
+      [{ toolCalls: [call('c1', 'echo', { text: 'a' })] }, { text: 'ok' }],
+      {
+        permissions: new StaticPermissions('ask'),
+        approver: {
+          ask: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 30))
+            return { decision: 'deny' }
+          },
+        },
+      },
+    )
+    await run('go')
+    expect(events.find((event) => event.type === 'tool_end')).toMatchObject({ durationMs: 0 })
+  })
+
+  it('names the limit in the tool results when a limit, not the user, stopped the run', async () => {
+    const controller = new AbortController()
+    const stopping = defineTool<object>({
+      spec: { name: 'stop', description: 'Stops.', parameters: { type: 'object' } },
+      parse: () => ({}),
+      permissions: () => [],
+      execute: async () => {
+        controller.abort(new RunLimitError('the --max-cost limit was reached'))
+        throw new Error('killed')
+      },
+    })
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'stop', {}), call('c2', 'echo', { text: 'a' })] }],
+      { tools: new ToolRegistry([stopping, echo]) },
+    )
+    expect(await run('go', controller.signal)).toMatchObject({ reason: 'aborted' })
+    for (const message of toolMessages(session.messages())) {
+      expect(message.content).toBe(
+        'Stopped because the --max-cost limit was reached before this tool call completed.',
+      )
+    }
+  })
+
   it('answers every pending tool call when aborted mid-turn', async () => {
     const controller = new AbortController()
     const aborting = defineTool<object>({
@@ -545,6 +671,43 @@ describe('runTurn', () => {
 
     expect(await run('go', controller.signal)).toMatchObject({ reason: 'aborted' })
     expect(llm.requests).toHaveLength(0)
+  })
+
+  it('fails the turn when the usage of an aborted request cannot be logged', async () => {
+    const controller = new AbortController()
+    const { run, session } = setup([
+      () => {
+        controller.abort()
+        return {
+          error: new RequestAbortedError(undefined, {
+            usage: { inputTokens: 40, outputTokens: 6 },
+          }),
+        }
+      },
+    ])
+    const append = session.append.bind(session)
+    session.append = async (event) => {
+      if (event.type === 'usage') throw new Error('disk full')
+      return append(event)
+    }
+
+    await expect(run('go', controller.signal)).rejects.toThrow('disk full')
+  })
+
+  it('does not log an aborted summary request as usage of the conversation', async () => {
+    const controller = new AbortController()
+    const compactor: Compactor = {
+      shouldCompact: () => true,
+      compact: async () => {
+        controller.abort()
+        throw new RequestAbortedError(undefined, { usage: { inputTokens: 9, outputTokens: 9 } })
+      },
+    }
+    const { run, session } = setup([{ text: 'never sent' }], { compactor })
+
+    const result = await run('go', controller.signal)
+    expect(result).toMatchObject({ reason: 'aborted', usage: { inputTokens: 0, outputTokens: 0 } })
+    expect(session.events().filter((event) => event.type === 'usage')).toEqual([])
   })
 
   it('compacts and retries once on context overflow', async () => {
@@ -689,6 +852,21 @@ describe('runTurn after a restart', () => {
       usage: { inputTokens: 2, outputTokens: 2 },
       model: 'scripted-model',
       source: 'compaction',
+    })
+    const { compactor, seen } = watching(3000)
+
+    await resume(session, compactor)
+
+    expect(seen[0]?.lastUsage).toEqual({ inputTokens: 3587 + 5, outputTokens: 163 })
+  })
+
+  it('ignores usage of an aborted request, whose reply never entered the conversation', async () => {
+    const session = await chineseSession()
+    await session.append({
+      type: 'usage',
+      usage: { inputTokens: 3600, outputTokens: 5000 },
+      model: 'scripted-model',
+      aborted: true,
     })
     const { compactor, seen } = watching(3000)
 

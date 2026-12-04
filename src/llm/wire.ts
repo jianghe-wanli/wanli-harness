@@ -207,6 +207,12 @@ export class ResponseAssembler {
     call.arguments += asString(fn.arguments)
   }
 
+  /** What the request has used so far: the provider's figure when one arrived, else an estimate. */
+  usageSoFar(request: ChatRequest): { usage: Usage; estimated: boolean } {
+    if (this.#usage !== undefined) return { usage: this.#usage, estimated: false }
+    return { usage: estimateUsage(request, this.finish(request).message), estimated: true }
+  }
+
   finish(request: ChatRequest): ChatResponse {
     const toolCalls: ToolCall[] = [...this.#calls.entries()]
       .sort(([a], [b]) => a - b)

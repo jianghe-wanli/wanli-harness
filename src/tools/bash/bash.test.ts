@@ -10,7 +10,7 @@ import {
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { SandboxConfig } from '../../core/config.ts'
-import { ToolInputError } from '../../core/errors.ts'
+import { RunLimitError, ToolInputError } from '../../core/errors.ts'
 import { createBashTool, sandboxStatus } from './index.ts'
 import {
   baseOptions,
@@ -195,8 +195,19 @@ describe('bash tool timeout and abort', () => {
     const result = await pending
     expect(Date.now() - started).toBeLessThan(5_000)
     expect(result.isError).toBe(true)
-    expect(result.content).toContain('Interrupted')
+    expect(result.content).toContain('Interrupted by the user')
     expect(await hasStopped(ticks)).toBe(true)
+  })
+
+  it('names the limit when a limit of the run aborts the command', async () => {
+    const controller = new AbortController()
+    const pending = run(tool, root, { command: 'sleep 60' }, controller.signal)
+    await sleep(400)
+    controller.abort(new RunLimitError('the --max-cost limit was reached'))
+    const result = await pending
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain('Stopped because the --max-cost limit was reached;')
+    expect(result.content).not.toContain('user')
   })
 
   it('does not start a command when the signal is already aborted', async () => {

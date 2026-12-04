@@ -5,6 +5,7 @@ export interface ToolDefinition<A> {
   spec: ToolSpec
   parse(raw: unknown): A
   permissions(args: A, ctx: ToolContext): PermissionRequest[]
+  refusal?(args: A, ctx: ToolContext): string | undefined
   execute(args: A, ctx: ToolContext): Promise<ToolResult>
 }
 
@@ -14,6 +15,9 @@ export function defineTool<A>(definition: ToolDefinition<A>): Tool {
     spec: definition.spec,
     parse: (raw) => definition.parse(raw),
     permissions: (args, ctx) => definition.permissions(args as A, ctx),
+    ...(definition.refusal !== undefined
+      ? { refusal: (args, ctx) => definition.refusal?.(args as A, ctx) }
+      : {}),
     execute: (args, ctx) => definition.execute(args as A, ctx),
   }
 }

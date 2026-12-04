@@ -61,17 +61,32 @@ export function memoryDiff(label: string, before: string, after: string): string
   const body: string[] = []
   let oldLine = 1
   let newLine = 1
-  let previousKept = false
-  for (const [index, op] of ops.entries()) {
-    if (keep[index] === true) {
-      if (!previousKept) body.push(`@@ -${oldLine} +${newLine} @@`)
-      const text =
-        op.line.length > MAX_LINE_CHARS ? `${op.line.slice(0, MAX_LINE_CHARS)}…` : op.line
-      body.push(`${op.tag}${text}`)
+  let index = 0
+  while (index < ops.length) {
+    const op = ops[index] as Op
+    if (keep[index] !== true) {
+      if (op.tag !== '+') oldLine++
+      if (op.tag !== '-') newLine++
+      index++
+      continue
     }
-    previousKept = keep[index] === true
-    if (op.tag !== '+') oldLine++
-    if (op.tag !== '-') newLine++
+    let end = index
+    while (keep[end] === true) end++
+    const hunk = ops.slice(index, end)
+    const oldCount = hunk.filter((each) => each.tag !== '+').length
+    const newCount = hunk.filter((each) => each.tag !== '-').length
+    // A side without lines names the line before the hunk, 0 in a file that has none.
+    const oldStart = oldCount === 0 ? oldLine - 1 : oldLine
+    const newStart = newCount === 0 ? newLine - 1 : newLine
+    body.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`)
+    for (const { tag, line } of hunk) {
+      body.push(
+        `${tag}${line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}…` : line}`,
+      )
+    }
+    oldLine += oldCount
+    newLine += newCount
+    index = end
   }
   const lines = [`--- ${label}`, `+++ ${label}`, ...body]
   if (lines.length <= MAX_DIFF_LINES) return lines.join('\n')

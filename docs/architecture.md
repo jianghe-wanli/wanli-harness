@@ -61,6 +61,12 @@ src/testing/      测试用内存替身
 4. 逐个执行工具调用（顺序执行）：解码 JSON → `tool.parse` → `tool.permissions` → 对每个请求 `evaluate`（`ask` 时问 `Approver`，带 `remember` 则调用 `permissions.remember`）→ `tool.execute` → 对 read/write 请求的路径调用 `context.onPathAccess`，把返回的文本追加到工具结果后面。
 5. 触达 `maxSteps`、`maxTurnTokens` 或被中止时结束。
 
+计时与中止的约定：
+
+- `tool_end.durationMs` 只算 `tool.execute` 的时间，不含等人审批；没有执行的调用（被拒绝、参数无效、已中止）为 0。
+- 模型请求在流式输出途中被中止时，provider 抛 `RequestAbortedError`，带上到那时为止的用量：服务端已经报过用量就用它，否则按已发送和已收到的文本估算（`estimated: true`）。循环把它记成一条 usage 事件（`aborted: true`，估算的再带 `estimated: true`），计入回合用量和费用；这类事件不用于判断是否压缩（回复没有进入对话）。压缩器的摘要请求被中止时，由压缩器自己记一条 `source: 'compaction'` 的同类事件。响应头到达之前就中止的请求没有用量可记。
+- 中止信号的 `reason` 是 `RunLimitError` 时（无界面模式的 `--max-cost`），被打断的工具调用的结果写「Stopped because the --max-cost limit was reached …」，否则写「Interrupted by the user …」（`stoppedBy(signal)`）。
+
 快照：给了 `checkpointer` 时，回合开始前（user 消息之前）`save` 一次，追加带 `turnStart` 的 `checkpoint` 事件。工具调用真正开始执行之前（权限已经放行之后）再 `save` 一次，事件带 `beforeTools: true`；这一批执行完、或者中途要停下来等人审批之前 `save` 一次，带 `beforeTools: false`。id 没变也照记：撤销靠这些事件确定工具是在哪几段时间里运行的，模型作答和等人审批的时间不算在内。没有执行的调用（被拒绝、参数不合法、被打断）不产生快照。`save` 失败不影响回合。
 
 嵌套运行：工具可以在 `execute` 里跑一个嵌套的 agent（子 agent）。它经 `ctx.emit` 交出的事件由循环包成 `subagent` 事件（带所属的工具调用）发给界面层；`ToolResult.spent` 里的模型用量由循环记成 `source: 'subagent'` 的 `usage` 事件，并计入本回合的 token 预算。
@@ -126,6 +132,8 @@ src/testing/      测试用内存替身
 「本会话读过哪些文件」的状态按 `ctx.sessionId` 区分，进程内所有工具实例共用：CLI 在 `/plan`、`/go` 切换权限模式时会重建工具，计划阶段读过的文件在实施阶段不必重读。状态只是内容哈希，文件内容与模型看到的不一致时仍判为过期。进程重启（`--continue`、`/resume` 到另一进程写过的会话、`wanli serve` 重启）后状态为空，需要重读。
 
 `write`、`edit` 的目标文件未读或已过期、而权限判定为 `ask` 时，`permissions` 不提请求，`execute` 直接返回「先读后改」的错误：这次调用必然失败，不让人去批准它。判定为 `deny`（含硬底线）时照常提请求，拒绝理由优先。
+
+这类「执行前就注定被拒」的调用由工具的可选方法 `Tool.refusal(args, ctx)` 提前说出来（`write`、`edit` 在目标未读或已过期时返回那条错误；写权限判定为 `deny`、或文件不是会话可以直接读的（读权限不是 `allow`）时返回 `undefined`，因为说「未读」等于说文件存在）。循环在 `permissions` 之后调用它，有返回值就直接把它作为错误结果：不问人、不调 `execute`、`durationMs` 为 0，也不运行 `PreToolUse`/`PostToolUse` 钩子，和权限拒绝、参数无效的调用一致。`execute` 里的同一检查保留，用于两次检查之间文件发生变化的情况。
 
 - grep 和 glob 只为搜索根目录声明权限请求；执行中发现的每个文件再用 `ctx.decide` 询问权限引擎，只返回判定为 allow 的，其余不返回，并在结果里说明略过了几个。循环把这次调用里由人批准的请求（当场批准或记住的答案）一并交给引擎：人批准了一个目录，只回答了引擎针对这个目录问的那一个问题，所以目录下因同一原因需要审批的文件算已批准；原因不同的仍需单独审批，例如项目外目录下的 `.env`、另有 ask 规则的子目录、指向目录之外的符号链接。
 

@@ -239,6 +239,12 @@ export interface Tool {
    * free. Paths must be absolute and normalised.
    */
   permissions(args: unknown, ctx: ToolContext): PermissionRequest[]
+  /**
+   * The refusal the call is bound to get before it does anything, when the
+   * tool can tell. Must be side-effect free. The loop gives it as the result
+   * without asking anyone or running the call, so no hook runs either.
+   */
+  refusal?(args: unknown, ctx: ToolContext): string | undefined
   /** Runs the call. Expected failures return `isError: true`, not throw. */
   execute(args: unknown, ctx: ToolContext): Promise<ToolResult>
 }
@@ -291,6 +297,13 @@ export type SessionEventBody =
        * without a source measure how full the context of this session is.
        */
       source?: 'compaction' | 'subagent'
+      /** The request was aborted mid-stream; its reply is not in the conversation. */
+      aborted?: true
+      /**
+       * Only with `aborted`: the provider had not reported usage yet, so the
+       * figures are an estimate from the text sent and received by then.
+       */
+      estimated?: true
       /**
        * Only with `source: 'compaction'`, on a summary request whose reply held
        * no summary: no `compaction` or `compaction_part` event follows to record it.
@@ -468,7 +481,13 @@ export type AgentEvent =
   | { type: 'reasoning_delta'; text: string }
   | { type: 'assistant_message'; message: AssistantMessage; usage: Usage }
   | { type: 'tool_start'; call: ToolCall }
-  | { type: 'tool_end'; call: ToolCall; result: ToolResult; durationMs: number }
+  | {
+      type: 'tool_end'
+      call: ToolCall
+      result: ToolResult
+      /** How long the tool ran, without the wait for a person's approval; 0 when it did not run. */
+      durationMs: number
+    }
   | {
       type: 'permission'
       request: PermissionRequest

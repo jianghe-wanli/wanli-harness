@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { ProviderConfig } from '../core/config.ts'
-import { ContextOverflowError, HarnessError, ProviderError } from '../core/errors.ts'
+import {
+  ContextOverflowError,
+  HarnessError,
+  ProviderError,
+  RequestAbortedError,
+} from '../core/errors.ts'
 import { estimateTokens } from '../core/tokens.ts'
 import type { ChatDelta, ChatRequest, Message } from '../core/types.ts'
 import { createProvider, type ProviderOptions } from './index.ts'
@@ -646,6 +651,38 @@ describe('abort and timeout', () => {
     )
     expect(error.code).toBe('aborted')
     expect(calls).toHaveLength(1)
+  })
+
+  it('carries an estimate of what an aborted stream used when the provider reported none', async () => {
+    const { provider } = setup([
+      streamOf([sse([delta({ content: 'partial text' })], false)], 'hang'),
+    ])
+    const controller = new AbortController()
+    const error = await rejection(
+      provider.chat({ ...ask, signal: controller.signal }, () => controller.abort()),
+    )
+    expect(error).toBeInstanceOf(RequestAbortedError)
+    const { usage, estimated } = error as unknown as RequestAbortedError
+    expect(estimated).toBe(true)
+    expect(usage?.inputTokens).toBeGreaterThan(0)
+    expect(usage?.outputTokens).toBeGreaterThan(0)
+  })
+
+  it('carries the usage the provider reported before an aborted stream ended', async () => {
+    const chunk = {
+      ...delta({ content: 'par' }),
+      usage: { prompt_tokens: 12, completion_tokens: 7 },
+    }
+    const { provider } = setup([streamOf([sse([chunk], false)], 'hang')])
+    const controller = new AbortController()
+    const error = await rejection(
+      provider.chat({ ...ask, signal: controller.signal }, () => controller.abort()),
+    )
+    expect(error).toMatchObject({
+      code: 'aborted',
+      estimated: false,
+      usage: { inputTokens: 12, outputTokens: 7 },
+    })
   })
 
   it('rejects promptly when aborted during a retry backoff', async () => {
