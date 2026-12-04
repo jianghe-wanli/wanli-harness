@@ -208,6 +208,20 @@ function start(): void {
       })
       return picked.canceled ? undefined : picked.filePaths[0]
     },
+    confirmNativeSandbox: async (notice) => {
+      if (mainWindow === undefined) return false
+      const answer = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'Wanli',
+        message: '开启原生 Windows 沙箱？沙箱里的程序能截屏。',
+        detail: notice,
+        buttons: ['不开启', '我已了解，开启'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      return answer.response === 1
+    },
     windowControl: (action) => {
       const window = mainWindow
       if (window === undefined) return

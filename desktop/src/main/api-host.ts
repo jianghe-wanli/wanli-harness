@@ -33,6 +33,11 @@ export interface ApiHostOptions {
   >
   /** Shows the folder picker; `undefined` when dismissed. */
   pickFolder(): Promise<string | undefined>
+  /**
+   * Asks the user, in a window the renderer does not draw, whether to accept the
+   * native sandbox notice; `true` only when they accept.
+   */
+  confirmNativeSandbox(notice: string): Promise<boolean>
   windowControl(action: 'minimize' | 'toggle-maximize' | 'close'): void
   /** Called after settings changed, e.g. to apply the theme. */
   settingsChanged(settings: Settings): void
@@ -78,7 +83,13 @@ export function createApiHost(
     },
     setApiKey: ([key]) => store.setApiKey(key),
     nativeSandbox: () => options.launcher.nativeSandbox('status'),
-    acknowledgeNativeSandbox: () => options.launcher.nativeSandbox('acknowledge'),
+    acknowledgeNativeSandbox: async () => {
+      const state = await options.launcher.nativeSandbox('status')
+      if (!state.available || state.acknowledged) return state
+      // A page that was taken over could call this without anyone having read the notice.
+      if (!(await options.confirmNativeSandbox(state.notice))) return state
+      return options.launcher.nativeSandbox('acknowledge')
+    },
     revokeNativeSandbox: async () => {
       const state = await options.launcher.nativeSandbox('revoke')
       // Without the acknowledgement native mode refuses every command; the default works.

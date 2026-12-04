@@ -43,6 +43,7 @@ function setup() {
       listSessions: vi.fn(async () => []),
     },
     pickFolder: vi.fn(async (): Promise<string | undefined> => '/home/me/cart'),
+    confirmNativeSandbox: vi.fn(async (_notice: string): Promise<boolean> => true),
     windowControl: vi.fn(),
     settingsChanged: vi.fn(),
     log: vi.fn(),
@@ -99,10 +100,19 @@ describe('createApiHost', () => {
     ).toBe(true)
   })
 
+  it('records nothing unless the user accepts the notice in the main process window', async () => {
+    const { options, host } = setup()
+    options.confirmNativeSandbox.mockResolvedValueOnce(false)
+    expect(await host('acknowledgeNativeSandbox', [])).toEqual({ ok: true, value: NATIVE })
+    expect(options.confirmNativeSandbox).toHaveBeenCalledWith('the notice')
+    expect(options.launcher.nativeSandbox).not.toHaveBeenCalledWith('acknowledge')
+  })
+
   it('records and withdraws the acknowledgement through the kernel, never by itself', async () => {
     const { options, host } = setup()
     expect(await host('nativeSandbox', [])).toEqual({ ok: true, value: NATIVE })
     await host('acknowledgeNativeSandbox', [])
+    expect(options.confirmNativeSandbox).toHaveBeenCalledTimes(1)
     expect(options.launcher.nativeSandbox).toHaveBeenLastCalledWith('acknowledge')
     // Acknowledging is not choosing: the engine stays what it was.
     expect(options.store.update).not.toHaveBeenCalled()
