@@ -620,6 +620,27 @@ describe('runTurn', () => {
     expect(llm.requests).toHaveLength(0)
   })
 
+  it('fails the turn when the usage of an aborted request cannot be logged', async () => {
+    const controller = new AbortController()
+    const { run, session } = setup([
+      () => {
+        controller.abort()
+        return {
+          error: new RequestAbortedError(undefined, {
+            usage: { inputTokens: 40, outputTokens: 6 },
+          }),
+        }
+      },
+    ])
+    const append = session.append.bind(session)
+    session.append = async (event) => {
+      if (event.type === 'usage') throw new Error('disk full')
+      return append(event)
+    }
+
+    await expect(run('go', controller.signal)).rejects.toThrow('disk full')
+  })
+
   it('does not log an aborted summary request as usage of the conversation', async () => {
     const controller = new AbortController()
     const compactor: Compactor = {

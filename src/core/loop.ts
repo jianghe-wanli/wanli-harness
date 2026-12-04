@@ -99,6 +99,7 @@ export async function runTurn(
     return true
   }
 
+  let abortedRequest: RequestAbortedError | undefined
   const requestModel = async (): Promise<ChatResponse> => {
     try {
       return await deps.llm.chat(
@@ -111,17 +112,7 @@ export async function runTurn(
           ),
       )
     } catch (error) {
-      // The provider bills what an interrupted request had used; nothing else would record it.
-      if (error instanceof RequestAbortedError && error.usage !== undefined) {
-        usage = addUsage(usage, error.usage)
-        await session.append({
-          type: 'usage',
-          usage: error.usage,
-          model: deps.llm.model,
-          aborted: true,
-          ...(error.estimated ? { estimated: true as const } : {}),
-        })
-      }
+      if (error instanceof RequestAbortedError) abortedRequest = error
       throw error
     }
   }
@@ -177,8 +168,19 @@ export async function runTurn(
         response = await requestModel()
       }
     } catch (error) {
-      if (signal.aborted) return finish('aborted')
-      throw error
+      if (!signal.aborted) throw error
+      // The provider bills what an interrupted request had used; nothing else would record it.
+      if (abortedRequest?.usage !== undefined) {
+        usage = addUsage(usage, abortedRequest.usage)
+        await session.append({
+          type: 'usage',
+          usage: abortedRequest.usage,
+          model: deps.llm.model,
+          aborted: true,
+          ...(abortedRequest.estimated ? { estimated: true as const } : {}),
+        })
+      }
+      return finish('aborted')
     }
 
     lastUsage = response.usage
