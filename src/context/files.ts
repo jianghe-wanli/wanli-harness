@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { open, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { errorMessage } from '../core/errors.ts'
-import { samePath } from '../core/paths.ts'
+import { hostPathFlavour, realpathExisting, samePath } from '../core/paths.ts'
 
 export const CONTEXT_FILE_NAME = 'AGENTS.md'
 
@@ -51,8 +51,8 @@ export async function readCapped(
 ): Promise<ReadOutcome> {
   let realPath: string
   try {
-    realPath = await realpath(path)
-    if (confineTo !== undefined && !isInside(await realpath(confineTo), realPath)) {
+    realPath = await realPathOf(path)
+    if (confineTo !== undefined && !isInside(await realPathOf(confineTo), realPath)) {
       return { kind: 'skipped', warning: `${path}: skipped, it links outside the project` }
     }
     // Checked before opening: opening a FIFO would block until a writer appears.
@@ -89,6 +89,11 @@ export async function readCapped(
   } catch (error) {
     return { kind: 'skipped', warning: `${path}: skipped, ${errorMessage(error)}` }
   }
+}
+
+/** On Windows links are followed by hand, so that one leading to a share is refused, not opened. */
+async function realPathOf(path: string): Promise<string> {
+  return hostPathFlavour() === 'win32' ? realpathExisting(path) : realpath(path)
 }
 
 function isMissing(error: unknown): boolean {

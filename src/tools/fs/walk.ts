@@ -2,7 +2,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 import picomatch from 'picomatch'
 import { throwIfAborted } from './common.ts'
-import { pathKey, samePath } from '../../core/paths.ts'
+import { leadsToNetwork, pathKey, samePath } from '../../core/paths.ts'
 import { isInside } from './paths.ts'
 
 interface IgnoreRule {
@@ -45,6 +45,8 @@ export function parseGitignore(text: string): IgnoreRule[] {
 async function loadIgnoreFile(dir: string): Promise<IgnoreFile | undefined> {
   let text: string
   try {
+    // A `.gitignore` that links to a share is not opened; its directory was approved, the share was not.
+    if (leadsToNetwork(join(dir, '.gitignore'))) return undefined
     text = await readFile(join(dir, '.gitignore'), 'utf8')
   } catch {
     return undefined

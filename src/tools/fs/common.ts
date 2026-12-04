@@ -1,5 +1,5 @@
 import { errorMessage } from '../../core/errors.ts'
-import { samePath } from '../../core/paths.ts'
+import { sameFile } from '../../core/paths.ts'
 import type { ToolContext, ToolResult } from '../../core/types.ts'
 import { displayPath, resolveToolPath } from './paths.ts'
 import type { ReadTracker } from './state.ts'
@@ -40,7 +40,7 @@ export function stillAuthorised(
   path: string,
 ): boolean {
   if (ctx.granted === undefined) return true
-  if (ctx.granted.some((request) => request.kind === kind && samePath(request.path, path)))
+  if (ctx.granted.some((request) => request.kind === kind && sameFile(request.path, path)))
     return true
   return ctx.decide?.({ kind, tool, path }) === 'allow'
 }
