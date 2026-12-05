@@ -290,7 +290,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       message: {
         role: 'user',
         content:
-          'The user undid the file changes of your last turn: the workspace files are back as they were before it.',
+          'The user undid the file changes of your last turn: what it changed in the files was taken back. Changes made to the same files since then were kept.',
       },
     })
     flush(conn)
