@@ -443,10 +443,15 @@ function pendingFile(request: PermissionRequest, root: string): FileChange | und
 const CHANGING: ReadonlySet<ToolKind> = new Set(['bash', 'edit', 'write', 'task', 'mcp'])
 
 /** What the bash tool and the loop say about a command that was refused before it started. */
-const NEVER_RAN = /^(?:The command was not run:|Permission denied)|The command was not run\.$/
+const NEVER_RAN =
+  /^(?:The command was not run:|Permission denied(?: by the user\.|: ))|The command was not run\.$/
+/** What the bash tool ends the result of a command it did start with. */
+const RAN = /\[(?:Exit code: -?\d+|Timed out after|Interrupted by the user)/
 
 function neverRan(row: ToolRow): boolean {
-  return row.kind === 'bash' && row.state === 'error' && NEVER_RAN.test(row.output ?? '')
+  if (row.kind !== 'bash' || row.state !== 'error') return false
+  const output = row.output ?? ''
+  return NEVER_RAN.test(output) && !RAN.test(output)
 }
 
 function mayHaveChanged(turn: Draft): boolean {

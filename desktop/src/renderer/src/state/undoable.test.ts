@@ -82,7 +82,8 @@ test('a turn whose only command was refused before it started does not offer to 
 test('a command that ran and failed still offers to undo', () => {
   const bash = { name: 'bash', args: { command: 'rm a.py; false' } }
   expect(last(turn({ ...bash, error: '[Exit code: 1]' })).undoable).toBe(true)
-  // Its output is not the tool's word that it did not run.
+  const denied = 'Permission denied: no\n[Exit code: 1]'
+  expect(last(turn({ ...bash, error: denied })).undoable).toBe(true)
   expect(
     last(turn({ ...bash, error: 'rm: a.py: Permission denied\n[Exit code: 1]' })).undoable,
   ).toBe(true)

@@ -146,15 +146,19 @@ function Chips(props: {
 }
 
 /** Where the cursor was in each draft: the box of a session is a new one after it reconnects. */
-const carets = new Map<string, [start: number, end: number]>()
+const carets = new Map<
+  string,
+  [start: number, end: number, direction: 'forward' | 'backward' | 'none']
+>()
 
 /** Focus the box with the cursor where it was left, or after the text. */
 function focusDraft(el: HTMLTextAreaElement | null, draftKey: string): void {
   if (!el) return
-  const [start, end] = carets.get(draftKey) ?? [el.value.length, el.value.length]
+  const length = el.value.length
+  const [start, end, direction] = carets.get(draftKey) ?? [length, length, 'none']
   el.focus()
   if (document.activeElement !== el) return
-  el.setSelectionRange(Math.min(start, el.value.length), Math.min(end, el.value.length))
+  el.setSelectionRange(Math.min(start, length), Math.min(end, length), direction)
 }
 
 function Composer(props: {
@@ -246,7 +250,11 @@ function Composer(props: {
         aria-label="输入任务"
         onChange={(e) => store.setDraft(props.draftKey, e.target.value)}
         onSelect={(e) =>
-          carets.set(props.draftKey, [e.currentTarget.selectionStart, e.currentTarget.selectionEnd])
+          carets.set(props.draftKey, [
+            e.currentTarget.selectionStart,
+            e.currentTarget.selectionEnd,
+            e.currentTarget.selectionDirection,
+          ])
         }
         onKeyDown={onKeyDown}
       />
