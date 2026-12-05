@@ -138,6 +138,18 @@ export interface MemoryScopeInfo {
   problems: string[]
 }
 
+/** A skill the user can run as `/name [arguments]`. */
+export interface SkillCommand {
+  name: string
+  description: string
+  /** `project` skills come from the repository, which is untrusted content. */
+  scope: 'user' | 'project'
+  /** Absolute path of its `SKILL.md`, as the harness process sees it. */
+  path: string
+  /** What to type after the name, when the skill says so. */
+  argumentHint?: string
+}
+
 export interface SessionSummary {
   meta: SessionMeta
   /** First line of the first user message, cut to 80 characters; empty for a session without one. */
@@ -222,6 +234,23 @@ export interface ClientMethods {
   'memory/delete': {
     params: { scope: MemoryScopeName; topic?: string; ifRevision?: string | null }
     result: { deleted: boolean }
+  }
+  /**
+   * The skills that can be run as commands, as they are on disk now. Like
+   * `memory/*`, the `skill/*` requests need no open session, may be sent
+   * while a turn runs and append nothing to any session.
+   */
+  'skill/list': { params: Record<string, never>; result: { skills: SkillCommand[] } }
+  /**
+   * The turn input that runs skill `name`: the typed command, a header naming
+   * the skill file, then its instructions with `arguments` filled in. The
+   * interface sends `input` with `turn/run`, so what the model sees is the
+   * logged user message. Nothing in a skill is executed by expanding it.
+   * Fails with `skill_not_found` or `skill_unreadable`.
+   */
+  'skill/expand': {
+    params: { name: string; arguments?: string }
+    result: { input: string; skill: SkillCommand }
   }
 }
 

@@ -643,6 +643,8 @@ input.ask-in:focus {
   left: 32px;
   bottom: calc(100% + 6px);
   width: 320px;
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
   background: var(--raised);
   border-radius: 10px;
   box-shadow: var(--pop);
@@ -660,6 +662,11 @@ input.ask-in:focus {
   font-family: var(--mono);
   font-size: 12.5px;
   display: inline;
+}
+.slash .opt b i {
+  font-style: normal;
+  font-weight: 400;
+  color: var(--text3);
 }
 .slash .opt span {
   display: inline;

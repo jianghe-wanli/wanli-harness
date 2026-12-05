@@ -18,3 +18,27 @@ test('session/fork from the interface carries only a fork point and the restore 
     expect(() => checkRequest('session/fork', params)).toThrow()
   }
 })
+
+test('skill requests from the interface name a skill, never a path', () => {
+  expect(checkRequest('skill/list', undefined)).toEqual({ method: 'skill/list', params: {} })
+  expect(checkRequest('skill/expand', { name: 'review-pr', arguments: 'PR 7' })).toEqual({
+    method: 'skill/expand',
+    params: { name: 'review-pr', arguments: 'PR 7' },
+  })
+  expect(checkRequest('skill/expand', { name: 'deploy' })).toEqual({
+    method: 'skill/expand',
+    params: { name: 'deploy' },
+  })
+  for (const params of [
+    {},
+    { name: '../x' },
+    { name: 'a/b' },
+    { name: 'x'.repeat(65) },
+    { name: 'deploy', arguments: 3 },
+    { name: 'deploy', arguments: 'x'.repeat(100_001) },
+    { name: 'deploy', path: '/etc/passwd' },
+  ]) {
+    expect(() => checkRequest('skill/expand', params)).toThrow()
+  }
+  expect(() => checkRequest('skill/list', { all: true })).toThrow()
+})

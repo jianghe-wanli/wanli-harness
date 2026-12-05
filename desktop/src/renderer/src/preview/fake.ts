@@ -16,6 +16,7 @@ import type {
   MemoryScopeName,
   ServerInfo,
   SessionSummary,
+  SkillCommand,
 } from '../../../../../src/core/protocol.ts'
 import type {
   AgentEvent,
@@ -74,6 +75,8 @@ export interface FakeOptions {
   pace?: number
   /** The sandbox's network state, on top of the default (no network). */
   sandbox?: Partial<ServerInfo['sandbox']>
+  /** Skills that can be run as commands; `body` is what `skill/expand` puts after the header. */
+  skills?: (SkillCommand & { body: string; unreadable?: string })[]
   /** Memory files to start with. */
   memory?: FakeMemoryFile[]
   /** Makes every memory request fail, as a kernel without them does. */
@@ -697,7 +700,13 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
     request: (async (
       connectionId: string,
       method: string,
-      params: { input?: string; uptoSeq?: number; restoreFiles?: boolean },
+      params: {
+        input?: string
+        uptoSeq?: number
+        restoreFiles?: boolean
+        name?: string
+        arguments?: string
+      },
     ) => {
       calls.push({ method, params })
       const conn = need(connectionId)
@@ -708,6 +717,24 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
         case 'turn/abort':
           conn.abort?.()
           return {}
+        case 'skill/list':
+          return {
+            skills: (options.skills ?? []).map(
+              ({ body: _body, unreadable: _unreadable, ...skill }) => skill,
+            ),
+          }
+        case 'skill/expand': {
+          const found = (options.skills ?? []).find((skill) => skill.name === params.name)
+          if (!found) throw new Error(`No skill named "${params.name}" can be run.`)
+          if (found.unreadable !== undefined) throw new Error(found.unreadable)
+          const { body, unreadable: _unreadable, ...skill } = found
+          const args = params.arguments ?? ''
+          const typed = args === '' ? `/${skill.name}` : `/${skill.name} ${args}`
+          return {
+            skill,
+            input: `${typed}\n\n[Skill "${skill.name}" run by the user as a command. Its instructions, from ${skill.path} (${skill.scope} skill), follow.]\n\n${body.split('$ARGUMENTS').join(args)}`,
+          }
+        }
         case 'session/undo':
           return undoOnce(conn)
         case 'session/fork': {

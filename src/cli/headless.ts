@@ -6,6 +6,7 @@ import { createHeadlessApprover } from './approval.ts'
 import { UsageError } from './args.ts'
 import { Printer } from './printer.ts'
 import { createRenderer } from './render.ts'
+import { invocable, parseSlash } from './skills.ts'
 import { openApp, sessionFromOptions, type Runtime } from './runtime.ts'
 import { closeQuietly, printBanner, probeSandbox } from './startup.ts'
 import { formatCost, lastSeq, summarizeUsage, usageEvents, usageText } from './usage.ts'
@@ -183,8 +184,27 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
       const text = usageText(summarizeUsage(used, pricing, model), pricing)
       err.line(style.dim(`tokens ${text}${steps === undefined ? '' : ` · ${steps} step(s)`}`))
     }
+    // `-p "/name args"` runs a skill; any other prompt, also one that only looks like a command, is sent as typed.
+    const slash = parseSlash(prompt)
+    const skill =
+      slash === undefined
+        ? undefined
+        : invocable(await app.skills()).find((each) => each.name === slash.name)
+    let input = prompt
+    if (slash !== undefined && skill !== undefined) {
+      // A skill that cannot be read whole fails the run: the bare `/name` would mean nothing to the model.
+      const expanded = await app.expandSkill(skill.name, slash.arg)
+      input = expanded.input
+      err.line(
+        style.dim(
+          sanitize(
+            `  skill    ${skill.name} (${expanded.skill.scope} skill, ${expanded.skill.path})`,
+          ),
+        ),
+      )
+    }
     try {
-      turn = await app.run(session, prompt, { signal: controller.signal, onEvent })
+      turn = await app.run(session, input, { signal: controller.signal, onEvent })
     } catch (error) {
       summary()
       throw error
