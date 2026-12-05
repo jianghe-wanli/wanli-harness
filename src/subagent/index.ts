@@ -4,8 +4,10 @@ import { runTurn, type LoopDeps } from '../core/loop.ts'
 import { addUsage, emptyUsage } from '../core/tokens.ts'
 import { asObject, defineTool, optionalString, requireString, ToolRegistry } from '../core/tool.ts'
 import type {
+  Approver,
   ContextLoader,
   ModelSpend,
+  PermissionEngine,
   Session,
   SessionStore,
   Tool,
@@ -53,11 +55,18 @@ export function createTaskTool(options: TaskToolOptions): Tool {
   const exploreTools = pickTools(options.deps.tools, (name) => EXPLORE_TOOLS.includes(name))
   const exploreNames = exploreTools.specs().map((spec) => spec.name)
   const agents: AgentKind[] = exploreNames.length > 0 ? ['general', 'explore'] : ['general']
+  const slots = createSlots(options.config.maxConcurrent)
+  const approvals = createQueue()
+  const readOnly = readOnlyEngine(options.deps.permissions)
 
   return defineTool<TaskArgs>({
     spec: {
       name: TASK_TOOL_NAME,
-      description: taskDescription({ agents, exploreTools: exploreNames }),
+      description: taskDescription({
+        agents,
+        exploreTools: exploreNames,
+        maxConcurrent: slots.size,
+      }),
       parameters: {
         type: 'object',
         properties: {
@@ -101,49 +110,95 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     // The task itself touches nothing; every tool call of the subagent is authorised on its own.
     permissions: () => [],
 
+    // Only the agent that cannot change anything; a writing subagent needs the workspace to itself.
+    concurrent: (args) => args.agent === 'explore' && slots.size > 1,
+
     async execute(args, ctx) {
       const tools = args.agent === 'explore' ? exploreTools : generalTools
       const limit = options.maxToolResultChars
 
-      let session: Session
+      let release: () => void
       try {
-        session = await options.sessions.create({
-          cwd: ctx.cwd,
-          parentId: ctx.sessionId,
-          kind: 'subagent',
-        })
-      } catch (error) {
+        release = await slots.take(ctx.signal)
+      } catch {
         return {
-          content: `The subagent could not be started: ${clip(errorMessage(error), MAX_ERROR_CHARS)}\nNothing was done. Do the task yourself.`,
+          content: `The subagent was not started: ${stopExplanation('aborted', options.config, ctx.signal)}`,
           isError: true,
         }
       }
-
-      let result: ToolResult
       try {
-        result = await run(session, tools, args, ctx)
-      } catch (error) {
-        const interrupted = ctx.signal.aborted
-        result = stopped(
-          session,
-          interrupted
-            ? stopExplanation('aborted', options.config, ctx.signal)
-            : `it failed with an error: ${clip(errorMessage(error), MAX_ERROR_CHARS)}\nIf the error is temporary, run the task again; otherwise do the work yourself.`,
-          lastAssistantText(session),
-          limit,
-        )
+        return await start(args, ctx, tools, limit)
+      } finally {
+        release()
       }
-
-      const spent = spentIn(session)
-      if (spent.length > 0) result.spent = spent
-      try {
-        await session.close()
-      } catch (error) {
-        result.content += `\n\n[The subagent session ${session.meta.id} could not be closed: ${clip(errorMessage(error), MAX_ERROR_CHARS)}]`
-      }
-      return result
     },
   })
+
+  async function start(
+    args: TaskArgs,
+    ctx: ToolContext,
+    tools: ToolRegistry,
+    limit: number,
+  ): Promise<ToolResult> {
+    let session: Session
+    try {
+      session = await options.sessions.create({
+        cwd: ctx.cwd,
+        parentId: ctx.sessionId,
+        kind: 'subagent',
+      })
+    } catch (error) {
+      return {
+        content: `The subagent could not be started: ${clip(errorMessage(error), MAX_ERROR_CHARS)}\nNothing was done. Do the task yourself.`,
+        isError: true,
+      }
+    }
+
+    let result: ToolResult
+    try {
+      result = await run(session, tools, args, ctx)
+    } catch (error) {
+      const interrupted = ctx.signal.aborted
+      result = stopped(
+        session,
+        interrupted
+          ? stopExplanation('aborted', options.config, ctx.signal)
+          : `it failed with an error: ${clip(errorMessage(error), MAX_ERROR_CHARS)}\nIf the error is temporary, run the task again; otherwise do the work yourself.`,
+        lastAssistantText(session),
+        limit,
+      )
+    }
+
+    const spent = spentIn(session)
+    if (spent.length > 0) result.spent = spent
+    try {
+      await session.close()
+    } catch (error) {
+      result.content += `\n\n[The subagent session ${session.meta.id} could not be closed: ${clip(errorMessage(error), MAX_ERROR_CHARS)}]`
+    }
+    return result
+  }
+
+  /**
+   * Subagents that run at the same time ask one at a time, and each request
+   * says which call it comes from. A request that waited is judged again:
+   * what the user asked to remember meanwhile may have settled it.
+   */
+  function approverFor(ctx: ToolContext, permissions: PermissionEngine): Approver {
+    const origin = ctx.toolCallId !== undefined ? { toolCallId: ctx.toolCallId } : undefined
+    return {
+      ask: (request, verdict, signal) =>
+        approvals.run(async (waited) => {
+          signal.throwIfAborted()
+          if (waited) {
+            const now = permissions.evaluate(request)
+            if (now.decision === 'allow') return { decision: 'allow' }
+            if (now.decision === 'deny') return { decision: 'deny', feedback: now.reason }
+          }
+          return options.deps.approver.ask(request, verdict, signal, origin)
+        }),
+    }
+  }
 
   async function run(
     session: Session,
@@ -152,6 +207,8 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     ctx: ToolContext,
   ): Promise<ToolResult> {
     const context = options.createContext()
+    const permissions = args.agent === 'explore' ? readOnly : options.deps.permissions
+    const approver = approverFor(ctx, permissions)
     const limits = {
       maxSteps: options.config.maxSteps,
       maxTurnTokens: options.config.maxTurnTokens,
@@ -168,10 +225,15 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       message: { role: 'system', content: `${base}\n\n${instructions}` },
     })
 
-    const turn = await runTurn({ ...options.deps, tools, context, limits }, session, args.prompt, {
-      signal: ctx.signal,
-      ...(ctx.emit !== undefined ? { onEvent: ctx.emit } : {}),
-    })
+    const turn = await runTurn(
+      { ...options.deps, permissions, approver, tools, context, limits },
+      session,
+      args.prompt,
+      {
+        signal: ctx.signal,
+        ...(ctx.emit !== undefined ? { onEvent: ctx.emit } : {}),
+      },
+    )
     if (turn.reason === 'done') {
       return { content: clip(turn.text, options.maxToolResultChars) }
     }
@@ -181,6 +243,92 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       turn.text.trim() !== '' ? turn.text : lastAssistantText(session),
       options.maxToolResultChars,
     )
+  }
+}
+
+/** The engine of an `explore` run: whatever its tools ask for, nothing but reading can be allowed. */
+function readOnlyEngine(engine: PermissionEngine): PermissionEngine {
+  return {
+    evaluate(request, approved) {
+      if (request.kind !== 'read') {
+        return {
+          decision: 'deny',
+          reason: 'The explore agent can only read. Report what has to be changed or run instead.',
+        }
+      }
+      return engine.evaluate(request, approved)
+    },
+    async remember(request, decision, scope) {
+      if (request.kind === 'read') await engine.remember(request, decision, scope)
+    },
+  }
+}
+
+/** At most `size` holders at a time; the rest wait in the order they asked. */
+function createSlots(configured: number): {
+  size: number
+  take(signal: AbortSignal): Promise<() => void>
+} {
+  // A value that is not a usable count means one at a time, never unlimited.
+  const size = Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : 1
+  let free = size
+  const waiting: { start(): void; cancel(): void }[] = []
+  const release = (): void => {
+    const next = waiting.shift()
+    if (next !== undefined) next.start()
+    else free += 1
+  }
+  const once = (): (() => void) => {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      release()
+    }
+  }
+  return {
+    size,
+    take(signal) {
+      if (free > 0) {
+        free -= 1
+        return Promise.resolve(once())
+      }
+      if (signal.aborted) return Promise.reject(new Error('aborted'))
+      return new Promise((resolve, reject) => {
+        const entry = {
+          start: (): void => {
+            signal.removeEventListener('abort', entry.cancel)
+            resolve(once())
+          },
+          cancel: (): void => {
+            const at = waiting.indexOf(entry)
+            if (at >= 0) waiting.splice(at, 1)
+            reject(new Error('aborted'))
+          },
+        }
+        waiting.push(entry)
+        signal.addEventListener('abort', entry.cancel, { once: true })
+      })
+    },
+  }
+}
+
+/** Runs one piece of work at a time, in the order given; `waited` tells it that others went first. */
+function createQueue(): { run<T>(work: (waited: boolean) => Promise<T>): Promise<T> } {
+  let tail: Promise<unknown> = Promise.resolve()
+  let pending = 0
+  return {
+    run(work) {
+      const waited = pending > 0
+      pending += 1
+      const done = tail.then(() => work(waited))
+      tail = done
+        .catch(() => undefined)
+        .finally(() => {
+          pending -= 1
+        })
+      return done
+    },
   }
 }
 

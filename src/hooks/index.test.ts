@@ -67,6 +67,17 @@ describe('PreToolUse', () => {
     ).toBe(tool)
   })
 
+  it('keeps what the tool says about running beside other calls', () => {
+    const wrap = hooks({ PreToolUse: [hook('exit 0')] }).wrapTool
+    const beside: Tool = {
+      ...echo(),
+      concurrent: (args) => (args as { text: string }).text === 'a',
+    }
+    expect(wrap(beside).concurrent?.({ text: 'a' })).toBe(true)
+    expect(wrap(beside).concurrent?.({ text: 'b' })).toBe(false)
+    expect(wrap(echo()).concurrent).toBeUndefined()
+  })
+
   it('runs the tool when every hook exits cleanly, and reports the runs', async () => {
     const seen = join(dir, 'seen.json')
     const tool = hooks({

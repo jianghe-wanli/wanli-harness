@@ -182,6 +182,55 @@ describe('approval prompts while a subagent runs', () => {
   })
 })
 
+describe('subagents that run at the same time', () => {
+  const other = call('t2', 'task', { description: 'read the docs', prompt: 'all of them' })
+  const read = (id: string, path: string): AgentEvent => ({
+    type: 'tool_end',
+    call: call(id, 'read', { path }),
+    result: { content: 'x' },
+    durationMs: 1,
+  })
+
+  it('says again whose lines follow when they take turns', () => {
+    const out = render([
+      { type: 'subagent', call: task, event: read('a1', '/work/a.ts') },
+      { type: 'subagent', call: other, event: read('b1', '/work/b.ts') },
+      { type: 'subagent', call: other, event: read('b2', '/work/c.ts') },
+      { type: 'subagent', call: task, event: read('a2', '/work/d.ts') },
+    ])
+    const lines = out.split('\n').filter((line) => line.includes('▸') || line.includes('/work/'))
+    expect(
+      lines.map(
+        (line) =>
+          line
+            .trim()
+            .replace(/^▸ /, '> ')
+            .split(/ {2,}| · /)[0],
+      ),
+    ).toEqual([
+      expect.stringContaining('find the bug'),
+      expect.stringContaining('a.ts'),
+      expect.stringContaining('read the docs'),
+      expect.stringContaining('b.ts'),
+      expect.stringContaining('c.ts'),
+      expect.stringContaining('find the bug'),
+      expect.stringContaining('d.ts'),
+    ])
+  })
+
+  it('finds the call an approval request names', () => {
+    const tracker = createSubagentTracker()
+    tracker.observe({ type: 'tool_start', call: task })
+    tracker.observe({ type: 'tool_start', call: other })
+    tracker.observe({ type: 'subagent', call: other, event: read('b1', '/work/b.ts') })
+    expect(tracker.current()).toEqual(other)
+    expect(tracker.call('t1')).toEqual(task)
+    expect(tracker.call('nope')).toBeUndefined()
+    tracker.reset()
+    expect(tracker.call('t1')).toBeUndefined()
+  })
+})
+
 describe('--json with a subagent', () => {
   it('writes subagent events unchanged, one event per line', async () => {
     const t = cli(delegating(exploring))

@@ -237,17 +237,22 @@ describe('loadConfig', () => {
   it('lets the project file tune subagent limits but not pricing or checkpoints', () => {
     const { project, env } = workspace({
       project: [
-        'subagents: { maxSteps: 7, enabled: false }',
+        'subagents: { maxSteps: 7, enabled: false, maxConcurrent: 64 }',
         'pricing: { inputPerMillion: 1 }',
         'checkpoints: { enabled: false }',
       ].join('\n'),
     })
     const { config, warnings } = loadConfig({ cwd: project, env })
 
-    expect(config.subagents).toEqual({ enabled: true, maxSteps: 7, maxTurnTokens: 0 })
+    expect(config.subagents).toEqual({
+      enabled: true,
+      maxSteps: 7,
+      maxTurnTokens: 0,
+      maxConcurrent: 4,
+    })
     expect(config.pricing.inputPerMillion).toBe(0)
     expect(config.checkpoints.enabled).toBe(true)
-    expect(warnings).toHaveLength(3)
+    expect(warnings).toHaveLength(4)
   })
 
   it('reads hooks from the user file and never from the project file', () => {

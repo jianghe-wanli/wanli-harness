@@ -357,7 +357,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isAsk(params: unknown): params is ServerMethods['approval/ask']['params'] {
-  return isRecord(params) && isRecord(params.request) && isRecord(params.verdict)
+  return (
+    isRecord(params) &&
+    isRecord(params.request) &&
+    isRecord(params.verdict) &&
+    (params.origin === undefined ||
+      (isRecord(params.origin) && typeof params.origin.toolCallId === 'string'))
+  )
 }
 
 function checkOpened(value: unknown): { session: SessionSummary; events: SessionEvent[] } {

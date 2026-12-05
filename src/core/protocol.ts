@@ -18,6 +18,7 @@ import type { PermissionMode, PricingConfig } from './config.ts'
 import type {
   AgentEvent,
   ApprovalAnswer,
+  ApprovalOrigin,
   McpServerStatus,
   PermissionRequest,
   PermissionVerdict,
@@ -233,7 +234,7 @@ export interface ServerMethods {
    * request's `id` and ignores a later response.
    */
   'approval/ask': {
-    params: { request: PermissionRequest; verdict: PermissionVerdict }
+    params: { request: PermissionRequest; verdict: PermissionVerdict; origin?: ApprovalOrigin }
     result: ApprovalAnswer
   }
 }

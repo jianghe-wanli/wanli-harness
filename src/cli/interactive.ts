@@ -103,8 +103,12 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     reader,
     out,
     style,
-    origin: () => {
-      const task = subagents.current()
+    origin: (origin) => {
+      // Several subagents may run at once; only the request can say which one asks.
+      const task =
+        origin === undefined
+          ? subagents.current()
+          : (subagents.call(origin.toolCallId) ?? subagents.current())
       return task === undefined ? undefined : taskLabel(task)
     },
     columns: () => (runtime.stdout as { columns?: number }).columns,

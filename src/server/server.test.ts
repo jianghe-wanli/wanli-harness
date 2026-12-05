@@ -372,6 +372,30 @@ describe('turn/run', () => {
     expect(permission).not.toHaveProperty('answer.extra')
   })
 
+  it('says which call a request of a subagent comes from', async () => {
+    const world = fakeWorld({ steps: [{ toolCalls: [writeCall] }, { text: 'done' }] })
+    const server = startServer(world)
+    await server.start()
+    const turn = server.request('turn/run', { input: 'write it' })
+    const first = await server.waitFor(isAsk)
+    expect(first.params).not.toHaveProperty('origin')
+
+    const request = { kind: 'read', tool: 'read', path: '/elsewhere/b.txt' } as const
+    const nested = world.appOptions[0]!.approver.ask(
+      request,
+      { decision: 'ask', reason: 'outside the project' },
+      new AbortController().signal,
+      { toolCallId: 'task-2' },
+    )
+    const second = await server.waitFor((line) => isAsk(line) && line.id !== first.id)
+    expect(second.params).toMatchObject({ request, origin: { toolCallId: 'task-2' } })
+    server.send({ id: second.id, result: { decision: 'deny' } })
+    expect(await nested).toEqual({ decision: 'deny' })
+    server.send({ id: first.id, result: { decision: 'allow' } })
+    await turn
+    await finish(server)
+  })
+
   it('sends every appended event exactly once, in seq order, before the response', async () => {
     const world = fakeWorld({ steps: [{ toolCalls: [writeCall] }, { text: 'done' }] })
     const server = startServer(world)

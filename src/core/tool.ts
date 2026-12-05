@@ -6,6 +6,7 @@ export interface ToolDefinition<A> {
   parse(raw: unknown): A
   permissions(args: A, ctx: ToolContext): PermissionRequest[]
   refusal?(args: A, ctx: ToolContext): string | undefined
+  concurrent?(args: A): boolean
   execute(args: A, ctx: ToolContext): Promise<ToolResult>
 }
 
@@ -17,6 +18,9 @@ export function defineTool<A>(definition: ToolDefinition<A>): Tool {
     permissions: (args, ctx) => definition.permissions(args as A, ctx),
     ...(definition.refusal !== undefined
       ? { refusal: (args, ctx) => definition.refusal?.(args as A, ctx) }
+      : {}),
+    ...(definition.concurrent !== undefined
+      ? { concurrent: (args) => definition.concurrent?.(args as A) === true }
       : {}),
     execute: (args, ctx) => definition.execute(args as A, ctx),
   }

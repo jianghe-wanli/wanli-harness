@@ -71,6 +71,8 @@ src/testing/      测试用内存替身
 
 嵌套运行：工具可以在 `execute` 里跑一个嵌套的 agent（子 agent）。它经 `ctx.emit` 交出的事件由循环包成 `subagent` 事件（带所属的工具调用）发给界面层；`ToolResult.spent` 里的模型用量由循环记成 `source: 'subagent'` 的 `usage` 事件，并计入本回合的 token 预算。
 
+并行：工具默认一个接一个执行。工具可以声明 `concurrent(args)`；一步里有两个以上调用、且每一个都声明可并行时，循环同时执行它们，否则整步顺序执行（参数无法解析、未知工具也算不可并行）。并行时权限判定、审批和检查点仍然逐个进行；结果按调用顺序写入日志和发出 `tool_end`，与完成先后无关。`ToolContext.toolCallId` 是所属调用的 id。目前只有 `task` 的 `explore` 声明可并行。
+
 撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。撤销只还原这个回合改过的文件（`undoSpans`）：从一个 `beforeTools: true` 的快照到日志里的下一个快照是一段，段内有差异的文件恢复成该段开始时的样子，其余文件不动，所以别的会话或用户在模型作答时、等审批时、回合之后做的改动不受影响。后面没有快照的一段（进程在工具执行中被杀，结果还没来得及记）算到当前工作区为止；进程在等审批时被杀则没有段，因为什么都没执行。旧版本写的日志里快照不带 `beforeTools`（回合开始那条没有这个字段即按旧规则处理）：每批调用从它的结果之前最后一个快照算到下一个快照，会把两批之间别人的改动也算进来。`App.undo` 调 `checkpointer.revert`、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被恢复了。只恢复文件，不回退对话。
 
 不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）；`onPathAccess` 返回的文本在截断之后追加，不会被截掉。压缩或请求期间被中止，回合以 `aborted` 结束，并追加一条 user 消息（`UNANSWERED_NOTE`）说明上面的请求在模型回复前被停止：否则未答复的请求留在历史里，模型会在下一回合接着做它。这条消息和撤销说明、空回复提醒一样由 harness 写入，不算用户回合。非 allow 的权限判定会写入日志。
@@ -87,7 +89,7 @@ src/testing/      测试用内存替身
 
 加载顺序：内置默认 ← `~/.wanli/config.yaml`（用户级，可信）← `<项目根>/.wanli/config.yaml`（项目级，不可信）← 命令行覆盖。
 
-项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`，以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
+项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`（`subagents.maxConcurrent` 只有用户级文件能设置），以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
 
 其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用）、`checkpoints.enabled`、`subagents`、`mcp.servers`（MCP 服务器是 harness 在沙箱外启动的程序，只有用户级文件能配置；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
 
@@ -294,7 +296,8 @@ src/testing/      测试用内存替身
 
 - 参数：`description`（3–5 词，给人看）、`prompt`（完整任务说明，子 agent 看不到主对话）、`agent`（`general` 默认 | `explore`）。`general` 可用 `options.deps.tools` 里的全部工具；`explore` 只有 `read` `grep` `glob`。子 agent 永远拿不到 `task` 自己（不能再派子 agent）。
 - 每次调用：`sessions.create({ cwd: ctx.cwd, parentId: ctx.sessionId })` 建子会话；系统提示 = `createContext().systemPrompt(...)` 加一段子 agent 说明（它在为另一个 agent 干活、没有人会回答它的问题、最后一条消息就是交回的报告、报告里写结论和涉及的文件路径）；然后用 `runTurn` 跑一个回合，`limits` 用 `config.maxSteps`、`config.maxTurnTokens` 和 `options.maxToolResultChars`，信号用 `ctx.signal`。结束后 `close()` 子会话。
-- 权限、审批、沙箱与主 agent 完全相同（同一个权限引擎和 `Approver`）；`task` 自己的 `permissions()` 返回空数组，子 agent 的每个工具调用各自过权限。
+- 权限、审批、沙箱与主 agent 相同（同一个权限引擎和 `Approver`）；`task` 自己的 `permissions()` 返回空数组，子 agent 的每个工具调用各自过权限。`explore` 的权限引擎另外拒绝一切不是 `read` 的请求，不管工具表里是什么。
+- 并行：一步里全是 `explore` 的 `task` 调用同时运行，最多 `config.maxConcurrent` 个（默认 4；小于 1 或不是有限数时按 1，即顺序执行），多出的按调用顺序排队。只要有一个 `general` 或别的工具调用，整步顺序执行：写文件的子 agent 在有工作树隔离之前不并行。子 agent 的审批请求排成一队，一次只问一个，并带上 `ApprovalOrigin`（所属 `task` 调用的 id）；排过队的请求轮到时重新判定，用户刚记住的回答能直接解决它就不再问。中止时运行中的子 agent 全部停止，等审批和等名额的直接结束，每个调用都有一条结果。
 - 结果：成功时返回子 agent 的最终文本；因 `max_steps`、`token_budget`、`length`、`empty`、`aborted` 结束或抛错时返回 `isError: true`，说明原因并附上已有的部分文本和子会话 id。`spent` 报告子会话里全部模型用量（含压缩）。子 agent 的事件经 `ctx.emit` 交给界面层。
 - 模型可见 ⟺ 已记录：子 agent 的输入全部在子会话日志里；主对话只看到工具结果。
 - 工具描述是给模型看的产品文案：说明什么时候该用（需要大量读文件的调查、可独立完成的子任务）、什么时候不该用（一两次工具调用能解决的事）、以及 prompt 必须自带全部上下文。
@@ -375,7 +378,7 @@ src/testing/      测试用内存替身
 - **计划模式（`/plan [任务]`、`/go [补充]`、`/plan off`，`src/cli/plan.ts`）**：计划模式不是第五种权限模式，而是 `read-only` 加一段写给模型的说明，不改任何契约。`/plan` 以 `read-only` 重建 App（同一个会话接着用，「本会话始终允许」的记忆随旧 App 丢弃），并记住进入前的模式；安全来自权限引擎和沙箱对 `read-only` 的处理，不来自说明文字。说明（`[Plan mode on]` 开头）拼在下一条用户消息的末尾，所以模式变化和给模型的指示都在会话日志里，模型看到的就是日志里的；压缩把它摘要掉之后会再说一次。`/go` 回到进入前的模式（进入前就是 `read-only` 时改用 `default`），并发出带 `[Plan mode off: plan approved]` 的一回合让模型执行；模型还没回答过就没有可批准的计划，`/go` 拒绝。`/plan off` 不批准直接退出，下一条消息带 `[Plan mode off]`。会话是否处于计划模式由日志里最后一个标记决定，所以 `--resume`、`/resume` 接回一个停在计划模式的会话时仍然只读。无头模式没有计划模式（用 `--mode read-only`）。
 - **只读模式下的沙箱**：权限模式是 `read-only`（含计划模式）而 `sandbox.mode` 是 `workspace-write` 时，`openApp` 通过既有的配置覆盖把 `sandbox.mode` 改成 `read-only`，所以 bash 里只有私有 `/tmp` 可写；`wanli serve` 做同样的事，桌面端因此一致。用户把沙箱设成 `off` 时保持 `off`（此时只剩权限引擎这一层）。
 - **`/rewind [n]` 和 `/fork [n]`**：回合按日志里人输入的 user 消息编号（撤销后的告知消息和空回复提醒不算）。`/fork` 调 `sessions.fork` 把当前会话整个复制成新会话并切过去，`/fork n` 只带上第 n 回合之前的事件；不动文件。`/rewind` 不带参数列出回合；`/rewind n` 先对当前会话连续调 `app.undo` 把第 n 回合及其后的回合的文件改动撤销，再像 `/fork n` 一样切到新会话。第 n 回合及其后只要有一个回合没有回合开始的快照，或者快照没有开启，`/rewind n` 就什么都不做并说明原因，提示改用 `/fork n`（只回退对话）。两个命令都不截断也不改写原会话的日志：原会话只会多出撤销追加的 `restore` 事件和告知消息，`/resume` 可以回去。回合进行中不可用。写进 `/help`。
-- **子 agent 显示**：`subagent` 事件缩进显示在所属的 `task` 调用下面：子 agent 的工具调用各一行，文本增量不逐字显示，结束时显示步数。审批提示出现在子 agent 运行期间时，标明请求来自子 agent。`--json` 原样输出 `subagent` 事件。
+- **子 agent 显示**：`subagent` 事件缩进显示在所属的 `task` 调用下面：子 agent 的工具调用各一行，文本增量不逐字显示，结束时显示步数。审批提示来自子 agent 时标明是哪个 `task` 调用（按请求里的 `origin`；没有时按正在运行的那个）。几个子 agent 同时运行时它们的行交替出现，换到另一个子 agent 时重新显示它的标题行。`--json` 原样输出 `subagent` 事件。
 - **MCP**：`mcp` 类型的审批提示显示服务器名、工具名和参数（JSON，多行，过长截断并说明），选项与其他类型相同；`/mcp` 列出每个服务器的状态、工具数和失败原因；启动横幅显示已连接的服务器数。
 - **生命周期**：退出前（正常退出、出错、Ctrl-C）调用 `session.close()` 和 `app.close()`；`/new`、`/resume` 换会话时关闭旧会话。`createApp` 传入 `version`。`session_locked` 错误显示成一句清楚的话（哪个进程占着这个会话）。
 - 测试沿用注入假 `App` 的做法（`src/cli/testkit.test.ts`）。
@@ -400,7 +403,7 @@ src/testing/      测试用内存替身
 
 - `serve(argv, io)` 实现协议的全部方法；`argv` 接受 `--mode`、`--model`、`--sandbox`（含义与 CLI 相同），以及 `--base-url`、`--api-key-env`（覆盖 provider 的地址和密钥所在的环境变量名，供桌面端传入设置）和 `--windows-sandbox <wsl2|mxc>`（等同用户级配置的 `sandbox.windows`，桌面端在用户选了原生引擎时传入；`mxc` 仍然需要已记录的告知确认）（复用不了 `src/cli` 的代码，模块互不引用）。
 - stdout 只写协议行；日志和警告走 stderr 或 `ServerInfo.warnings`。一行一个 JSON，输入行大小设上限，坏行回 `invalid_message`，不退出。
-- `Approver` 把 `ask` 变成 `approval/ask` 请求并等回应；回合中止时发 `approval/cancelled`，界面断开（stdin 结束）时按拒绝处理、中止回合、关闭会话和 MCP 后退出。
+- `Approver` 把 `ask` 变成 `approval/ask` 请求并等回应（请求来自子 agent 时 `params.origin.toolCallId` 是所属的 `task` 调用）；回合中止时发 `approval/cancelled`，界面断开（stdin 结束）时按拒绝处理、中止回合、关闭会话和 MCP 后退出。
 - `session/appended`：每次循环事件之后以及每个请求回应之前，把会话里新追加的事件发出去，顺序和 `seq` 一致，不重不漏。
 - `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
 - `memory/list`、`memory/read`、`memory/write`、`memory/delete`（`src/server/memory.ts`）：界面替用户查看和修改长期记忆，等同于 CLI 的 `/memory`，是用户自己的动作，所以不经过模型的审批。只需要 `initialize`，不需要打开会话；参数只有 `scope`（`user`/`project`）和可选的 `topic`，没有路径，未知字段一律拒绝；读写全部交给 `MemoryStore`（主题名校验、预算、凭据检查、不跟随符号链接都在那里）。`memory/read` 带回内容的 SHA-256 作为 `revision`，写和删可以带 `ifRevision`，对不上就回 `memory_conflict`、不动文件。这些请求不往任何会话日志里写东西，也不改变已打开会话的系统提示：改动只对之后新开的会话生效，而新会话看到的记忆照旧记在它自己的系统消息里（模型可见 ⟺ 已记录不变）。
@@ -482,7 +485,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - **回退（`/rewind`、`session/fork` 带 `restoreFiles`）是「撤销若干回合 + 分叉」，不是原子操作。** 撤销到一半失败时不会建新会话，已经撤销的回合和 `/undo` 做的一样记在原会话里。文件的恢复范围和限制同 `/undo`；新会话的对话里没有被回退的回合，原会话则被告知文件已恢复。
 - **`fetch` 发出去的网址本身可以带数据。** 批准一个主机就是允许模型向它发任意路径和查询串的 GET；按主机记住之后不再逐个网址确认。不要对你不信任的主机选「总是允许」。`fetch` 由 harness 进程直接发起，不经过 bash 沙箱，`sandbox.allowedDomains` 管不到它（它有自己的地址底线和按主机的权限）。返回的网页内容是不可信输入，标注只是提醒模型，挡不住提示注入。
 - **`/undo` 不回退对话，也管不到工作区之外。** bash 命令在项目外造成的改动、MCP 工具造成的外部影响都不会被撤销。
-- **子 agent 一次一个。** 一步里的多个 `task` 调用顺序执行；子 agent 用的是同一份价格表，模型不同时费用标为近似值。
+- **只有只读子 agent 并行。** 一步里的多个 `explore` 调用同时运行；`general` 子 agent 仍然一次一个，等工作树隔离。子 agent 用的是同一份价格表，模型不同时费用标为近似值。
 - **文件工具的路径检查和打开文件之间仍有极短的空档。** 执行时会重新解析路径，和循环授权的请求（`ctx.granted`）比对，不一致且权限引擎不直接放行就拒绝；但比对之后、打开文件之前再把路径换成符号链接仍会被跟过去。只有能同时在项目里跑命令的一方才能利用，而 bash 默认在沙箱里。
 - **只执行结构化的工具调用。** 有的模型或网关把工具调用写进推理文本或正文，而不是 `tool_calls` 字段；这类内容不会被解析执行。回复既无文本也无工具调用时，循环提醒一次，仍为空则回合以 `empty` 结束（无界面模式退出码 1）。这样的模型不适合用来跑任务。
 - **读规则只管得到命令行上点名的文件。** `cat`、`head` 这类已知只读命令点名的文件会按读规则判定；通配符展开出来的文件、`grep -r` 之类递归读到的文件，以及 `python -c`、脚本等其他命令读什么都无法分析，只按命令规则判定。

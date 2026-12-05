@@ -11,12 +11,21 @@ export const TASK_TOOL_NAME = 'task'
 export function taskDescription(input: {
   agents: readonly AgentKind[]
   exploreTools: readonly string[]
+  /** How many `explore` subagents of one step run at the same time. */
+  maxConcurrent?: number
 }): string {
   const agents = input.agents.map((agent) =>
     agent === 'general'
       ? '- `general` (default): has your other tools, so it can change files and run commands when you can.'
       : `- \`explore\`: can only use ${input.exploreTools.map((name) => `\`${name}\``).join(', ')}. Use it to find and read code when nothing has to change.`,
   )
+  const together =
+    input.agents.includes('explore') && (input.maxConcurrent ?? 1) > 1
+      ? [
+          '',
+          `To run independent investigations at the same time, put several \`task\` calls with \`agent: "explore"\` in one reply and nothing else: up to ${input.maxConcurrent} run at once. With any other call in the same reply they run one after another.`,
+        ]
+      : []
   return [
     'Hands a subtask to a subagent: a separate agent that works in its own conversation and returns one final report. What it reads and runs stays out of your context; you get only the report.',
     '',
@@ -30,6 +39,7 @@ export function taskDescription(input: {
     '',
     'Agents:',
     ...agents,
+    ...together,
     '',
     'A subagent cannot start further subagents. Its permissions and sandbox are the same as yours. The call returns when the subagent is finished. The user does not see the report, so pass on what matters, and check a claim the rest of your work depends on. If the subagent stops early, the result is an error that says why and includes what it had written so far.',
   ].join('\n')

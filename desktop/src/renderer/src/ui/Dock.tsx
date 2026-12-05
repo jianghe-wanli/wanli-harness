@@ -418,6 +418,11 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
       <div className="ask-p" title={approval.verdict.reason}>
         {explain(approval.request, info.permissionMode, memory)}
       </div>
+      {approval.origin && (
+        <div className="ask-more">
+          来自子 agent{approval.from ? `：${approval.from}` : ''}，不是主 agent。
+        </div>
+      )}
       {text.more && <div className="ask-more">{text.more}</div>}
       <input
         ref={input}

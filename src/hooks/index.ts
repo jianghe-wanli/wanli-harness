@@ -103,6 +103,9 @@ export function createHooks(options: HooksOptions): Hooks {
         ...(tool.refusal !== undefined
           ? { refusal: (args, ctx) => tool.refusal?.(args, ctx) }
           : {}),
+        ...(tool.concurrent !== undefined
+          ? { concurrent: (args) => tool.concurrent?.(args) === true }
+          : {}),
         async execute(args, ctx) {
           const base = { sessionId: ctx.sessionId, cwd: ctx.cwd, tool: name, arguments: args }
           const runs: HookRun[] = []
