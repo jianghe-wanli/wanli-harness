@@ -78,6 +78,18 @@ describe('PreToolUse', () => {
     expect(wrap(echo()).concurrent).toBeUndefined()
   })
 
+  it('runs hooks of calls made at the same time one after another', async () => {
+    const lock = join(dir, 'lock')
+    // Fails when another run of the hook holds the lock.
+    const command = `mkdir ${lock} && sleep 0.2 && rmdir ${lock}`
+    const tool = hooks({ PreToolUse: [hook(command)] }).wrapTool(echo())
+    const results = await Promise.all(
+      ['a', 'b', 'c'].map((text) => tool.execute({ text }, context())),
+    )
+    expect(results.map((result) => result.isError === true)).toEqual([false, false, false])
+    expect(ran.sort()).toEqual(['a', 'b', 'c'])
+  })
+
   it('runs the tool when every hook exits cleanly, and reports the runs', async () => {
     const seen = join(dir, 'seen.json')
     const tool = hooks({
