@@ -229,6 +229,9 @@ describe('PowerShell exec requests', () => {
     'gi`t status',
     'gst status',
     'git status > out.txt',
+    'using namespace System.IO\ngit status',
+    'using module .\\tools.psm1\ngit status',
+    'using assembly .\\tools.dll; git status',
   ])('neither allow rules nor answers reach the unconfident %j', async (command) => {
     const subject = await engine('default', allowEverything)
     expect(subject.evaluate(ps(command)).decision).toBe('ask')

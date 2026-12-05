@@ -84,8 +84,11 @@ export interface SandboxBackend {
   readonly name: string
   /** The shell commands are written for; a POSIX shell when absent. */
   readonly shell?: 'powershell'
-  /** Checks, by really starting a confined process, that `request` can be honoured on this host. */
-  probe(request: SandboxRequest): Promise<SandboxProbe>
+  /**
+   * Checks, by really starting a confined process, that `request` can be honoured on this host.
+   * A check stopped by `signal` is a refusal, never a success.
+   */
+  probe(request: SandboxRequest, signal?: AbortSignal): Promise<SandboxProbe>
   /** Turns `command`, to be run in `cwd`, into the confined process to start instead. */
   wrap(request: SandboxRequest, cwd: string, command: SandboxCommand): Promise<SandboxLaunch>
 }

@@ -59,6 +59,37 @@ function gitRepo(root: string): void {
 
 afterAll(removeTempDirs)
 
+describe.runIf(real)('the start-up check of the real MXC process container', () => {
+  it(
+    'stops on abort without a result that counts, and passes when it is run again',
+    async () => {
+      const root = dir()
+      gitRepo(root)
+      const opts = options(root)
+      const tool = createBashTool(opts)
+      const marker = join(root, 'ran.txt')
+      const command = "Set-Content -Path ran.txt -Value 'ran'; 'done'"
+
+      const abort = new AbortController()
+      const pending = run(tool, root, { command }, abort.signal)
+      await sleep(1_000)
+      const aborted = Date.now()
+      abort.abort()
+      const interrupted = await pending
+      console.log(`abort of the start-up check to result: ${Date.now() - aborted} ms`)
+      expect(Date.now() - aborted).toBeLessThan(5_000)
+      expect(interrupted.isError).toBe(true)
+      expect(interrupted.content).toMatch(/Interrupted while the sandbox was being checked/)
+      expect(existsSync(marker)).toBe(false)
+
+      const result = await run(tool, root, { command })
+      expect(result.content).toMatch(/done/)
+      expect(existsSync(marker)).toBe(true)
+    },
+    SLOW,
+  )
+})
+
 describe.runIf(real)('bash in the real MXC process container', () => {
   const root = dir()
   const outside = dir('wanli-outside-')
@@ -123,6 +154,43 @@ describe.runIf(real)('bash in the real MXC process container', () => {
         (await ps('Get-Item C:\\no\\such\\thing -ErrorAction SilentlyContinue')).content,
       ).toMatch(/Exit code: 1/)
       expect((await ps('cmd /c exit 7; "fine"')).content).toMatch(/Exit code: 0/)
+    },
+    SLOW,
+  )
+
+  it(
+    'reports a cmdlet that fails after a program failed as 1, not as the exit code of the program',
+    async () => {
+      const missing = 'Get-Item C:\\no\\such\\thing -ErrorAction SilentlyContinue'
+      expect((await ps(`cmd /c exit 7; ${missing}`)).content).toMatch(/Exit code: 1/)
+      // The other way round the program is the last statement, and its code is the one reported.
+      expect((await ps(`${missing}; cmd /c exit 7`)).content).toMatch(/Exit code: 7/)
+      expect((await ps(`${missing}; cmd /c exit 7; ${missing}`)).content).toMatch(/Exit code: 1/)
+      expect(
+        (await ps('cmd /c "echo oops 1>&2 & exit 6" 2>&1 | Out-Null; cmd /c exit 9')).content,
+      ).toMatch(/Exit code: 9/)
+      // A command still sees the status of its own statements.
+      const seen = await ps(
+        'cmd /c exit 3; $failed = -not $?; cmd /c exit 0; "failed=$failed ok=$? code=$LASTEXITCODE"',
+      )
+      expect(seen.content).toMatch(/failed=True ok=True code=0/)
+      expect(seen.content).toMatch(/Exit code: 0/)
+    },
+    SLOW,
+  )
+
+  it(
+    'runs a command that opens with using statements',
+    async () => {
+      const result = await ps(
+        "# names\nusing namespace System.IO\nusing namespace System.Text;\n[Path]::GetFileName('C:\\a\\b.txt'); [StringBuilder]::new('built').ToString()",
+      )
+      expect(result.content).toMatch(/b\.txt/)
+      expect(result.content).toMatch(/built/)
+      expect(result.content).toMatch(/Exit code: 0/)
+      expect(result.isError).toBeUndefined()
+      // Still a status like any other command.
+      expect((await ps('using namespace System.IO\ncmd /c exit 4')).content).toMatch(/Exit code: 4/)
     },
     SLOW,
   )
