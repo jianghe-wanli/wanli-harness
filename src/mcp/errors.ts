@@ -13,11 +13,22 @@ export type McpErrorCode =
 export class McpError extends HarnessError {
   /** JSON-RPC error code, for `mcp_rpc`. */
   readonly rpcCode: number | undefined
+  /**
+   * True when the request provably never reached the server, or the server
+   * refused it without acting on it. Only such a request may be sent again.
+   */
+  unsent = false
 
   constructor(code: McpErrorCode, message: string, rpcCode?: number) {
     super(code, message)
     this.name = 'McpError'
     this.rpcCode = rpcCode
+  }
+
+  /** The same error, marked as one whose request may be sent again. */
+  asUnsent(): this {
+    this.unsent = true
+    return this
   }
 }
 

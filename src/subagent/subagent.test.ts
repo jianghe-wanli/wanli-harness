@@ -91,6 +91,7 @@ function harness(
   steps: ScriptedStep[],
   overrides: {
     tools?: Tool[]
+    registry?: ToolRegistry
     config?: Partial<TaskToolOptions['config']>
     maxToolResultChars?: number
     permissions?: StaticPermissions
@@ -110,7 +111,7 @@ function harness(
     config: { enabled: true, maxSteps: 5, maxTurnTokens: 0, maxConcurrent: 4, ...overrides.config },
     deps: {
       llm,
-      tools: new ToolRegistry(tools),
+      tools: overrides.registry ?? new ToolRegistry(tools),
       permissions,
       approver: overrides.approver ?? approver,
       compactor: overrides.compactor ?? noCompaction,
@@ -207,6 +208,33 @@ describe('tools of a subagent', () => {
     expect(answers[1]).toMatchObject({ name: 'read', content: 'read ran' })
     expect(result).toMatchObject({ content: 'report' })
     expect(h.store.created[0]!.messages()[0]?.content).toMatch(/only read and search/)
+  })
+
+  it('offers a running general agent the tools as they are now', async () => {
+    const registry = new ToolRegistry([fakeTool('mcp__s__old')])
+    const swap = fakeTool('swap', {
+      async execute() {
+        registry.unregister('mcp__s__old')
+        registry.register(fakeTool('mcp__s__new'))
+        return { content: 'swapped' }
+      },
+    })
+    registry.register(swap)
+    const h = harness(
+      [
+        { toolCalls: [call('swap')] },
+        { toolCalls: [call('mcp__s__old', {}, 'c2'), call('mcp__s__new', {}, 'c3')] },
+        { text: 'report' },
+      ],
+      { registry },
+    )
+    await h.run(TASK)
+
+    expect(toolNames(h.llm, 0)).toEqual(['mcp__s__old', 'swap'])
+    expect(toolNames(h.llm, 1)).toEqual(['swap', 'mcp__s__new'])
+    const answers = h.store.created[0]!.messages().filter((message) => message.role === 'tool')
+    expect(answers[1]?.content).toMatch(/Unknown tool/)
+    expect(answers[2]).toMatchObject({ content: 'mcp__s__new ran' })
   })
 
   it('never hands the task tool to a subagent, even when it is among the tools given', async () => {

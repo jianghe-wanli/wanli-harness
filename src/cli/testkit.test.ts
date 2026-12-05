@@ -144,6 +144,8 @@ export interface FakeAppSpec {
   compactor?: Compactor
   /** What `app.mcpStatus()` reports. */
   mcp?: McpServerStatus[]
+  /** What `app.reconnectMcp()` turns the status into; it is left as it is when absent. */
+  reconnectMcp?: () => McpServerStatus[]
   /** What `app.undo()` does; defaults to "nothing to undo". */
   undo?: (session: Session) => Promise<UndoResult | undefined>
   /** Runs before every turn; may throw to make the turn fail. */
@@ -381,6 +383,10 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         return spec.undo?.(session)
       },
       mcpStatus: () => spec.mcp ?? [],
+      async reconnectMcp() {
+        if (spec.reconnectMcp !== undefined) spec.mcp = spec.reconnectMcp()
+        return spec.mcp ?? []
+      },
       async close() {
         app.closed += 1
         if (spec.closeError !== undefined) throw spec.closeError

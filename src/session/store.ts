@@ -397,6 +397,22 @@ function eventProblem(value: unknown, expectedSeq: number): string | undefined {
         return 'malformed compaction_part event'
       }
       return undefined
+    case 'tools':
+      if (
+        !Array.isArray(value.added) ||
+        !value.added.every(
+          (spec) =>
+            isRecord(spec) &&
+            typeof spec.name === 'string' &&
+            typeof spec.description === 'string' &&
+            isRecord(spec.parameters),
+        ) ||
+        !Array.isArray(value.removed) ||
+        !value.removed.every((name) => typeof name === 'string')
+      ) {
+        return 'malformed tools event'
+      }
+      return undefined
     case 'checkpoint':
       if (typeof value.id !== 'string') return 'malformed checkpoint event'
       return undefined

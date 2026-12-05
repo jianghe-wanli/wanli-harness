@@ -113,6 +113,8 @@ interface Conn {
   /** Events not yet sent as `session/appended`. */
   unsent: SessionEvent[]
   engine: SandboxEngine
+  /** The failed MCP server was reconnected. */
+  mcpBack?: boolean
 }
 
 /** The kernel's notice as `wanli native-sandbox notice` prints it. */
@@ -233,12 +235,14 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       sandbox: sandboxOf(conn),
       mcp: [
         { name: 'everything', state: 'connected', tools: MCP_TOOLS },
-        {
-          name: 'remote',
-          state: 'failed',
-          tools: [],
-          error: 'connect ECONNREFUSED 127.0.0.1:8931',
-        },
+        conn.mcpBack === true
+          ? { name: 'remote', state: 'connected', tools: ['mcp__remote__search'] }
+          : {
+              name: 'remote',
+              state: 'failed',
+              tools: [],
+              error: 'connect ECONNREFUSED 127.0.0.1:8931',
+            },
       ],
       pricing: {
         inputPerMillion: 0.25,
@@ -795,6 +799,12 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
         case 'status/get': {
           const info = infoOf(conn)
           return { sandbox: info.sandbox, mcp: info.mcp, warnings: info.warnings }
+        }
+        case 'mcp/reconnect': {
+          await sleep(600)
+          conn.mcpBack = true
+          const info = infoOf(conn)
+          return { mcp: info.mcp, warnings: info.warnings }
         }
         default:
           throw new Error(`unknown method ${method}`)

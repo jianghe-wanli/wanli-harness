@@ -43,7 +43,10 @@ export type Action =
     }
   | { type: 'approval_cancelled'; id: number }
   | { type: 'approval_answered'; requestId: number }
-  | { type: 'status'; status: Pick<ServerInfo, 'sandbox' | 'mcp' | 'warnings'> }
+  | {
+      type: 'status'
+      status: Pick<ServerInfo, 'mcp' | 'warnings'> & Partial<Pick<ServerInfo, 'sandbox'>>
+    }
   | { type: 'error'; message: string | undefined }
   | { type: 'closed'; error?: string }
 

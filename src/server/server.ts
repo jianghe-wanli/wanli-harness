@@ -225,6 +225,8 @@ export class ProtocolServer {
         return this.#compact(params)
       case 'status/get':
         return this.#status(params)
+      case 'mcp/reconnect':
+        return this.#reconnectMcp(params)
       case 'memory/list':
       case 'memory/read':
       case 'memory/write':
@@ -483,6 +485,19 @@ export class ProtocolServer {
       mcp: app.mcpStatus(),
       warnings: this.#allWarnings(app),
     }
+  }
+
+  async #reconnectMcp(params: unknown): Promise<Result<'mcp/reconnect'>> {
+    const app = this.#requireApp()
+    const { server } = objectParams(params)
+    if (server !== undefined && typeof server !== 'string') {
+      throw new ProtocolFailure('invalid_params', '"server" must be the name of an MCP server.')
+    }
+    if (server !== undefined && !app.mcpStatus().some((entry) => entry.name === server)) {
+      throw new ProtocolFailure('invalid_params', 'No MCP server with that name is configured.')
+    }
+    const mcp = await app.reconnectMcp(server)
+    return { mcp, warnings: this.#allWarnings(app) }
   }
 
   /** The user's own memory requests: no session, no approval, nothing appended to a log. */

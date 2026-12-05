@@ -12,6 +12,7 @@ import {
   createMcpTool,
   renderResult,
   selectTools,
+  type ServerTool,
 } from './tools.ts'
 
 export interface McpOptions {
@@ -28,11 +29,25 @@ export interface McpOptions {
   fetch?: typeof fetch
   /** How long a stdio server gets to exit after SIGTERM before it is killed. Defaults to 2000. */
   killGraceMs?: number
+  /**
+   * Wait after the first failed reconnect before the next may start; it
+   * doubles with each failure up to 60 times this. Defaults to 1000.
+   */
+  reconnectDelayMs?: number
 }
 
 export interface McpHub {
-  /** One tool per server tool, named `mcp__<server>__<tool>`. */
+  /** One tool per server tool as offered now, named `mcp__<server>__<tool>`. */
   readonly tools: Tool[]
+  /**
+   * Reconnects every server that is not connected (only the one called
+   * `server`, when given), whatever the backoff says, and asks the connected
+   * ones for their tool list again. Resolves with the status afterwards;
+   * never rejects because a server failed.
+   */
+  reconnect(server?: string): Promise<McpServerStatus[]>
+  /** `listener` runs after the tools of a server changed. Returns a function that removes it. */
+  onToolsChanged(listener: () => void): () => void
   /** One entry per configured server, in configuration order. */
   status(): McpServerStatus[]
   /** Stops every server process and closes every connection. Safe to call twice. */
@@ -56,12 +71,26 @@ const MAX_REASON_CHARS = 500
 const STDIN_GRACE_MS = 300
 const DEFAULT_KILL_GRACE_MS = 2000
 const MAX_TIMEOUT_MS = 2 ** 31 - 1
+const DEFAULT_RECONNECT_DELAY_MS = 1000
+const MAX_RECONNECT_DELAY_FACTOR = 60
 
 interface Server {
-  tools: Tool[]
-  notes: string[]
+  tools(): Tool[]
+  notes(): string[]
   status(): McpServerStatus
+  reconnect(): Promise<void>
   close(): Promise<void>
+}
+
+/** A server that can never be used: disabled, or its configuration cannot be read. */
+function fixedServer(status: McpServerStatus): Server {
+  return {
+    tools: () => [],
+    notes: () => [],
+    status: () => status,
+    reconnect: async () => {},
+    close: async () => {},
+  }
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -115,16 +144,13 @@ function openTransport(config: McpServerConfig, options: McpOptions, redact: Red
   })
 }
 
-/** The handshake and the tool list, all within `timeoutMs` and each request within it too. */
-async function handshake(
+/** `initialize` and its confirmation. Resolves with whether the server offers tools. */
+async function initialize(
   rpc: RpcClient,
   transport: Transport,
   options: McpOptions,
-  timeoutMs: number,
-): Promise<unknown[]> {
-  const deadline = Date.now() + timeoutMs
-  const remaining = (): number => Math.max(1, deadline - Date.now())
-
+  remaining: () => number,
+): Promise<boolean> {
   const initialized = await rpc.request(
     'initialize',
     {
@@ -148,8 +174,11 @@ async function handshake(
   await rpc.notify('notifications/initialized', undefined, remaining())
 
   const capabilities = isObject(initialized.capabilities) ? initialized.capabilities : {}
-  if (!isObject(capabilities.tools)) return []
+  return isObject(capabilities.tools)
+}
 
+/** Every page of `tools/list`, each request within what `remaining` allows. */
+async function listTools(rpc: RpcClient, remaining: () => number): Promise<unknown[]> {
   const listed: unknown[] = []
   let cursor: string | undefined
   // A few more than can be registered, so the note about the limit can say tools were dropped.
@@ -172,111 +201,367 @@ async function handshake(
   return listed
 }
 
+function within(timeoutMs: number): () => number {
+  const deadline = Date.now() + timeoutMs
+  return () => Math.max(1, deadline - Date.now())
+}
+
+interface Connection {
+  transport: Transport
+  rpc: RpcClient
+  /** Whether the server said it offers tools; one that did not is never asked for them. */
+  hasTools: boolean
+}
+
+interface Offered {
+  tool: ServerTool
+  /** What `tool` looked like, to tell whether a new list changed it. */
+  key: string
+  harnessTool: Tool
+}
+
+/** One configured server: its connection, when there is one, and the tools it last offered. */
+class ServerLink implements Server {
+  readonly #name: string
+  readonly #config: McpServerConfig
+  readonly #options: McpOptions
+  readonly #redact: Redactor
+  readonly #timeoutMs: number
+  readonly #changed: () => void
+  #connection: Connection | undefined
+  #offered = new Map<string, Offered>()
+  #skipped: string[] = []
+  #listProblem: string | undefined
+  /** Why the latest attempt to connect failed; unset once one succeeds. */
+  #connectError: string | undefined
+  #failures = 0
+  #nextAttemptAt = 0
+  #connecting: Promise<void> | undefined
+  #listing: Promise<void> | undefined
+  #listAgain = false
+  #closing: Promise<void> | undefined
+  /** The transport of an attempt that has not connected yet, so that closing can stop it. */
+  #opening: Transport | undefined
+
+  constructor(
+    name: string,
+    config: McpServerConfig,
+    options: McpOptions,
+    redact: Redactor,
+    changed: () => void,
+  ) {
+    this.#name = name
+    this.#config = config
+    this.#options = options
+    this.#redact = redact
+    this.#timeoutMs = timeoutOf(config)
+    this.#changed = changed
+  }
+
+  tools(): Tool[] {
+    return [...this.#offered.values()].map((entry) => entry.harnessTool)
+  }
+
+  notes(): string[] {
+    return this.#listProblem === undefined ? this.#skipped : [...this.#skipped, this.#listProblem]
+  }
+
+  status(): McpServerStatus {
+    const name = this.#name
+    const tools = this.tools().map((tool) => tool.spec.name)
+    const dropped = this.#connection?.rpc.closedReason
+    if (this.#connection !== undefined && dropped === undefined) {
+      return { name, state: 'connected', tools }
+    }
+    if (this.#connection === undefined) {
+      const error = this.#connectError ?? 'not connected'
+      return { name, state: 'failed', tools, error: `${error}${this.#retryHint()}` }
+    }
+    const log = this.#connection.transport.diagnostics?.() ?? ''
+    const detail = `disconnected: ${dropped}${log === '' ? '' : `; the server logged: ${log}`}`
+    let error = `${this.#redact(detail)}${this.#retryHint()}`
+    if (this.#connectError !== undefined) error += `; reconnecting failed: ${this.#connectError}`
+    return { name, state: 'failed', tools, error }
+  }
+
+  /** Empty for a server that never connected and offers nothing to call: only the user can retry it. */
+  #retryHint(): string {
+    if (this.#closing !== undefined || this.#connecting !== undefined) return ''
+    if (this.#offered.size === 0) return ''
+    const wait = this.#nextAttemptAt - Date.now()
+    return wait > 0
+      ? `; the next reconnect may start in ${Math.ceil(wait / 1000)} s`
+      : '; it is reconnected on the next call'
+  }
+
+  #isConnected(): boolean {
+    return this.#connection !== undefined && this.#connection.rpc.closedReason === undefined
+  }
+
+  /** Redacted before it is shortened: a secret cut in half would no longer be recognised. */
+  #describe(error: unknown): string {
+    return oneLine(this.#redact(errorMessage(error)), MAX_REASON_CHARS)
+  }
+
+  /** One attempt to connect, shared by everyone who asks while it runs. Never rejects. */
+  connect(): Promise<void> {
+    this.#connecting ??= this.#attempt().finally(() => {
+      this.#connecting = undefined
+    })
+    return this.#connecting
+  }
+
+  async #attempt(): Promise<void> {
+    const previous = this.#connection
+    if (previous !== undefined) {
+      // A stdio server is gone before its replacement starts: two copies never run side by side.
+      await previous.transport.close().catch(() => undefined)
+    }
+    if (this.#closing !== undefined) return
+
+    let transport: Transport | undefined
+    // The server may announce a change before the list it is being asked for is in use.
+    let changedMeanwhile = false
+    try {
+      transport = openTransport(this.#config, this.#options, this.#redact)
+      this.#opening = transport
+      const rpc = new RpcClient(transport, {
+        sendTimeoutMs: this.#timeoutMs,
+        redact: this.#redact,
+        onNotification: (method) => {
+          if (method !== 'notifications/tools/list_changed') return
+          if (this.#connection?.rpc === rpc) void this.#relist()
+          else changedMeanwhile = true
+        },
+      })
+      const remaining = within(this.#timeoutMs)
+      const hasTools = await initialize(rpc, transport, this.#options, remaining)
+      const listed = hasTools ? await listTools(rpc, remaining) : []
+      if (this.#closing !== undefined) {
+        await transport.close().catch(() => undefined)
+        return
+      }
+      this.#connection = { transport, rpc, hasTools }
+      this.#connectError = undefined
+      this.#failures = 0
+      this.#nextAttemptAt = 0
+      this.#listProblem = undefined
+      this.#opening = undefined
+      this.#offer(listed)
+      // Not awaited: connecting stays within its one deadline whatever the server keeps announcing.
+      if (changedMeanwhile) void this.#relist()
+    } catch (error) {
+      this.#opening = undefined
+      const log = transport?.diagnostics?.() ?? ''
+      await transport?.close().catch(() => undefined)
+      const reason = this.#describe(error)
+      this.#connectError = this.#redact(
+        log === '' ? reason : `${reason}; the server logged: ${log}`,
+      )
+      this.#failures += 1
+      const base = this.#options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS
+      const factor = Math.min(2 ** (this.#failures - 1), MAX_RECONNECT_DELAY_FACTOR)
+      this.#nextAttemptAt = Date.now() + base * factor
+    }
+  }
+
+  /** Asked for by the user: connects whatever the backoff says, or lists the tools again. */
+  async reconnect(): Promise<void> {
+    if (this.#closing !== undefined) return
+    if (this.#isConnected()) await this.#relist()
+    else await this.connect()
+  }
+
+  /** Asks the connected server for its tools again. Never rejects; a failure keeps the old list. */
+  #relist(): Promise<void> {
+    if (this.#listing !== undefined) {
+      this.#listAgain = true
+      return this.#listing
+    }
+    this.#listing = (async () => {
+      do {
+        this.#listAgain = false
+        const connection = this.#connection
+        if (connection === undefined || !connection.hasTools || !this.#isConnected()) return
+        try {
+          const listed = await listTools(connection.rpc, within(this.#timeoutMs))
+          if (connection !== this.#connection) return
+          this.#listProblem = undefined
+          this.#offer(listed)
+        } catch (error) {
+          this.#listProblem = `MCP server "${this.#name}": its tool list could not be read again, the earlier one stays in use: ${this.#describe(error)}`
+        }
+      } while (this.#listAgain)
+    })().finally(() => {
+      this.#listing = undefined
+    })
+    return this.#listing
+  }
+
+  /** Replaces the offered tools with what a `tools/list` returned, and says so when anything changed. */
+  #offer(listed: unknown[]): void {
+    const selected = selectTools(this.#name, listed)
+    this.#skipped = selected.notes
+    const next = new Map<string, Offered>()
+    let changed = false
+    for (const tool of selected.tools) {
+      const key = JSON.stringify(tool)
+      const known = this.#offered.get(tool.name)
+      if (known !== undefined && known.key === key) {
+        next.set(tool.name, known)
+        continue
+      }
+      changed = true
+      next.set(tool.name, {
+        tool,
+        key,
+        harnessTool: createMcpTool(this.#name, tool, (args, signal) =>
+          this.#call(tool.name, args, signal),
+        ),
+      })
+    }
+    if (next.size !== this.#offered.size) changed = true
+    this.#offered = next
+    if (changed) this.#changed()
+  }
+
+  #fail(text: string): ToolResult {
+    return { content: this.#redact(text), isError: true }
+  }
+
+  /**
+   * Makes sure there is a connection before a call is sent. Resolves with
+   * the result to give instead when there is none.
+   */
+  async #ready(tool: string, signal: AbortSignal): Promise<ToolResult | undefined> {
+    if (this.#isConnected()) return undefined
+    const name = this.#name
+    const reason = (): string =>
+      this.#connection?.rpc.closedReason ?? this.#connectError ?? 'not connected'
+    if (this.#closing !== undefined) {
+      return this.#fail(
+        `MCP server "${name}" is disconnected (${reason()}). The call to "${tool}" was not sent.`,
+      )
+    }
+    const wait = this.#nextAttemptAt - Date.now()
+    if (this.#connecting === undefined && wait > 0) {
+      return this.#fail(
+        `MCP server "${name}" is disconnected and the last attempt to reconnect failed (${this.#connectError ?? reason()}). The call to "${tool}" was not sent. The next attempt may start in ${Math.ceil(wait / 1000)} s: try again then, continue without its tools, or tell the user.`,
+      )
+    }
+    let stop = (): void => undefined
+    const aborted = new Promise<'aborted'>((resolve) => {
+      const onAbort = (): void => resolve('aborted')
+      if (signal.aborted) return onAbort()
+      signal.addEventListener('abort', onAbort, { once: true })
+      stop = () => signal.removeEventListener('abort', onAbort)
+    })
+    const outcome = await Promise.race([this.connect(), aborted])
+    stop()
+    if (outcome === 'aborted') {
+      return this.#fail(
+        `The call to "${tool}" of MCP server "${name}" was cancelled while the server was being reconnected. It was not sent.`,
+      )
+    }
+    if (this.#isConnected()) return undefined
+    return this.#fail(
+      `MCP server "${name}" is disconnected and could not be reconnected (${this.#connectError ?? reason()}). The call to "${tool}" was not sent. Try again later, continue without its tools, or tell the user.`,
+    )
+  }
+
+  async #call(
+    tool: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<ToolResult> {
+    const name = this.#name
+    const timeoutMs = this.#timeoutMs
+    // A call goes on the wire once. It is sent again only when the first sending provably never ran.
+    for (let sending = 1; ; sending += 1) {
+      const notReady = await this.#ready(tool, signal)
+      if (notReady !== undefined) return notReady
+      if (!this.#offered.has(tool)) {
+        return this.#fail(
+          `MCP server "${name}" no longer offers the tool "${tool}". The call was not sent. Use the tools in the current tool list.`,
+        )
+      }
+      const rpc = this.#connection?.rpc
+      if (rpc === undefined) continue
+      let result: unknown
+      try {
+        result = await rpc.request(
+          'tools/call',
+          { name: tool, arguments: args },
+          { timeoutMs, signal },
+        )
+      } catch (error) {
+        const code = error instanceof McpError ? error.code : ''
+        const message = this.#describe(error)
+        if (code === 'mcp_aborted') {
+          return this.#fail(
+            `The call to "${tool}" of MCP server "${name}" was cancelled before the server answered. The server may still have carried it out.`,
+          )
+        }
+        if (code === 'mcp_timeout') {
+          return this.#fail(
+            `MCP server "${name}" did not answer the call to "${tool}" within ${timeoutMs} ms, so the call was cancelled. The server may still have carried it out: check before repeating it.`,
+          )
+        }
+        if (code === 'mcp_disconnected') {
+          if (error instanceof McpError && error.unsent) {
+            if (sending === 1) continue
+            return this.#fail(
+              `MCP server "${name}" is disconnected (${message}). The call to "${tool}" was not sent. The server is reconnected on the next call.`,
+            )
+          }
+          const next =
+            this.#closing === undefined ? ' The server is reconnected on the next call.' : ''
+          return this.#fail(
+            `MCP server "${name}" disconnected during the call to "${tool}" (${message}). The server may still have carried it out: check before repeating it.${next}`,
+          )
+        }
+        if (code === 'mcp_rpc') {
+          const rpcCode = error instanceof McpError ? error.rpcCode : undefined
+          return this.#fail(
+            `MCP server "${name}" rejected the call to "${tool}": ${message} (code ${String(rpcCode)}). Check the arguments against the tool's schema before trying again.`,
+          )
+        }
+        return this.#fail(`The call to "${tool}" of MCP server "${name}" failed: ${message}.`)
+      }
+      return renderResult(result, MAX_RESULT_CHARS, this.#redact)
+    }
+  }
+
+  close(): Promise<void> {
+    this.#closing ??= (async () => {
+      await this.#opening?.close().catch(() => undefined)
+      await this.#connecting?.catch(() => undefined)
+      await this.#connection?.transport.close().catch(() => undefined)
+    })()
+    return this.#closing
+  }
+}
+
 async function connectServer(
   name: string,
   config: McpServerConfig,
   options: McpOptions,
+  changed: () => void,
 ): Promise<Server> {
-  const timeoutMs = timeoutOf(config)
   let redact: Redactor
   try {
     redact = redactorFor(config, options)
   } catch {
-    const status: McpServerStatus = {
+    return fixedServer({
       name,
       state: 'failed',
       tools: [],
       error: 'the configuration of the server could not be read',
-    }
-    return { tools: [], notes: [], status: () => status, close: async () => {} }
+    })
   }
-  let transport: Transport | undefined
-  // Redacted before it is shortened: a secret cut in half would no longer be recognised.
-  const describe = (error: unknown): string =>
-    oneLine(redact(errorMessage(error)), MAX_REASON_CHARS)
-  const failed = (error: unknown): Server => {
-    const log = transport?.diagnostics?.() ?? ''
-    const reason = describe(error)
-    const detail = log === '' ? reason : `${reason}; the server logged: ${log}`
-    const status: McpServerStatus = { name, state: 'failed', tools: [], error: redact(detail) }
-    return { tools: [], notes: [], status: () => status, close: async () => {} }
-  }
-
-  let rpc: RpcClient
-  let listed: unknown[]
-  try {
-    transport = openTransport(config, options, redact)
-    rpc = new RpcClient(transport, { sendTimeoutMs: timeoutMs, redact })
-    listed = await handshake(rpc, transport, options, timeoutMs)
-  } catch (error) {
-    await transport?.close().catch(() => undefined)
-    return failed(error)
-  }
-
-  const connection = transport
-  const fail = (text: string): ToolResult => ({ content: redact(text), isError: true })
-  const gone = (reason: string): string =>
-    `MCP server "${name}" is disconnected (${reason}). It is not restarted during this session: continue without its tools, or tell the user.`
-
-  const call = async (
-    tool: string,
-    args: Record<string, unknown>,
-    signal: AbortSignal,
-  ): Promise<ToolResult> => {
-    if (rpc.closedReason !== undefined) return fail(gone(rpc.closedReason))
-    let result: unknown
-    try {
-      result = await rpc.request(
-        'tools/call',
-        { name: tool, arguments: args },
-        { timeoutMs, signal },
-      )
-    } catch (error) {
-      const code = error instanceof McpError ? error.code : ''
-      const message = describe(error)
-      if (code === 'mcp_aborted') {
-        return fail(
-          `The call to "${tool}" of MCP server "${name}" was cancelled before the server answered. The server may still have carried it out.`,
-        )
-      }
-      if (code === 'mcp_timeout') {
-        return fail(
-          `MCP server "${name}" did not answer the call to "${tool}" within ${timeoutMs} ms, so the call was cancelled. The server may still have carried it out: check before repeating it.`,
-        )
-      }
-      if (code === 'mcp_disconnected') return fail(gone(message))
-      if (code === 'mcp_rpc') {
-        const rpcCode = error instanceof McpError ? error.rpcCode : undefined
-        return fail(
-          `MCP server "${name}" rejected the call to "${tool}": ${message} (code ${String(rpcCode)}). Check the arguments against the tool's schema before trying again.`,
-        )
-      }
-      return fail(`The call to "${tool}" of MCP server "${name}" failed: ${message}.`)
-    }
-    return renderResult(result, MAX_RESULT_CHARS, redact)
-  }
-
-  const selected = selectTools(name, listed)
-  const tools = selected.tools.map((tool) =>
-    createMcpTool(name, tool, (args, signal) => call(tool.name, args, signal)),
-  )
-  const toolNames = tools.map((tool) => tool.spec.name)
-  let closing: Promise<void> | undefined
-  return {
-    tools,
-    notes: selected.notes,
-    status: () => {
-      const reason = rpc.closedReason
-      if (reason === undefined) return { name, state: 'connected', tools: [...toolNames] }
-      const log = connection.diagnostics?.() ?? ''
-      const detail = `disconnected: ${reason}${log === '' ? '' : `; the server logged: ${log}`}`
-      return { name, state: 'failed', tools: [...toolNames], error: redact(detail) }
-    },
-    close: () => {
-      closing ??= connection.close().catch(() => undefined)
-      return closing
-    },
-  }
+  const link = new ServerLink(name, config, options, redact, changed)
+  await link.connect()
+  return link
 }
 
 /**
@@ -284,31 +569,48 @@ async function connectServer(
  * that server is reported as `failed` in `status()`. See docs/architecture.md#mcp.
  */
 export async function connectMcp(options: McpOptions): Promise<McpHub> {
+  const listeners = new Set<() => void>()
+  const changed = (): void => {
+    for (const listener of [...listeners]) listener()
+  }
   const servers = await Promise.all(
     Object.entries(options.config.servers).map(async ([name, config]): Promise<Server> => {
-      if (!config.enabled) {
-        const status: McpServerStatus = { name, state: 'disabled', tools: [] }
-        return { tools: [], notes: [], status: () => status, close: async () => {} }
-      }
+      if (!config.enabled) return fixedServer({ name, state: 'disabled', tools: [] })
       try {
-        return await connectServer(name, config, options)
+        return await connectServer(name, config, options, changed)
       } catch (error) {
         // Nothing above should throw; a server must still never take start-up down with it.
-        const status: McpServerStatus = {
+        return fixedServer({
           name,
           state: 'failed',
           tools: [],
           error: `the client failed while connecting: ${oneLine(errorMessage(error), MAX_REASON_CHARS)}`,
-        }
-        return { tools: [], notes: [], status: () => status, close: async () => {} }
+        })
       }
     }),
   )
+  const status = (): McpServerStatus[] => servers.map((server) => server.status())
   let closing: Promise<void> | undefined
   return {
-    tools: servers.flatMap((server) => server.tools),
-    status: () => servers.map((server) => server.status()),
-    notes: () => servers.flatMap((server) => server.notes),
+    get tools() {
+      return servers.flatMap((server) => server.tools())
+    },
+    status,
+    notes: () => servers.flatMap((server) => server.notes()),
+    reconnect: async (only) => {
+      await Promise.all(
+        servers
+          .filter((server) => only === undefined || server.status().name === only)
+          .map((server) => server.reconnect()),
+      )
+      return status()
+    },
+    onToolsChanged: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
     close: () => {
       closing ??= Promise.all(servers.map((server) => server.close())).then(() => undefined)
       return closing

@@ -75,6 +75,8 @@ src/testing/      测试用内存替身
 
 撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。撤销只还原这个回合改过的文件（`undoSpans`）：从一个 `beforeTools: true` 的快照到日志里的下一个快照是一段，段内有差异的文件恢复成该段开始时的样子，其余文件不动，所以别的会话或用户在模型作答时、等审批时、回合之后做的改动不受影响。后面没有快照的一段（进程在工具执行中被杀，结果还没来得及记）算到当前工作区为止；进程在等审批时被杀则没有段，因为什么都没执行。旧版本写的日志里快照不带 `beforeTools`（回合开始那条没有这个字段即按旧规则处理）：每批调用从它的结果之前最后一个快照算到下一个快照，会把两批之间别人的改动也算进来。`App.undo` 调 `checkpointer.revert`、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被恢复了。只恢复文件，不回退对话。
 
+工具列表：发给模型的工具列表是 `projectTools(session.events())`，即日志里 `tools` 事件（`added` 为新增或描述、schema 变了的工具的完整 spec，`removed` 为不再提供的工具名）依次作用的结果。每次模型请求之前，循环把它和 `deps.tools.specs()` 比较（`diffTools`），不一致就先追加一条 `tools` 事件再发请求；所以会话的第一次请求之前记下完整列表，之后只在列表变化（MCP 重连、`list_changed`、恢复会话时配置变了）时记差异。任何一次请求带的工具列表都能从它之前的日志重建。`tools` 事件不产生消息，压缩不影响它。
+
 不变量：每个 assistant 工具调用之后恰好有一条对应的 tool 消息——拒绝、失败、中止时也是。工具结果超过 `limits.maxToolResultChars` 时由循环截断（兜底，工具应自己先截断）；`onPathAccess` 返回的文本在截断之后追加，不会被截掉。压缩或请求期间被中止，回合以 `aborted` 结束，并追加一条 user 消息（`UNANSWERED_NOTE`）说明上面的请求在模型回复前被停止：否则未答复的请求留在历史里，模型会在下一回合接着做它。这条消息和撤销说明、空回复提醒一样由 harness 写入，不算用户回合。非 allow 的权限判定会写入日志。
 
 钩子反馈：`ToolResult.hooks`（`HookRun[]`）是工具执行期间运行过的钩子。循环在追加 tool 消息之前为每一项追加一条 `hook` 事件（带 `toolCallId`），并把各项的 `feedback` 按顺序追加到工具结果后面（在截断之后，不会被截掉）。所以模型在工具结果里看到的钩子文字，逐字等于日志里对应 `hook` 事件的 `run.feedback`。循环本身不运行钩子，也不知道钩子的配置。
@@ -309,7 +311,10 @@ src/testing/      测试用内存替身
 `connectMcp(options): Promise<McpHub>` —— MCP 客户端。不引入 SDK 依赖，自己实现 JSON-RPC 2.0。
 
 - 传输：stdio（启动 `command`，换行分隔的 JSON；环境 = `options.env` 去掉 `hiddenEnv` 再加上配置的 `env`）和 streamable HTTP（POST 到 `url`，响应可能是 JSON 也可能是 SSE；带上配置的 `headers`，保存并回传 `Mcp-Session-Id`）。不做 OAuth。`env` 和 `headers` 的值里 `${NAME}` 从 `options.env` 取，取不到则该服务器 `failed`。
-- 生命周期：对每个启用的服务器并行 `initialize` → `notifications/initialized` → `tools/list`（跟随分页游标），各受 `timeoutMs` 限制。任何一个失败只把它记为 `failed`（带原因），不影响其他服务器，`connectMcp` 不 reject。`close()` 结束所有子进程（先 SIGTERM 后 SIGKILL，不留孤儿）和连接。服务器中途退出后，对它的调用返回 `isError`，说明服务器已断开（v1 不自动重连）。
+- 生命周期：对每个启用的服务器并行 `initialize` → `notifications/initialized` → `tools/list`（跟随分页游标），各受 `timeoutMs` 限制。任何一个失败只把它记为 `failed`（带原因），不影响其他服务器，`connectMcp` 不 reject。`close()` 结束所有子进程（先 SIGTERM 后 SIGKILL，不留孤儿）和连接。
+- 重连：stdio 服务器退出或 HTTP 会话被服务器结束（404）后，该服务器记为 `failed`，它的工具留在列表里；**下一次调用它的工具时**重连（新的进程或会话，完整握手，重新 `tools/list`），不在后台自己重连。同一时刻只有一次重连，同时到来的调用共用它。重连失败后退避：1 s 起每次翻倍，上限 60 s（`reconnectDelayMs` 的 1 到 60 倍）；等待期间的调用不排队，立即返回 `isError` 并说明还要等多久。`hub.reconnect(server?)` 是用户发起的（`/mcp`、协议的 `mcp/reconnect`）：无视退避立即重连未连接的服务器，对已连接的重新读工具列表。启动时就没连上的服务器没有工具可调，只能由用户这样重试。
+- **一次调用最多发出一次。** 只有能证明服务器没有执行的请求才会在重连后重发一次：写入前 stdin 已经关闭，或 HTTP 服务器用 404 拒绝了这个请求（`McpError.unsent`）。请求发出之后连接才断开、超时或被中止的调用不重发，结果是 `isError`，并告诉模型服务器可能已经执行过，重复之前先检查。
+- 工具列表变化：重连后的新列表，以及服务器发来 `notifications/tools/list_changed` 后重新读到的列表（连续的通知合并），整体替换该服务器的工具；同样经过名称、数量、描述长度的检查。`hub.tools` 始终是当前列表，`onToolsChanged` 通知组合根，由它在 `ToolRegistry` 里注册和注销（`unregister`）。被移除的工具从注册表里消失（模型再调用得到「Unknown tool」）；循环手里还拿着旧工具对象时，`execute` 返回 `isError`，说明服务器不再提供这个工具、调用没有发出。重新读列表失败时沿用旧列表，并记一条 note。子 agent 的 general 工具集在每次 `task` 运行时从当前列表里取。
 - 工具：每个服务器工具注册为 `mcp__<server>__<tool>`，描述和参数 schema 来自服务器。服务器的内容不可信：名称不合法（不是 `[A-Za-z0-9_-]`、过长、重名）的工具跳过；描述截断到固定长度；单个服务器的工具数有上限；schema 不是对象时用空对象 schema。
 - 调用：`permissions()` 返回一条 `{ kind: 'mcp', tool, server, name, arguments }`；`execute` 发 `tools/call`，受 `timeoutMs` 和 `ctx.signal` 限制（中止时发 `notifications/cancelled`）。结果里的文本内容拼接返回；非文本内容（图片、资源等）用一行占位说明代替；`isError: true` 原样传递；输出过长自行截断。
 - 密钥：错误信息和日志里不得出现 `headers`、`env` 的值。
@@ -380,7 +385,7 @@ src/testing/      测试用内存替身
 - **只读模式下的沙箱**：权限模式是 `read-only`（含计划模式）而 `sandbox.mode` 是 `workspace-write` 时，`openApp` 通过既有的配置覆盖把 `sandbox.mode` 改成 `read-only`，所以 bash 里只有私有 `/tmp` 可写；`wanli serve` 做同样的事，桌面端因此一致。用户把沙箱设成 `off` 时保持 `off`（此时只剩权限引擎这一层）。
 - **`/rewind [n]` 和 `/fork [n]`**：回合按日志里人输入的 user 消息编号（撤销后的告知消息和空回复提醒不算）。`/fork` 调 `sessions.fork` 把当前会话整个复制成新会话并切过去，`/fork n` 只带上第 n 回合之前的事件；不动文件。`/rewind` 不带参数列出回合；`/rewind n` 先对当前会话连续调 `app.undo` 把第 n 回合及其后的回合的文件改动撤销，再像 `/fork n` 一样切到新会话。第 n 回合及其后只要有一个回合没有回合开始的快照，或者快照没有开启，`/rewind n` 就什么都不做并说明原因，提示改用 `/fork n`（只回退对话）。两个命令都不截断也不改写原会话的日志：原会话只会多出撤销追加的 `restore` 事件和告知消息，`/resume` 可以回去。回合进行中不可用。写进 `/help`。
 - **子 agent 显示**：`subagent` 事件缩进显示在所属的 `task` 调用下面：子 agent 的工具调用各一行，文本增量不逐字显示，结束时显示步数。审批提示来自子 agent 时标明是哪个 `task` 调用（按请求里的 `origin`；没有时按正在运行的那个）。几个子 agent 同时运行时它们的行交替出现，换到另一个子 agent 时重新显示它的标题行。`--json` 原样输出 `subagent` 事件。
-- **MCP**：`mcp` 类型的审批提示显示服务器名、工具名和参数（JSON，多行，过长截断并说明），选项与其他类型相同；`/mcp` 列出每个服务器的状态、工具数和失败原因；启动横幅显示已连接的服务器数。
+- **MCP**：`mcp` 类型的审批提示显示服务器名、工具名和参数（JSON，多行，过长截断并说明），选项与其他类型相同；`/mcp` 先重连没连上的服务器、重新读已连接服务器的工具列表（`app.reconnectMcp()`），再列出每个服务器的状态、工具数和失败原因；启动横幅显示已连接的服务器数。
 - **生命周期**：退出前（正常退出、出错、Ctrl-C）调用 `session.close()` 和 `app.close()`；`/new`、`/resume` 换会话时关闭旧会话。`createApp` 传入 `version`。`session_locked` 错误显示成一句清楚的话（哪个进程占着这个会话）。
 - 测试沿用注入假 `App` 的做法（`src/cli/testkit.test.ts`）。
 
@@ -408,6 +413,7 @@ src/testing/      测试用内存替身
 - `session/appended`：每次循环事件之后以及每个请求回应之前，把会话里新追加的事件发出去，顺序和 `seq` 一致，不重不漏。
 - `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
 - `memory/list`、`memory/read`、`memory/write`、`memory/delete`（`src/server/memory.ts`）：界面替用户查看和修改长期记忆，等同于 CLI 的 `/memory`，是用户自己的动作，所以不经过模型的审批。只需要 `initialize`，不需要打开会话；参数只有 `scope`（`user`/`project`）和可选的 `topic`，没有路径，未知字段一律拒绝；读写全部交给 `MemoryStore`（主题名校验、预算、凭据检查、不跟随符号链接都在那里）。`memory/read` 带回内容的 SHA-256 作为 `revision`，写和删可以带 `ifRevision`，对不上就回 `memory_conflict`、不动文件。这些请求不往任何会话日志里写东西，也不改变已打开会话的系统提示：改动只对之后新开的会话生效，而新会话看到的记忆照旧记在它自己的系统消息里（模型可见 ⟺ 已记录不变）。
+- `mcp/reconnect`：用户发起的 MCP 重连（`app.reconnectMcp(server?)`），可指定一个服务器，回重连之后的 `mcp` 状态和 `warnings`。只需要 `initialize`，回合进行中也可以发；服务器仍然连不上不算错误，体现在状态里。桌面端 MCP 列表里失败服务器的「重试」发的就是它，不再重启整个进程。
 - `skill/list`、`skill/expand`（#105）：界面列出可以当命令运行的 skill（名称、描述、`scope`、`SKILL.md` 路径、参数提示），以及把 `{ name, arguments? }` 展开成一回合的输入 `{ input, skill }`。和 `memory/*` 一样只需要 `initialize`、不需要打开会话，不往任何日志里写东西；`name` 只能是 skill 名（不是路径），未知字段拒绝。界面随后用 `turn/run` 把 `input` 原样发出去，所以模型看到的就是日志里的那条用户消息。这是协议的增量扩展，`PROTOCOL_VERSION` 不变；旧内核回 `unknown_method`，界面就不提供 skill 命令。
 - `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
 - stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
@@ -481,9 +487,9 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 
 - **Windows 原生沙箱（MXC）比 WSL2 弱，默认关闭。** 沙箱里的程序能截屏、能清空剪贴板、能按标题探知宿主窗口；MXC 向微软发送必需诊断数据。域名白名单不可用（设置了就是断网）。只在 Windows 11 25H2（ARM64，build 26200.9974）的 GitHub 托管机上实测过，x64 的 Windows 11 没有实测；`windows-latest`（Server 2025）没有进程容器。读取范围是逐路径授权，项目之外的工具链要用 `sandbox.readableRoots` 授权。
 - **记忆不回退、不加密、不去重。** `/undo`、`/rewind` 不还原记忆文件；文件是明文，凭据检查只认常见形状；`write` 是整文件替换，两个会话同时改同一个文件时后写的覆盖先写的（审批里的 diff 以写入前一刻的内容为准）。
-- **第一轮的版本打不开第二轮写过的会话。** 新事件类型（`compaction_part`、`checkpoint`、`restore`）不提升格式版本，而读取方遇到不认识的事件类型会报错并指出行号，不会猜着读。新版本读旧会话没有问题。
+- **第一轮的版本打不开第二轮写过的会话。** 新事件类型（`compaction_part`、`checkpoint`、`restore`、`tools`）不提升格式版本，而读取方遇到不认识的事件类型会报错并指出行号，不会猜着读。新版本读旧会话没有问题。
 - **会话锁只在同一台机器上能判断持有者是否还活着。** 锁文件记录的主机名不同，或无法判断时，一律当作仍被持有；网络文件系统上的行为没有测过。
-- **MCP 服务器不在沙箱里。** stdio 服务器是以你的身份在宿主机上启动的进程（环境里不带模型密钥），HTTP 服务器由 harness 进程直接访问；约束它们的只有 `mcp` 权限审批。服务器只能在用户级配置里添加。连接断开后不自动重连，工具列表在启动时固定。配置里直接写的 `env`、`headers` 值短于 8 个字符时不做脱敏（否则 `1`、`info` 这类值会把输出改得面目全非）；密钥请用 `${环境变量}` 引用，引用的值 3 个字符起就脱敏。
+- **MCP 服务器不在沙箱里。** stdio 服务器是以你的身份在宿主机上启动的进程（环境里不带模型密钥），HTTP 服务器由 harness 进程直接访问；约束它们的只有 `mcp` 权限审批。服务器只能在用户级配置里添加。连接断开后不在后台重连，而是在下一次调用或用户执行 `/mcp`（桌面端点「重试」）时重连；连接断开时已经发出的调用不会重发，服务器可能已经执行过它。工具列表会在重连或服务器通知后变化，系统提示里的工具说明不随之更新。配置里直接写的 `env`、`headers` 值短于 8 个字符时不做脱敏（否则 `1`、`info` 这类值会把输出改得面目全非）；密钥请用 `${环境变量}` 引用，引用的值 3 个字符起就脱敏。
 - **快照不含被忽略的文件。** `.gitignore` 忽略的文件、`.git/`、`.wanli/`、超过 10 MB 或读不了的文件不记录也不恢复；空目录记录不了；权限位只保留可执行位。恢复会覆盖未记录内容时拒绝执行，不会强行覆盖。
 - **`/undo` 按文件还原，不做合并。** 被撤销的回合改过的文件会整个恢复成回合改它之前的样子，之后别人对同一个文件的修改也会被盖掉（撤销前的状态记在 `restore` 事件的 `before` 快照里）；别的会话在这个回合的工具调用运行期间改的文件也会算进来。
 - **回退（`/rewind`、`session/fork` 带 `restoreFiles`）是「撤销若干回合 + 分叉」，不是原子操作。** 撤销到一半失败时不会建新会话，已经撤销的回合和 `/undo` 做的一样记在原会话里。文件的恢复范围和限制同 `/undo`；新会话的对话里没有被回退的回合，原会话则被告知文件已恢复。

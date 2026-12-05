@@ -280,6 +280,27 @@ function SnapshotsTab(props: { live: Live }) {
   )
 }
 
+/** Reconnects one failed MCP server in place; a running turn goes on. */
+function McpRetry(props: { server: string }) {
+  const store = useStore()
+  const [busy, setBusy] = useState(false)
+  return (
+    <button
+      type="button"
+      className="btn sm"
+      style={{ marginLeft: 8 }}
+      disabled={busy}
+      title="重新连接这个 MCP 服务器并刷新它的工具列表；会话和正在进行的回合不受影响"
+      onClick={() => {
+        setBusy(true)
+        void store.reconnectMcp(props.server).finally(() => setBusy(false))
+      }}
+    >
+      {busy ? '连接中…' : '重试'}
+    </button>
+  )
+}
+
 function UsageSection(props: { live: Live }) {
   const store = useStore()
   const app = useApp()
@@ -337,18 +358,7 @@ function UsageSection(props: { live: Live }) {
                 ? '连接失败'
                 : '已停用'}
           </span>
-          {server.state === 'failed' && (
-            <button
-              type="button"
-              className="btn sm"
-              style={{ marginLeft: 8 }}
-              disabled={!idle}
-              title="MCP 服务器在进程启动时连接；重试会重新连接这个会话"
-              onClick={() => void store.reconnect()}
-            >
-              重试
-            </button>
-          )}
+          {server.state === 'failed' && <McpRetry server={server.name} />}
         </div>
       ))}
       {info.mcp.some((s) => s.state === 'failed' && s.error) && (

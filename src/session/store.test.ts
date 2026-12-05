@@ -457,6 +457,24 @@ describe('logs of other versions', () => {
   // The rule since the first version: a reader refuses an event type it does not know, and
   // new event types do not raise the format version. So a build older than an event type
   // cannot open a log that holds one, while `list` (header only) still shows the session.
+  it('restores tools events, which never reach the model as messages', async () => {
+    const store = createSessionStore({ sessionsDir })
+    const session = await store.create({ cwd: '/work' })
+    const spec = { name: 'mcp__s__echo', description: 'Echoes.', parameters: { type: 'object' } }
+    await session.append({ type: 'tools', added: [spec], removed: [] })
+    await session.append({ type: 'message', message: { role: 'user', content: 'u1' } })
+    await session.append({ type: 'tools', added: [], removed: ['mcp__s__echo'] })
+    await session.close()
+
+    const reopened = await store.open(session.meta.id)
+    expect(reopened.events().filter((event) => event.type === 'tools')).toMatchObject([
+      { added: [spec], removed: [] },
+      { added: [], removed: ['mcp__s__echo'] },
+    ])
+    expect(reopened.messages()).toEqual([{ role: 'user', content: 'u1' }])
+    await reopened.close()
+  })
+
   it('refuses an event type it does not know, naming the line, yet still lists the session', async () => {
     await write('from-the-future', [
       { type: 'message', message: { role: 'user', content: 'one' } },
@@ -481,6 +499,9 @@ describe('logs of other versions', () => {
       { type: 'hook' },
       { type: 'hook', run: { event: 'Stop' } },
       { type: 'hook', run: { event: 'Stop', command: 'x', feedback: 1 } },
+      { type: 'tools', added: [] },
+      { type: 'tools', added: [{ name: 'a', description: 'd' }], removed: [] },
+      { type: 'tools', added: [], removed: [1] },
     ]
     const store = createSessionStore({ sessionsDir })
     for (const [index, event] of bad.entries()) {

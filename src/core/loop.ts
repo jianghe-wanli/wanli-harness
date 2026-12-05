@@ -1,5 +1,6 @@
 import type { LimitsConfig } from './config.ts'
 import { ContextOverflowError, errorMessage, RequestAbortedError, stoppedBy } from './errors.ts'
+import { diffTools, projectTools } from './projection.ts'
 import { addUsage, emptyUsage, estimateTokens } from './tokens.ts'
 import type { ToolRegistry } from './tool.ts'
 import type {
@@ -16,6 +17,7 @@ import type {
   ToolCall,
   ToolContext,
   ToolResult,
+  ToolSpec,
   TurnEndReason,
   TurnResult,
   Usage,
@@ -68,6 +70,7 @@ export const EMPTY_REPLY_REMINDER =
  * tool calls until the model stops calling tools or a limit is hit.
  *
  * Invariants: every message sent to the model comes from `session.messages()`,
+ * the tool list sent with it is `projectTools(session.events())`,
  * and every assistant tool call is followed by exactly one tool message, even
  * on denial, failure, or abort.
  */
@@ -115,17 +118,25 @@ export async function runTurn(
     return true
   }
 
+  /** The tool list for the next request, recorded first when it differs from what the log says. */
+  const toolSpecs = async (): Promise<ToolSpec[]> => {
+    const recorded = projectTools(session.events())
+    const change = diffTools(recorded, deps.tools.specs())
+    if (change === undefined) return recorded
+    await session.append({ type: 'tools', ...change })
+    return projectTools(session.events())
+  }
+
   let abortedRequest: RequestAbortedError | undefined
   const requestModel = async (): Promise<ChatResponse> => {
+    const tools = await toolSpecs()
     try {
-      return await deps.llm.chat(
-        { messages: session.messages(), tools: deps.tools.specs(), signal },
-        (delta) =>
-          emit(
-            delta.type === 'text'
-              ? { type: 'text_delta', text: delta.text }
-              : { type: 'reasoning_delta', text: delta.text },
-          ),
+      return await deps.llm.chat({ messages: session.messages(), tools, signal }, (delta) =>
+        emit(
+          delta.type === 'text'
+            ? { type: 'text_delta', text: delta.text }
+            : { type: 'reasoning_delta', text: delta.text },
+        ),
       )
     } catch (error) {
       if (error instanceof RequestAbortedError) abortedRequest = error

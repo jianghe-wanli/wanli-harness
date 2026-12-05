@@ -19,6 +19,22 @@ test('session/fork from the interface carries only a fork point and the restore 
   }
 })
 
+test('mcp/reconnect from the interface names at most one server', () => {
+  expect(checkRequest('mcp/reconnect', {})).toEqual({ method: 'mcp/reconnect', params: {} })
+  expect(checkRequest('mcp/reconnect', { server: 'files' })).toEqual({
+    method: 'mcp/reconnect',
+    params: { server: 'files' },
+  })
+  for (const params of [
+    { server: '' },
+    { server: 7 },
+    { server: 'x'.repeat(201) },
+    { server: 'files', command: 'other' },
+  ]) {
+    expect(() => checkRequest('mcp/reconnect', params)).toThrow()
+  }
+})
+
 test('skill requests from the interface name a skill, never a path', () => {
   expect(checkRequest('skill/list', undefined)).toEqual({ method: 'skill/list', params: {} })
   expect(checkRequest('skill/expand', { name: 'review-pr', arguments: 'PR 7' })).toEqual({

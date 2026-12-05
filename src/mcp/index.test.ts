@@ -355,26 +355,22 @@ describe('calling a tool', () => {
 })
 
 describe('a server that exits', () => {
-  it('fails the call in progress and every later one, and shows in the status', async () => {
+  it('fails the call in progress without sending it again, and shows in the status', async () => {
     const hub = await connect({ s: fake({ pages: tools('crash', 'echo') }) })
     const first = await call(hub, 'mcp__s__crash')
     expect(first.isError).toBe(true)
-    expect(first.content).toContain('MCP server "s" is disconnected')
+    expect(first.content).toContain('MCP server "s" disconnected during the call to "crash"')
     expect(first.content).toContain('exited with code 3')
-    expect(first.content).toContain('not restarted')
-
-    const started = Date.now()
-    const second = await call(hub, 'mcp__s__echo')
-    expect(Date.now() - started).toBeLessThan(1000)
-    expect(second.isError).toBe(true)
-    expect(second.content).toContain('MCP server "s" is disconnected')
+    expect(first.content).toContain('may still have carried it out')
 
     expect(hub.status()).toEqual([
       {
         name: 's',
         state: 'failed',
         tools: ['mcp__s__crash', 'mcp__s__echo'],
-        error: expect.stringMatching(/disconnected: .*exited with code 3.*the fake server crashed/),
+        error: expect.stringMatching(
+          /disconnected: .*exited with code 3.*the fake server crashed.*reconnected on the next call/,
+        ),
       },
     ])
   })

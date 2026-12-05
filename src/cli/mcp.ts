@@ -97,6 +97,7 @@ export function mcpStatusLines(app: App, style: Style): string[] {
     }
     if (server.state === 'disabled') return `  ${name}  ${style.dim('disabled')}`
     const reason = visible(oneLine(server.error ?? 'no reason given', 300))
-    return `  ${name}  ${style.red('failed')}     0 tools — ${reason}`
+    const count = server.tools.length
+    return `  ${name}  ${style.red('failed')}     ${count} tool${count === 1 ? '' : 's'} — ${reason}`
   })
 }

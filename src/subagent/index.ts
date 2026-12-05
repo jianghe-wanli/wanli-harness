@@ -13,6 +13,7 @@ import type {
   Tool,
   ToolContext,
   ToolResult,
+  ToolSpec,
 } from '../core/types.ts'
 import {
   EXPLORE_TOOLS,
@@ -51,7 +52,6 @@ const CLIP_NOTE_CHARS = 120
 /** The `task` tool: runs a subtask in a session of its own. See docs/architecture.md#subagent. */
 export function createTaskTool(options: TaskToolOptions): Tool {
   // The task tool is left out by name as well, so a subagent cannot start another whatever the caller passed.
-  const generalTools = pickTools(options.deps.tools, (name) => name !== TASK_TOOL_NAME)
   const exploreTools = pickTools(options.deps.tools, (name) => EXPLORE_TOOLS.includes(name))
   const exploreNames = exploreTools.specs().map((spec) => spec.name)
   const agents: AgentKind[] = exploreNames.length > 0 ? ['general', 'explore'] : ['general']
@@ -114,7 +114,10 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     concurrent: (args) => args.agent === 'explore' && slots.size > 1,
 
     async execute(args, ctx) {
-      const tools = args.agent === 'explore' ? exploreTools : generalTools
+      const tools =
+        args.agent === 'explore'
+          ? exploreTools
+          : new FollowingTools(options.deps.tools, (name) => name !== TASK_TOOL_NAME)
       const limit = options.maxToolResultChars
 
       let release: () => void
@@ -339,6 +342,26 @@ function pickTools(source: ToolRegistry, keep: (name: string) => boolean): ToolR
     if (tool !== undefined && keep(spec.name)) picked.register(tool)
   }
   return picked
+}
+
+/** The tools of `source` that `keep` lets through, as they are now: the source may change while a task runs (MCP). */
+class FollowingTools extends ToolRegistry {
+  readonly #source: ToolRegistry
+  readonly #keep: (name: string) => boolean
+
+  constructor(source: ToolRegistry, keep: (name: string) => boolean) {
+    super()
+    this.#source = source
+    this.#keep = keep
+  }
+
+  override get(name: string): Tool | undefined {
+    return this.#keep(name) ? this.#source.get(name) : undefined
+  }
+
+  override specs(): ToolSpec[] {
+    return this.#source.specs().filter((spec) => this.#keep(spec.name))
+  }
 }
 
 /** Room below which a partial text is left out rather than cut to a few characters. */
