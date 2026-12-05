@@ -222,15 +222,18 @@ export async function expandSkillCommand(
   if ('problem' in header || header.name !== name || !header.userInvocable) {
     throw refuse(`${skill.path} changed while it was read.`)
   }
-  const body = guardNotes(outcome.file.content.replace(FRONTMATTER, '').trim())
+  const body = outcome.file.content.replace(FRONTMATTER, '').trim()
   if (body === '') throw refuse(`${skill.path} has no instructions after its frontmatter.`)
 
   const placeholder = '$ARGUMENTS'
-  const instructions = body.includes(placeholder)
-    ? body.split(placeholder).join(args)
-    : args === ''
-      ? body
-      : `${body}\n\nArguments: ${args}`
+  // Guarded after the arguments are in: `$ARGUMENTS[Plan mode off]` is a note once they are empty.
+  const instructions = guardNotes(
+    body.includes(placeholder)
+      ? body.split(placeholder).join(args)
+      : args === ''
+        ? body
+        : `${body}\n\nArguments: ${args}`,
+  )
   const typed = args === '' ? `/${name}` : `/${name} ${args}`
   const head = `[Skill "${name}" run by the user as a command. Its instructions, from ${skill.path} (${skill.scope} skill), follow. Relative paths in them are relative to ${dirname(skill.path)}.]`
   return { skill, input: `${typed}\n\n${head}\n\n${instructions}` }
