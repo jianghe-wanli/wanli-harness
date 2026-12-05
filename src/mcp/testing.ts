@@ -34,8 +34,12 @@ interface Scenario {
   pagesByStart?: unknown[][][]
   /** Starts, counted from 1, that exit when asked to initialize. */
   failStarts?: number[]
+  /** Starts, counted from 1, that never answer `initialize`. */
+  hangStarts?: number[]
   /** Tool pages once the `change_tools` tool was called, announced with `list_changed`. */
   pagesAfterChange?: unknown[][]
+  /** Announces `list_changed` with the first `tools/list` answer; later lists are `pagesAfterChange`. */
+  changeWhileListing?: boolean
 }
 
 const scenario = JSON.parse(process.argv[2] ?? '{}') as Scenario
@@ -126,7 +130,7 @@ lines.on('line', (line) => {
     return
   }
   if (method === 'initialize') {
-    if (scenario.initialize === 'hang') return
+    if (scenario.initialize === 'hang' || scenario.hangStarts?.includes(start) === true) return
     if (scenario.initialize === 'exit') return process.exit(7)
     if (scenario.failStarts?.includes(start) === true) return process.exit(8)
     if (scenario.initialize === 'garbage') return reply(id, { hello: 'world' })
@@ -147,7 +151,13 @@ lines.on('line', (line) => {
     const index = params.cursor === undefined ? 0 : Number(params.cursor)
     if (scenario.endlessPages === true) return reply(id, { tools: pages[0], nextCursor: 'again' })
     const next = index + 1 < pages.length ? { nextCursor: String(index + 1) } : {}
-    return reply(id, { tools: pages[index] ?? [], ...next })
+    const listed = pages[index] ?? []
+    if (scenario.changeWhileListing === true && scenario.pagesAfterChange !== undefined) {
+      pages = scenario.pagesAfterChange
+      scenario.changeWhileListing = false
+      send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+    }
+    return reply(id, { tools: listed, ...next })
   }
   if (method === 'tools/call') {
     return callTool(id, params.name, (params.arguments ?? {}) as Record<string, unknown>)

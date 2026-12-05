@@ -205,6 +205,51 @@ describe('a stdio server that exited', () => {
     await hub.reconnect()
     expect(starts()).toBe(1)
   })
+
+  // The reader leaves after four lines (the handshake, the list and one call) while the server lives on.
+  const FOUR_LINES = `i=0; while [ $i -lt 4 ] && IFS= read -r line; do printf '%s\\n' "$line"; i=$((i+1)); done`
+  it.skipIf(process.platform === 'win32')(
+    'is started again when it stopped reading its input but still runs',
+    async () => {
+      const config = stdio({ ignoreStdinEnd: true })
+      const quoted = [config.command ?? '', ...(config.args ?? [])].map(
+        (part) => `'${part.replaceAll("'", "'\\''")}'`,
+      )
+      const hub = await connect({
+        s: {
+          ...config,
+          command: '/bin/sh',
+          args: [
+            '-c',
+            `exec 3<&0 0</dev/null; (${FOUR_LINES}) <&3 | (exec 3<&-; ${quoted.join(' ')}) & exec 3<&-; wait`,
+          ],
+        },
+      })
+      expect(await call(hub, 'mcp__s__echo', { n: 1 })).toEqual({ content: '{"n":1}' })
+
+      // The first write after the reader left may still be accepted by the pipe; no call is sent twice.
+      const lost = await call(hub, 'mcp__s__echo', { n: 2 }, AbortSignal.timeout(500))
+      expect(lost.isError).toBe(true)
+      expect(await call(hub, 'mcp__s__echo', { n: 3 })).toEqual({ content: '{"n":3}' })
+      expect(starts()).toBe(2)
+      expect(callsReceived('echo')).toBe(2)
+      expect(hub.status()[0]?.state).toBe('connected')
+    },
+  )
+
+  it('stops a reconnect that is still waiting for the server when it is closed', async () => {
+    const hub = await connect({ s: stdio({ pages: tools('crash', 'echo'), hangStarts: [2] }) })
+    await call(hub, 'mcp__s__crash')
+    const pending = call(hub, 'mcp__s__echo')
+    while (starts() < 2) await sleep(20)
+    const pid = Number(readFileSync(join(dir, 'starts'), 'utf8').split('\n')[1])
+    const began = Date.now()
+    await hub.close()
+    expect(Date.now() - began).toBeLessThan(10_000)
+    expect((await pending).isError).toBe(true)
+    expect(() => process.kill(pid, 0)).toThrow()
+    expect(callsReceived('echo')).toBe(0)
+  })
 })
 
 describe('a server that failed at start-up', () => {
@@ -301,6 +346,17 @@ describe('a tool list that changes', () => {
     expect(starts()).toBe(1)
     const listed = readFileSync(join(dir, 'log.jsonl'), 'utf8').match(/"tools\/list"/g)
     expect(listed).toHaveLength(2)
+  })
+
+  it('reads the list again when the server announced a change while it was first listing', async () => {
+    const hub = await connect({
+      s: stdio({
+        pages: tools('old'),
+        changeWhileListing: true,
+        pagesAfterChange: tools('new'),
+      }),
+    })
+    expect(names(hub)).toEqual(['mcp__s__new'])
   })
 })
 

@@ -240,6 +240,8 @@ class ServerLink implements Server {
   #listing: Promise<void> | undefined
   #listAgain = false
   #closing: Promise<void> | undefined
+  /** The transport of an attempt that has not connected yet, so that closing can stop it. */
+  #opening: Transport | undefined
 
   constructor(
     name: string,
@@ -318,13 +320,18 @@ class ServerLink implements Server {
     if (this.#closing !== undefined) return
 
     let transport: Transport | undefined
+    // The server may announce a change before the list it is being asked for is in use.
+    let changedMeanwhile = false
     try {
       transport = openTransport(this.#config, this.#options, this.#redact)
+      this.#opening = transport
       const rpc = new RpcClient(transport, {
         sendTimeoutMs: this.#timeoutMs,
         redact: this.#redact,
         onNotification: (method) => {
-          if (method === 'notifications/tools/list_changed') void this.#relist()
+          if (method !== 'notifications/tools/list_changed') return
+          if (this.#connection?.rpc === rpc) void this.#relist()
+          else changedMeanwhile = true
         },
       })
       const remaining = within(this.#timeoutMs)
@@ -339,8 +346,11 @@ class ServerLink implements Server {
       this.#failures = 0
       this.#nextAttemptAt = 0
       this.#listProblem = undefined
+      this.#opening = undefined
       this.#offer(listed)
+      if (changedMeanwhile) await this.#relist()
     } catch (error) {
+      this.#opening = undefined
       const log = transport?.diagnostics?.() ?? ''
       await transport?.close().catch(() => undefined)
       const reason = this.#describe(error)
@@ -523,6 +533,7 @@ class ServerLink implements Server {
 
   close(): Promise<void> {
     this.#closing ??= (async () => {
+      await this.#opening?.close().catch(() => undefined)
       await this.#connecting?.catch(() => undefined)
       await this.#connection?.transport.close().catch(() => undefined)
     })()
