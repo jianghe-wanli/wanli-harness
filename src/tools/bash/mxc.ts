@@ -351,8 +351,9 @@ const TRAILER = [
 ].join('\n')
 
 const BLANK = /^(?:[ \t\r\n;]+|#[^\r\n]*|<#[\s\S]*?#>)/
+// A `#` inside a bare word is part of the word; it opens a comment only after a blank.
 const USING =
-  /^using[ \t]+(?:namespace|module|assembly)[ \t]+(?:'[^'\r\n]*'|"[^"\r\n]*"|[^\s;#'"]+)[ \t]*(?=[\r\n;#]|$)/i
+  /^using[ \t]+(?:namespace|module|assembly)[ \t]+(?:'[^'\r\n]*'|"[^"\r\n]*"|[^\s;#'"][^\s;'"]*)(?=[ \t]*(?:[\r\n;]|$)|[ \t]+#)[ \t]*/i
 
 /**
  * Where the `using` statements a command opens with end. PowerShell accepts them only before
@@ -380,12 +381,12 @@ function quote(text: string): string {
 }
 
 const USING_FILE =
-  /^(using[ \t]+)(module|assembly)([ \t]+)('[^'\r\n]*'|"[^"\r\n]*"|[^\s;#'"]+)([ \t]*)$/i
+  /^(using[ \t]+)(module|assembly)([ \t]+)('[^'\r\n]*'|"[^"\r\n]*"|[^\s;'"]+)([ \t]*)$/i
 const ROOTED = /^(?:[A-Za-z]:|[\\/])/
 
 /**
  * One `using` statement with the file it names made absolute. PowerShell looks for a module
- * path with a backslash in it, and for any assembly path, beside the script file, which is a
+ * path with a backslash in it, and for an assembly file, beside the script file, which is a
  * temporary one: the statement is to mean what it means in the working directory. A name
  * PowerShell does not look for there, a rooted path and one that is not plain text are kept.
  */
@@ -403,7 +404,9 @@ function usingInCwd(statement: string, cwd: string): string {
   const quoted = word.startsWith("'") || word.startsWith('"')
   const path = quoted ? word.slice(1, -1) : word
   const plain = word.startsWith("'") ? true : !/[`$]/.test(path)
-  const beside = kind.toLowerCase() === 'assembly' || path.includes('\\')
+  // An assembly without a separator or a file extension is one installed on the machine, found by name.
+  const beside =
+    kind.toLowerCase() === 'assembly' ? /[\\/]|\.(?:dll|exe)$/i.test(path) : path.includes('\\')
   if (path === '' || !plain || !beside || ROOTED.test(path)) return statement
   return `${head}${kind}${gap}${quote(win32.resolve(cwd, path))}${tail}`
 }

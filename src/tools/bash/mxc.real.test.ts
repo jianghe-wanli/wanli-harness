@@ -253,6 +253,17 @@ describe.runIf(real)('bash in the real MXC process container', () => {
       ])
       const assembly = await ps('using assembly tools\\who.dll\n[WanliWho]::Name()')
       expect(assembly.content).toMatch(/assembly-from-project/)
+
+      // An assembly installed on the machine is still found by its name.
+      const byName = await ps(
+        'using assembly System.Windows.Forms\n[System.Windows.Forms.Keys]::Enter',
+      )
+      expect(byName.content).toMatch(/Enter/)
+
+      writeFileSync(join(root, 'tools', 'a#b.psm1'), "function Get-Hash { 'hash-in-name' }")
+      expect((await ps('using module .\\tools\\a#b.psm1\nGet-Hash')).content).toMatch(
+        /hash-in-name/,
+      )
     },
     SLOW,
   )

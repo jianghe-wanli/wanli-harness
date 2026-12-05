@@ -413,6 +413,8 @@ describe('the request sent to MXC', () => {
     ],
     ['Get-Date\nusing namespace System.IO', ''],
     ['using-thing namespace X', ''],
+    ["using module 'a.psm1'#x\nGet-Date", ''],
+    ['using module .\\a#b.psm1\nGet-Date', 'using module .\\a#b.psm1'],
     ['$using = 1', ''],
     ['"using namespace System.IO"', ''],
   ])(
@@ -445,6 +447,9 @@ describe('using statements that name a file', () => {
     ['using module ".\\it\'s.psm1"', "using module 'C:\\work\\my proj\\it''s.psm1'"],
     ['using assembly .\\a.dll', "using assembly 'C:\\work\\my proj\\a.dll'"],
     ['using assembly a.dll', "using assembly 'C:\\work\\my proj\\a.dll'"],
+    ['using module .\\a#b.psm1', "using module 'C:\\work\\my proj\\a#b.psm1'"],
+    ['using module .\\a.psm1 #b', "using module 'C:\\work\\my proj\\a.psm1' "],
+    ['using assembly Tools.EXE', "using assembly 'C:\\work\\my proj\\Tools.EXE'"],
     ['using assembly lib/a.dll', "using assembly 'C:\\work\\my proj\\lib\\a.dll'"],
   ])('resolves %j against the working directory', (statement, expected) => {
     expect(head(`${statement}\nGet-Date`)).toBe(expected)
@@ -457,6 +462,9 @@ describe('using statements that name a file', () => {
     'using module Pester',
     'using module tools.psm1',
     'using namespace System.IO',
+    // Installed on the machine and found by name.
+    'using assembly System.Web',
+    'using assembly System.Windows.Forms',
     // Rooted.
     'using module C:\\mods\\tools.psm1',
     'using module \\\\server\\share\\tools.psm1',
