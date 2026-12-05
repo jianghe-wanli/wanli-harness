@@ -129,15 +129,17 @@ export class StdioTransport implements Transport {
   send(message: JsonRpcMessage): Promise<void> {
     const stdin = this.#child.stdin
     if (this.#closed !== undefined || stdin === null || !stdin.writable) {
-      // Nothing was written.
+      // Nothing was written. A server that cannot be written to is of no use, whatever it still prints.
+      this.#fail('the server closed its input')
       return Promise.reject(
         new McpError('mcp_disconnected', this.#closed ?? 'the server input is closed').asUnsent(),
       )
     }
     return new Promise((resolve, reject) => {
       stdin.write(`${JSON.stringify(message)}\n`, (error) => {
-        if (error === null || error === undefined) resolve()
-        else reject(new McpError('mcp_disconnected', this.#closed ?? 'the server input is closed'))
+        if (error === null || error === undefined) return resolve()
+        this.#fail('the server closed its input')
+        reject(new McpError('mcp_disconnected', this.#closed ?? 'the server input is closed'))
       })
     })
   }
