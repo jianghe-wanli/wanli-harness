@@ -9,6 +9,8 @@ export interface LineReaderOptions {
   terminal: boolean
   /** Ctrl-C seen by readline (a raw-mode terminal delivers it as a key, not a signal). */
   onInterrupt: () => void
+  /** Tab completion on a terminal: what the typed line could be completed to. */
+  complete?: (line: string) => Promise<string[]>
 }
 
 type Waiter = { resolve: (line: string | null) => void; reject: (error: Error) => void }
@@ -33,6 +35,9 @@ export class LineReader {
       output: options.output,
       terminal: options.terminal,
       historySize: options.terminal ? 200 : 0,
+      ...(options.terminal && options.complete !== undefined
+        ? { completer: completer(options.complete) }
+        : {}),
     })
     this.#rl.on('line', (line) => {
       const waiter = this.#waiter
@@ -107,5 +112,17 @@ export class LineReader {
 
   close(): void {
     if (!this.#closed) this.#rl.close()
+  }
+}
+
+type Completed = (error: Error | null, result: [string[], string]) => void
+
+/** A failed completion completes nothing; it must not take the prompt down with it. */
+function completer(complete: (line: string) => Promise<string[]>) {
+  return (line: string, done: Completed): void => {
+    complete(line).then(
+      (matches) => done(null, [matches, line]),
+      () => done(null, [[], line]),
+    )
   }
 }

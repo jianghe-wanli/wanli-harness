@@ -84,6 +84,8 @@ wanli -c             # 接着这个目录最近的会话继续
 
 长期记忆：跨会话保留的笔记，是 `~/.wanli` 下的纯 Markdown 文件（用户级 `~/.wanli/memory/`，项目级 `~/.wanli/projects/<项目>/memory/`，都不在仓库里）。新会话开始时把 `MEMORY.md` 和主题列表放进系统提示，并注明它们只是背景、不是指令，也不能授予任何权限。模型用 `memory` 工具写或删记忆时每次都要你批准（审批里显示 diff；只读和计划模式下直接拒绝，无头模式下没人可问也是拒绝；「本项目始终允许」不覆盖用户级记忆）。你自己用 `/memory` 查看，`/memory show`、`/memory add [--user] <文字>`、`/memory edit`、`/memory rm <主题>`、`/memory clear [--user]` 修改；改动对新会话生效。不要往里放密钥。桌面端在侧栏的「记忆」里查看、编辑和删除同样的文件，模型要写记忆时在对话里弹出审批。
 
+Skill 命令：`~/.wanli/skills/<名字>/SKILL.md`（用户级）和项目里 `.wanli/skills/`、`.agents/skills/` 下的 skill 都可以直接敲 `/名字 [参数]` 运行，`/help` 会列出它们，Tab 补全名字；`wanli -p "/名字 参数"` 也行。运行一个 skill 就是把它的 `SKILL.md` 正文作为你的这条消息发给模型（正文里的 `$ARGUMENTS` 换成参数），权限、沙箱和审批跟平时一样；项目里的 skill 是仓库内容，不比别的仓库文件更可信，它不能执行命令，也不能顶替 `/undo` 这样的内置命令。frontmatter 里可以写 `argument-hint: "[环境]"`，或者 `user-invocable: false` 让它不出现在命令里。桌面端在输入框里敲 `/` 可以看到同样的 skill（新建会话的页面上还没有连接，不显示列表，但直接敲 `/名字` 照样运行）。
+
 可选配置，同样写在 `~/.wanli/config.yaml`（项目里的 `.wanli/config.yaml` 不能添加 MCP 服务器）：
 
 ```yaml

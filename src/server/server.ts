@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import type { App, AppOptions } from '../app.ts'
+import type { App, AppOptions, Skill } from '../app.ts'
 import { loadConfig, type ConfigOverrides } from '../core/config.ts'
 import { HarnessError, errorMessage } from '../core/errors.ts'
 import { pathKey, realpathExisting } from '../core/paths.ts'
@@ -12,6 +12,7 @@ import {
   type ServerInfo,
   type ServerNotifications,
   type SessionSummary,
+  type SkillCommand,
 } from '../core/protocol.ts'
 import type {
   ApprovalAnswer,
@@ -226,6 +227,10 @@ export class ProtocolServer {
       case 'memory/write':
       case 'memory/delete':
         return this.#memory(method, params)
+      case 'skill/list':
+        return this.#listSkills(params)
+      case 'skill/expand':
+        return this.#expandSkill(params)
       default:
         throw new ProtocolFailure('unknown_method', `Unknown method ${printable(method)}.`)
     }
@@ -486,6 +491,38 @@ export class ProtocolServer {
     return memoryMethods(app.memory)[method](objectParams(params))
   }
 
+  async #listSkills(params: unknown): Promise<Result<'skill/list'>> {
+    const app = this.#requireApp()
+    if (Object.keys(objectParams(params)).length > 0) {
+      throw new ProtocolFailure('invalid_params', 'skill/list takes no parameters.')
+    }
+    return { skills: (await app.skills()).map(skillCommand) }
+  }
+
+  /** Only builds the text of a turn: nothing runs and nothing is logged until `turn/run` sends it. */
+  async #expandSkill(params: unknown): Promise<Result<'skill/expand'>> {
+    const app = this.#requireApp()
+    const input = objectParams(params)
+    for (const key of Object.keys(input)) {
+      if (key !== 'name' && key !== 'arguments') {
+        throw new ProtocolFailure('invalid_params', `Unknown field ${printable(key)}.`)
+      }
+    }
+    const { name } = input
+    const args = input.arguments ?? ''
+    if (typeof name !== 'string' || !SKILL_NAME.test(name)) {
+      throw new ProtocolFailure('invalid_params', '"name" must be the name of a skill.')
+    }
+    if (typeof args !== 'string' || args.length > MAX_SKILL_ARGUMENT_CHARS) {
+      throw new ProtocolFailure(
+        'invalid_params',
+        `"arguments" must be a string of at most ${MAX_SKILL_ARGUMENT_CHARS} characters.`,
+      )
+    }
+    const expanded = await app.expandSkill(name, args)
+    return { input: expanded.input, skill: skillCommand(expanded.skill) }
+  }
+
   // ───────────────────────── State ─────────────────────────
 
   #requireApp(): App {
@@ -678,6 +715,19 @@ function physical(path: string): string {
     return pathKey(realpathExisting(path))
   } catch {
     return pathKey(resolve(path))
+  }
+}
+
+const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const MAX_SKILL_ARGUMENT_CHARS = 100_000
+
+function skillCommand(skill: Skill): SkillCommand {
+  return {
+    name: skill.name,
+    description: skill.description,
+    scope: skill.scope,
+    path: skill.path,
+    ...(skill.argumentHint !== undefined ? { argumentHint: skill.argumentHint } : {}),
   }
 }
 

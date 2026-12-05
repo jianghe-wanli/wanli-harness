@@ -197,6 +197,12 @@ const Turn = memo(function Turn(props: {
               : '退出计划模式 · 计划未批准'}
         </div>
       )}
+      {turn.skill && (
+        <div className="plan-mark">
+          <Icon name="list" />
+          运行技能 {turn.skill} · 技能说明已作为这条消息发送
+        </div>
+      )}
       {turn.user !== '' && (
         <div className="msg-u">
           <div>{turn.user}</div>

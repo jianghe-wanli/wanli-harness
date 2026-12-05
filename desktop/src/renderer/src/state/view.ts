@@ -12,6 +12,7 @@ import type {
 import { parseDiff, type ParsedDiff } from './diff.ts'
 import { relativePath } from './format.ts'
 import { splitPlanNote, type PlanMark } from './plan.ts'
+import { splitSkillCommand } from './skills.ts'
 
 export type ToolKind =
   'bash' | 'read' | 'glob' | 'grep' | 'edit' | 'write' | 'task' | 'mcp' | 'other'
@@ -79,6 +80,8 @@ export interface TurnView {
   user: string
   /** Set when this message turned plan mode on or off. */
   plan?: PlanMark
+  /** Set when this message ran a skill as a command: `user` is the typed line, not the skill's text. */
+  skill?: string
   startedAt: string
   items: Item[]
   running: boolean
@@ -547,9 +550,11 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
             break
           }
           reminded = false
-          const { text, mark } = splitPlanNote(message.content)
+          const { text: typed, mark } = splitPlanNote(message.content)
+          const { text, skill } = splitSkillCommand(typed)
           const started = startTurn(text, event.ts, event.seq)
           if (mark !== undefined) started.plan = mark
+          if (skill !== undefined) started.skill = skill
         } else if (message.role === 'assistant') {
           const t = current(event.ts)
           lastAssistantEmpty = message.content.trim() === '' && !message.toolCalls?.length

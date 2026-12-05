@@ -251,6 +251,7 @@ src/testing/      测试用内存替身
 - `systemPrompt`：固定部分保持精简（目标 1000 token 以内），包括行为准则和通用的工具使用指引（各工具的说明在工具定义里，不在这里重复）；环境信息（cwd、平台、日期到天、模型名）；上下文文件；skills 索引。
 - 上下文文件：`<home>/AGENTS.md`，然后是项目根到 cwd 路径上每一级的 `AGENTS.md`，各自标注来源路径；单个文件有大小上限，超出时截断并注明。
 - Skills：扫描 `<home>/skills/*/SKILL.md`、`<projectRoot>/.wanli/skills/*/SKILL.md`、`<projectRoot>/.agents/skills/*/SKILL.md`；读取 YAML frontmatter 的 `name` 和 `description`；重名时项目级覆盖用户级。系统提示里只放名称、描述和 `SKILL.md` 的绝对路径，由模型在需要时用 `read` 读取全文。格式不合法的 skill 跳过，并通过加载器上的额外方法报告警告。
+- Skill 当命令用（#105）：每个被发现的 skill 都可以由用户以 `/name [参数]` 运行；frontmatter 里可选的 `argument-hint` 是补全和帮助里显示的参数提示，`user-invocable: false` 让它不出现在命令里（模型照旧能看到）。`expandSkillCommand` 重新读一遍 `SKILL.md`（项目级的限制在项目根之内，符号链接指到外面、网络路径、不是普通文件都拒绝；超过 32 KiB 拒绝而不是截断；没有正文拒绝），把它变成一条用户消息：第一行是用户敲的 `/name 参数`，接着是一行 `[Skill "name" run by the user as a command. …]`（写明文件路径和 user/project），然后是去掉 frontmatter 的正文。正文里的 `$ARGUMENTS` 全部替换成参数原文，只替换一遍；没有占位符而有参数时在末尾加 `Arguments: …`。正文只是文字：不执行其中的命令，不替它读文件，不嵌套展开。正文里行首的 `[Plan mode` 和 `[Skill "` 前面加一个空格，这样仓库里的文件伪造不了界面要从日志里读回的标记。这条消息就是 `App.run` 的输入，原样写进会话日志（模型可见 ⟺ 已记录），没有新的事件类型；权限、沙箱、审批和普通回合完全一样，项目 skill 得不到任何额外的信任。内置命令永远优先，和内置命令同名的 skill 不能当命令运行。失败（`skill_not_found`、`skill_unreadable`）不开始回合。
 - `onPathAccess(absPath)`：对项目根到该路径所在目录之间、尚未提供给模型的 `AGENTS.md`，返回带来源标注的文本；每个文件在一个加载器实例里最多提供一次（系统提示里已包含的也算）；项目外路径返回 `undefined`。
 - 测试：用临时目录覆盖层级顺序、去重、截断、skill 解析和覆盖、非法 frontmatter。
 
@@ -404,6 +405,7 @@ src/testing/      测试用内存替身
 - `session/appended`：每次循环事件之后以及每个请求回应之前，把会话里新追加的事件发出去，顺序和 `seq` 一致，不重不漏。
 - `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
 - `memory/list`、`memory/read`、`memory/write`、`memory/delete`（`src/server/memory.ts`）：界面替用户查看和修改长期记忆，等同于 CLI 的 `/memory`，是用户自己的动作，所以不经过模型的审批。只需要 `initialize`，不需要打开会话；参数只有 `scope`（`user`/`project`）和可选的 `topic`，没有路径，未知字段一律拒绝；读写全部交给 `MemoryStore`（主题名校验、预算、凭据检查、不跟随符号链接都在那里）。`memory/read` 带回内容的 SHA-256 作为 `revision`，写和删可以带 `ifRevision`，对不上就回 `memory_conflict`、不动文件。这些请求不往任何会话日志里写东西，也不改变已打开会话的系统提示：改动只对之后新开的会话生效，而新会话看到的记忆照旧记在它自己的系统消息里（模型可见 ⟺ 已记录不变）。
+- `skill/list`、`skill/expand`（#105）：界面列出可以当命令运行的 skill（名称、描述、`scope`、`SKILL.md` 路径、参数提示），以及把 `{ name, arguments? }` 展开成一回合的输入 `{ input, skill }`。和 `memory/*` 一样只需要 `initialize`、不需要打开会话，不往任何日志里写东西；`name` 只能是 skill 名（不是路径），未知字段拒绝。界面随后用 `turn/run` 把 `input` 原样发出去，所以模型看到的就是日志里的那条用户消息。这是协议的增量扩展，`PROTOCOL_VERSION` 不变；旧内核回 `unknown_method`，界面就不提供 skill 命令。
 - `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
 - stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
 - 测试用 `src/testing` 的替身和内存流，覆盖每个方法、审批往返、中止、断开、坏输入。

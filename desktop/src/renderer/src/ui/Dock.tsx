@@ -9,13 +9,7 @@ import type { Approval } from '../state/view.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { memoryAsk, SCOPE_NAME, type MemoryAsk } from '../state/memory.ts'
 import { Icon } from './icons.tsx'
-
-const SLASH = [
-  { cmd: '/compact', about: '把较早的对话压缩成摘要' },
-  { cmd: '/undo', about: '撤销上一回合的文件改动' },
-  { cmd: '/plan', about: '计划模式：只读调查，先给出计划' },
-  { cmd: '/go', about: '批准计划，回到原来的权限模式并执行' },
-]
+import { slashOptions } from '../state/skills.ts'
 
 function ModePopover(props: { up?: boolean; style?: React.CSSProperties }) {
   const store = useStore()
@@ -158,8 +152,19 @@ function Composer(props: {
   const text = app.drafts[props.draftKey] ?? ''
   const area = useRef<HTMLTextAreaElement>(null)
   const [pick, setPick] = useState(0)
-  const matches =
-    text.startsWith('/') && !text.includes(' ') ? SLASH.filter((s) => s.cmd.startsWith(text)) : []
+  const matches = slashOptions(text, app.skills[props.draftKey] ?? [])
+  // Skills are files: read them again each time a command is begun.
+  const slashing = text === '/'
+  useEffect(() => {
+    if (slashing) void store.loadSkills(props.draftKey)
+  }, [slashing, props.draftKey, store])
+
+  /** A skill takes arguments, so picking one fills in its name; a built-in runs at once. */
+  const choose = (option: (typeof matches)[number]): void => {
+    if (option.skill === undefined) return submit(option.cmd)
+    store.setDraft(props.draftKey, `${option.cmd} `)
+    area.current?.focus()
+  }
 
   useEffect(() => {
     const el = area.current
@@ -201,7 +206,14 @@ function Composer(props: {
       setPick((pick + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length)
     } else if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      submit(matches[pick % Math.max(1, matches.length)]?.cmd ?? text)
+      const picked = matches[pick % Math.max(1, matches.length)]
+      // Enter on a skill typed in full runs it; on a partial name it completes it.
+      if (picked === undefined || picked.cmd === text) submit(text)
+      else choose(picked)
+    } else if (e.key === 'Tab' && matches.length > 0) {
+      e.preventDefault()
+      const picked = matches[pick % matches.length]
+      if (picked) store.setDraft(props.draftKey, `${picked.cmd} `)
     } else if (e.key === 'Escape' && props.running) {
       void store.abort()
     }
@@ -216,10 +228,17 @@ function Composer(props: {
               type="button"
               key={s.cmd}
               className={i === pick % matches.length ? 'opt on' : 'opt'}
-              onClick={() => submit(s.cmd)}
+              title={s.skill ? s.about : undefined}
+              onClick={() => choose(s)}
             >
-              <b>{s.cmd}</b>
-              <span>{s.about}</span>
+              <b>
+                {s.cmd}
+                {s.skill?.hint ? <i> {s.skill.hint}</i> : null}
+              </b>
+              <span>
+                {s.skill ? `${s.skill.scope === 'project' ? '项目技能' : '我的技能'} · ` : ''}
+                {s.about}
+              </span>
             </button>
           ))}
         </div>

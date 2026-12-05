@@ -1,4 +1,4 @@
-import type { App } from '../app.ts'
+import { splitSkillCommand, type App, type Skill } from '../app.ts'
 import type { PermissionMode } from '../core/config.ts'
 import { HarnessError } from '../core/errors.ts'
 import { samePath } from '../core/paths.ts'
@@ -40,6 +40,7 @@ import {
   usageDetail,
 } from './usage.ts'
 import { memoryCommand } from './memory.ts'
+import { BUILTIN_COMMANDS, completeSlash, parseSlash, skillHelpLines } from './skills.ts'
 
 const COMMANDS_HELP = [
   '/help          show this help',
@@ -54,6 +55,7 @@ const COMMANDS_HELP = [
   '/status        model, directory, permission mode, sandbox, session, token use and cost',
   '/mcp           MCP servers: state, number of tools, why one failed',
   '/memory        long-term memory: what is remembered (/memory show, add, edit, rm, clear change it)',
+  '/<skill> [args] run a skill as a command: its SKILL.md becomes your message (Tab completes names)',
   '/exit          quit (also Ctrl-D, or Ctrl-C twice when idle)',
   'Ctrl-C         interrupt the running turn',
 ]
@@ -90,12 +92,13 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     reader.resetLine()
   }
 
-  const reader = new LineReader({
+  const reader: LineReader = new LineReader({
     input: runtime.stdin,
     output: runtime.stdout,
     printer: out,
     terminal,
     onInterrupt: interrupt,
+    complete: async (line) => completeSlash(line, app === undefined ? [] : await app.skills()),
   })
   const unsubscribe = runtime.onInterrupt(interrupt)
   const subagents = createSubagentTracker()
@@ -407,7 +410,9 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         return
       }
       for (const each of turns) {
-        out.line(`  ${each.index}. ${visible(oneLine(splitPlanNote(each.input).text, 100))}`)
+        out.line(
+          `  ${each.index}. ${visible(oneLine(splitSkillCommand(splitPlanNote(each.input).text).text, 100))}`,
+        )
       }
       out.line(
         style.dim(
@@ -535,6 +540,8 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         return true
       case '/help':
         for (const line of COMMANDS_HELP) out.line(`  ${line}`)
+        // Names and descriptions of project skills are repository content: nothing of theirs controls the terminal.
+        for (const line of skillHelpLines(await app.skills())) out.line(`  ${visible(line)}`)
         return false
       case '/status':
         showStatus(app)
@@ -595,6 +602,19 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     }
   }
 
+  /** Runs skill `name` as a turn. A skill that cannot be read whole starts no turn. */
+  const runSkill = async (skill: Skill, arg: string, app: App): Promise<void> => {
+    const expanded = await app.expandSkill(skill.name, arg)
+    out.line(
+      style.dim(
+        visible(
+          `(skill ${skill.name}: ${expanded.skill.scope} skill, instructions from ${expanded.skill.path})`,
+        ),
+      ),
+    )
+    await turn(expanded.input, app)
+  }
+
   try {
     app = await open()
     status = await probeSandbox(app)
@@ -611,13 +631,19 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
       const input = line.trim()
       if (input === '') continue
 
-      const match = /^(\/[a-z]+)(?:\s+(.*))?$/.exec(input)
-      if (match === null) {
+      const slash = parseSlash(input)
+      if (slash === undefined) {
         await turn(input, app)
         continue
       }
       try {
-        if (await command(match[1] as string, (match[2] ?? '').trim(), app)) break
+        // A built-in always wins: no skill can take the place of /exit or /undo.
+        const skill = BUILTIN_COMMANDS.has(slash.name)
+          ? undefined
+          : (await app.skills()).find((each) => each.name === slash.name)
+        if (skill !== undefined) await runSkill(skill, slash.arg, app)
+        else if (!slash.builtinShape) await turn(input, app)
+        else if (await command(`/${slash.name}`, slash.arg, app)) break
       } catch (error) {
         out.line(style.red(`error: ${describeError(error, session)}`))
       }

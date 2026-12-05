@@ -661,6 +661,11 @@ input.ask-in:focus {
   font-size: 12.5px;
   display: inline;
 }
+.slash .opt b i {
+  font-style: normal;
+  font-weight: 400;
+  color: var(--text3);
+}
 .slash .opt span {
   display: inline;
 }
