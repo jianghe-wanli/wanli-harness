@@ -442,8 +442,18 @@ function pendingFile(request: PermissionRequest, root: string): FileChange | und
 
 const CHANGING: ReadonlySet<ToolKind> = new Set(['bash', 'edit', 'write', 'task', 'mcp'])
 
+/** What the bash tool and the loop say about a command that was refused before it started. */
+const NEVER_RAN = /^(?:The command was not run:|Permission denied)|The command was not run\.$/
+
+function neverRan(row: ToolRow): boolean {
+  return row.kind === 'bash' && row.state === 'error' && NEVER_RAN.test(row.output ?? '')
+}
+
 function mayHaveChanged(turn: Draft): boolean {
-  return turn.files.length > 0 || [...turn.rows.values()].some((row) => CHANGING.has(row.kind))
+  return (
+    turn.files.length > 0 ||
+    [...turn.rows.values()].some((row) => CHANGING.has(row.kind) && !neverRan(row))
+  )
 }
 
 interface Draft extends TurnView {
