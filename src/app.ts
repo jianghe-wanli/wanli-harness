@@ -104,8 +104,9 @@ export interface App {
   compact(session: Session, signal?: AbortSignal): Promise<boolean>
   sandboxStatus(): Promise<SandboxStatus>
   /**
-   * Puts the workspace files back as they were before the latest turn not yet
-   * undone, and tells the model so in the session. Resolves `undefined` when
+   * Takes back the file changes of the latest turn not yet undone, keeping
+   * what was changed in the same files since, and tells the model so in the
+   * session. Throws, with no file changed, when the two do not merge. Resolves `undefined` when
    * there is no checkpoint to go back to. The conversation is not rewound.
    */
   undo(session: Session): Promise<UndoResult | undefined>
@@ -311,8 +312,8 @@ export async function createApp(options: AppOptions): Promise<App> {
             message: {
               role: 'user',
               content: [
-                'The user undid the file changes of your last turn: the files it changed are back as they were before it.',
-                `Files put back: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
+                'The user undid the file changes of your last turn: what it changed in the files was taken back. Changes made to the same files since then were kept.',
+                `Files changed by the undo: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
                 'Read a file again before you edit it. Do not redo the changes unless asked.',
               ].join('\n'),
             },

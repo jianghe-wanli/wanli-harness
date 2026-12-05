@@ -446,6 +446,12 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
       return id
     })
 
+  /**
+   * Takes back what the spans changed and keeps what was changed since: a file
+   * nobody touched after a span goes back as it was before it, a file changed
+   * since is merged line by line, and a change that cannot be merged refuses
+   * the whole revert before anything is written.
+   */
   const revert = (spans: readonly CheckpointSpan[]): Promise<string[]> =>
     restoring('differing', async (current, deadline) => {
       for (const span of spans) {
@@ -456,19 +462,108 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
         must(['diff-tree', '-r', '-z', '--no-renames', '--raw', '--no-abbrev', from, to], {
           deadline,
         }).then(parseRaw)
-      /** For each path, the checkpoint of the first span that changed it. */
-      const source = new Map<string, string>()
-      for (const span of spans) {
-        for (const change of await raw(span.from, span.to ?? current)) {
-          if (!source.has(change.path)) source.set(change.path, span.from)
+      /** For each path a span changed, what the workspace is to hold instead of what it holds. */
+      const result = new Map<string, Entry>()
+      const conflicts = new Map<string, string>()
+      const mergeDir = join(storeDir, `wanli-merge-${randomUUID()}`)
+      let merged = 0
+      const mergeContent = async (
+        now: Entry,
+        after: Entry,
+        before: Entry,
+      ): Promise<string | undefined> => {
+        if (merged === 0) await mkdir(mergeDir, { recursive: true, mode: 0o700 })
+        merged += 1
+        const names: string[] = []
+        for (const [label, entry] of [
+          ['now', now],
+          ['after', after],
+          ['before', before],
+        ] as const) {
+          const name = join(mergeDir, `${merged}-${label}`)
+          const blob = await must(['cat-file', 'blob', entry.object], { workTree: null, deadline })
+          await writeFile(name, Buffer.from(blob, 'latin1'), { mode: 0o600 })
+          names.push(name)
         }
+        const run = await git.run(['merge-file', '-p', '-q', ...names], {
+          workTree: null,
+          timeoutMs: Math.max(1, deadline - Date.now()),
+        })
+        if (run.spawnError !== undefined) {
+          throw new GitFailure(`git could not be started (${errorMessage(run.spawnError)})`)
+        }
+        if (run.timedOut) throw new GitFailure('git merge-file took too long', true)
+        // Above zero: that many conflicts, or a file git does not merge (binary).
+        if (run.code !== 0) return undefined
+        return (
+          await must(['hash-object', '-w', '--stdin'], {
+            workTree: null,
+            input: run.stdout,
+            deadline,
+          })
+        ).trim()
+      }
+      /** `now` without the change from `before` to `after`; a string says why that cannot be worked out. */
+      const without = async (now: Entry, after: Entry, before: Entry): Promise<Entry | string> => {
+        if (sameEntry(now, after)) return before
+        if (sameEntry(now, before)) return now
+        if (isAbsent(before)) {
+          return isAbsent(now)
+            ? 'the turn made it; it was removed and made again since'
+            : 'the turn made it and it was changed since'
+        }
+        if (isAbsent(after)) return 'the turn removed it and it was made again since'
+        if (isAbsent(now)) return 'the turn changed it and it was removed since'
+        if (!isRegular(now) || !isRegular(after) || !isRegular(before)) {
+          return 'a symbolic link cannot be merged'
+        }
+        const mode = now.mode === after.mode ? before.mode : now.mode
+        if (after.object === before.object || now.object === before.object) {
+          return { mode, object: now.object }
+        }
+        if (now.object === after.object) return { mode, object: before.object }
+        const object = await mergeContent(now, after, before)
+        return object !== undefined
+          ? { mode, object }
+          : 'it was changed since in the same lines, or is not text'
+      }
+      try {
+        // Newest first: each span is taken out of what is left once the later ones are out.
+        for (const span of [...spans].reverse()) {
+          const since =
+            span.to !== undefined
+              ? new Map((await raw(span.to, current)).map((change) => [change.path, change.new]))
+              : undefined
+          for (const change of await raw(span.from, span.to ?? current)) {
+            if (conflicts.has(change.path)) continue
+            const now = result.get(change.path) ?? since?.get(change.path) ?? change.new
+            const next = await without(now, change.new, change.old)
+            if (typeof next === 'string') conflicts.set(change.path, next)
+            else result.set(change.path, next)
+          }
+        }
+      } finally {
+        if (merged > 0) await rm(mergeDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+      if (conflicts.size > 0) {
+        const named = [...conflicts]
+          .slice(0, NAMED_IN_WARNING)
+          .map(([path, why]) => `${display(path)} (${why})`)
+          .join('; ')
+        const more = conflicts.size - Math.min(conflicts.size, NAMED_IN_WARNING)
+        throw failed(
+          `Cannot undo: ${conflicts.size === 1 ? 'a file was' : `${conflicts.size} files were`} changed after the turn in a way that does not merge with taking the turn's changes back: ${named}${
+            more > 0 ? ` and ${more} more` : ''
+          }. Nothing was changed. Take the turn's changes out of ${
+            conflicts.size === 1 ? 'that file' : 'those files'
+          } by hand, or put ${conflicts.size === 1 ? 'it' : 'them'} back as the turn left ${
+            conflicts.size === 1 ? 'it' : 'them'
+          }, then undo again.`,
+        )
       }
       let entries = ''
-      for (const from of new Set(source.values())) {
-        for (const change of await raw(current, from)) {
-          if (source.get(change.path) !== from) continue
-          entries += `${change.mode === '000000' ? '0' : change.mode} ${change.object}\t${change.path}\0`
-        }
+      for (const [path, entry] of result) {
+        entries += `${isAbsent(entry) ? '0' : entry.mode} ${entry.object}\t${path}\0`
       }
       if (entries === '') return current
       // Worked out in an index of its own: the real one has to keep saying what is in the workspace.
@@ -484,7 +579,7 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
         await rm(`${indexFile}.lock`, { force: true }).catch(() => undefined)
       }
       // Git makes room for a file by dropping what lies below its name, and the other way round.
-      const dropped = (await raw(current, tree)).find((change) => !source.has(change.path))
+      const dropped = (await raw(current, tree)).find((change) => !result.has(change.path))
       if (dropped !== undefined) {
         throw failed(
           `Cannot undo: ${display(dropped.path)} was made after the turn and is in the way of a file to put back. Move it away and undo again.`,
@@ -614,10 +709,17 @@ function failed(message: string, cause?: unknown): HarnessError {
   return new HarnessError('checkpoint_failed', message, cause !== undefined ? { cause } : undefined)
 }
 
-interface RawChange {
-  /** Mode and object of the path on the right-hand side; mode `000000` when it is absent there. */
+/** A path in a tree: mode `000000` when it is not there. */
+interface Entry {
   mode: string
   object: string
+}
+
+interface RawChange {
+  /** The path on the left-hand side. */
+  old: Entry
+  /** The path on the right-hand side. */
+  new: Entry
   path: string
 }
 
@@ -625,11 +727,28 @@ function parseRaw(out: string): RawChange[] {
   const fields = splitZ(out)
   const changes: RawChange[] = []
   for (let i = 0; i + 1 < fields.length; i += 2) {
-    const [, mode, , object] = (fields[i] as string).split(' ')
-    if (mode === undefined || object === undefined) continue
-    changes.push({ mode, object, path: fields[i + 1] as string })
+    const [oldMode, mode, oldObject, object] = (fields[i] as string).slice(1).split(' ')
+    if (oldMode === undefined || mode === undefined) continue
+    if (oldObject === undefined || object === undefined) continue
+    changes.push({
+      old: { mode: oldMode, object: oldObject },
+      new: { mode, object },
+      path: fields[i + 1] as string,
+    })
   }
   return changes
+}
+
+function isAbsent(entry: Entry): boolean {
+  return entry.mode === '000000'
+}
+
+function isRegular(entry: Entry): boolean {
+  return entry.mode === '100644' || entry.mode === '100755'
+}
+
+function sameEntry(a: Entry, b: Entry): boolean {
+  return a.mode === b.mode && (isAbsent(a) || a.object === b.object)
 }
 
 function parseNameStatus(out: string): Change[] {
