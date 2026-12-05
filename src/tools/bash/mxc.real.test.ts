@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { SandboxConfig } from '../../core/config.ts'
 import type { Tool } from '../../core/types.ts'
@@ -214,6 +214,58 @@ describe.runIf(real)('bash in the real MXC process container', () => {
       expect(result.content).toMatch(/profile read denied/)
       expect(result.content).not.toMatch(/outside-secret|WROTE OUTSIDE|READ PROFILE/)
       expect(existsSync(join(outside, 'w.txt'))).toBe(false)
+    },
+    SLOW,
+  )
+
+  it(
+    'finds the module and the assembly of a using statement in the working directory, not beside its script',
+    async () => {
+      mkdirSync(join(root, 'tools'), { recursive: true })
+      mkdirSync(join(root, 'pkg', 'app'), { recursive: true })
+      writeFileSync(
+        join(root, 'tools', 'greet.psm1'),
+        "function Get-Greeting { 'greeting-from-project' }",
+      )
+      writeFileSync(
+        join(root, 'pkg', 'app', 'my mod.psm1'),
+        "function Get-Near { 'near-from-subdir' }",
+      )
+
+      const fromRoot = await ps('using module .\\tools\\greet.psm1\nGet-Greeting')
+      expect(fromRoot.content).toMatch(/greeting-from-project/)
+      expect(fromRoot.content).toMatch(/Exit code: 0/)
+
+      const fromSub = await run(tool, join(root, 'pkg', 'app'), {
+        command:
+          "using module ..\\..\\tools\\greet.psm1; using module '.\\my mod.psm1'\nGet-Greeting; Get-Near",
+      })
+      expect(fromSub.content).toMatch(/greeting-from-project/)
+      expect(fromSub.content).toMatch(/near-from-subdir/)
+
+      // Built outside the sandbox, as a project would bring its own.
+      execFileSync('powershell.exe', [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Add-Type -TypeDefinition 'public class WanliWho { public static string Name() { return "assembly-from-project"; } }' -OutputAssembly '${join(root, 'tools', 'who.dll')}'`,
+      ])
+      const assembly = await ps('using assembly tools\\who.dll\n[WanliWho]::Name()')
+      expect(assembly.content).toMatch(/assembly-from-project/)
+    },
+    SLOW,
+  )
+
+  it(
+    'does not load a module that a relative using statement names outside the readable directories',
+    async () => {
+      writeFileSync(join(outside, 'leak.psm1'), "function Get-Leak { 'module-from-outside' }")
+      const away = relative(root, join(outside, 'leak.psm1'))
+      expect(away.startsWith('..')).toBe(true)
+      const result = await ps(`using module ${away}\nGet-Leak`)
+      expect(result.content).not.toMatch(/module-from-outside/)
+      expect(result.content).not.toMatch(/Exit code: 0/)
     },
     SLOW,
   )

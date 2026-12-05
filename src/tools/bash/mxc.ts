@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, win32 } from 'node:path'
 import type { Readable } from 'node:stream'
 import { errorMessage } from '../../core/errors.ts'
 import { isPathUnder, samePath } from '../../core/paths.ts'
@@ -374,10 +374,69 @@ export function leadingUsings(command: string): number {
   }
 }
 
-/** The script file a command is run from: PowerShell 5.1 reads UTF-8 only with a byte order mark. */
-export function powershellScript(command: string): string {
+/** A PowerShell literal string. */
+function quote(text: string): string {
+  return `'${text.replace(/'/g, "''")}'`
+}
+
+const USING_FILE =
+  /^(using[ \t]+)(module|assembly)([ \t]+)('[^'\r\n]*'|"[^"\r\n]*"|[^\s;#'"]+)([ \t]*)$/i
+const ROOTED = /^(?:[A-Za-z]:|[\\/])/
+
+/**
+ * One `using` statement with the file it names made absolute. PowerShell looks for a module
+ * path with a backslash in it, and for any assembly path, beside the script file, which is a
+ * temporary one: the statement is to mean what it means in the working directory. A name
+ * PowerShell does not look for there, a rooted path and one that is not plain text are kept.
+ */
+function usingInCwd(statement: string, cwd: string): string {
+  const parts = USING_FILE.exec(statement)
+  if (parts === null) return statement
+  const [, head, kind, gap, word, tail] = parts as unknown as [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+  ]
+  const quoted = word.startsWith("'") || word.startsWith('"')
+  const path = quoted ? word.slice(1, -1) : word
+  const plain = word.startsWith("'") ? true : !/[`$]/.test(path)
+  const beside = kind.toLowerCase() === 'assembly' || path.includes('\\')
+  if (path === '' || !plain || !beside || ROOTED.test(path)) return statement
+  return `${head}${kind}${gap}${quote(win32.resolve(cwd, path))}${tail}`
+}
+
+/** The `using` statements a command opens with, each file in them resolved against `cwd`. */
+function usingsInCwd(prefix: string, cwd: string): string {
+  let result = ''
+  let at = 0
+  while (at < prefix.length) {
+    const rest = prefix.slice(at)
+    const blank = BLANK.exec(rest)
+    if (blank !== null) {
+      result += blank[0]
+      at += blank[0].length
+      continue
+    }
+    const using = USING.exec(rest)
+    // Not reached: the prefix is made of nothing else.
+    if (using === null) return result + rest
+    result += usingInCwd(using[0], cwd)
+    at += using[0].length
+  }
+  return result
+}
+
+/**
+ * The script file a command is run from: PowerShell 5.1 reads UTF-8 only with a byte order mark.
+ * `cwd` is the directory the command runs in.
+ */
+export function powershellScript(command: string, cwd?: string): string {
   const split = leadingUsings(command)
-  const usings = split === 0 ? '' : `${command.slice(0, split)}\n`
+  const prefix = command.slice(0, split)
+  const usings = split === 0 ? '' : `${cwd === undefined ? prefix : usingsInCwd(prefix, cwd)}\n`
   return `\ufeff${usings}${PRELUDE}\n${command.slice(split)}\n${TRAILER}\n`
 }
 
@@ -561,8 +620,6 @@ export async function runMxc(
     input.signal.removeEventListener('abort', onAbort)
   }
 }
-
-const quote = (text: string): string => `'${text.replace(/'/g, "''")}'`
 
 /** The same path with the part below `root` in upper case, or undefined when that changes nothing. */
 function caseVariant(path: string, root: string): string | undefined {
@@ -975,7 +1032,7 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
         return refuse(`a temp directory could not be created (${errorMessage(error)})`)
       }
       try {
-        writeFileSync(session.script, powershellScript(text))
+        writeFileSync(session.script, powershellScript(text, resolveNative(cwd)))
       } catch (error) {
         session.remove()
         return refuse(`the command could not be written to a script (${errorMessage(error)})`)
