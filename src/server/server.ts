@@ -227,6 +227,8 @@ export class ProtocolServer {
         return this.#status(params)
       case 'mcp/reconnect':
         return this.#reconnectMcp(params)
+      case 'background/stop':
+        return this.#stopBackground(params)
       case 'memory/list':
       case 'memory/read':
       case 'memory/write':
@@ -286,7 +288,11 @@ export class ProtocolServer {
         () => undefined,
       )
       try {
-        this.#app = await creating
+        const app = await creating
+        this.#app = app
+        app.onBackgroundChange(() =>
+          this.#notify('background/changed', { background: app.background() }),
+        )
       } finally {
         this.#initializing = false
         this.#starting = undefined
@@ -483,8 +489,19 @@ export class ProtocolServer {
     return {
       sandbox: await sandboxInfo(app),
       mcp: app.mcpStatus(),
+      background: app.background(),
       warnings: this.#allWarnings(app),
     }
+  }
+
+  async #stopBackground(params: unknown): Promise<Result<'background/stop'>> {
+    const app = this.#requireApp()
+    const { id } = objectParams(params)
+    if (typeof id !== 'string' || id === '') {
+      throw new ProtocolFailure('invalid_params', '"id" must be the id of a background command.')
+    }
+    const stopped = await app.stopBackground(id)
+    return { stopped, background: app.background() }
   }
 
   async #reconnectMcp(params: unknown): Promise<Result<'mcp/reconnect'>> {
@@ -583,6 +600,7 @@ export class ProtocolServer {
       permissionMode: app.config.permissions.mode,
       sandbox: await sandboxInfo(app),
       mcp: app.mcpStatus(),
+      background: app.background(),
       pricing: { ...app.config.pricing },
       checkpoints: app.config.checkpoints.enabled,
       warnings: this.#allWarnings(app),

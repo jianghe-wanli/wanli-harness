@@ -4,7 +4,12 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { HarnessError } from '../core/errors.ts'
 import type { ServerInfo, SessionSummary } from '../core/protocol.ts'
-import type { McpServerStatus, SessionEvent, TurnResult } from '../core/types.ts'
+import type {
+  BackgroundCommandStatus,
+  McpServerStatus,
+  SessionEvent,
+  TurnResult,
+} from '../core/types.ts'
 import { MAX_LINE_BYTES } from './server.ts'
 import { CWD, call, fakeWorld, hang, startServer, type Harness, type Line } from './testing.ts'
 
@@ -146,6 +151,52 @@ describe('initialize', () => {
     })
     expect((await server.failure('status/get', {})).code).toBe('not_initialized')
     await server.request('initialize', INIT)
+    await finish(server)
+  })
+})
+
+describe('background commands', () => {
+  const running = (): BackgroundCommandStatus[] => [
+    {
+      id: 'bg-1',
+      sessionId: 's1',
+      command: 'npm run dev',
+      state: 'running',
+      startedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ]
+
+  it('reports them in initialize and status/get', async () => {
+    const server = startServer(fakeWorld({ background: running() }))
+    expect(await server.request('initialize', INIT)).toMatchObject({
+      background: [{ id: 'bg-1', state: 'running' }],
+    })
+    expect(await server.request('status/get', {})).toMatchObject({
+      background: [{ id: 'bg-1', command: 'npm run dev' }],
+    })
+    await finish(server)
+  })
+
+  it('stops one for the user, notifies the change, and says when there was nothing to stop', async () => {
+    const server = startServer(fakeWorld({ background: running() }))
+    expect((await server.failure('background/stop', { id: 'bg-1' })).code).toBe('not_initialized')
+    await server.request('initialize', INIT)
+    expect((await server.failure('background/stop', {})).code).toBe('invalid_params')
+    expect((await server.failure('background/stop', { id: 7 })).code).toBe('invalid_params')
+    const changed = server.waitFor((line) => line.method === 'background/changed')
+    expect(await server.request('background/stop', { id: 'bg-1' })).toEqual({
+      stopped: true,
+      background: [{ ...running()[0], state: 'stopped', stoppedBy: 'user' }],
+    })
+    expect((await changed).params).toMatchObject({
+      background: [{ id: 'bg-1', state: 'stopped', stoppedBy: 'user' }],
+    })
+    expect(await server.request('background/stop', { id: 'bg-1' })).toMatchObject({
+      stopped: false,
+    })
+    expect(await server.request('background/stop', { id: 'bg-9' })).toMatchObject({
+      stopped: false,
+    })
     await finish(server)
   })
 })
