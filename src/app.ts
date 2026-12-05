@@ -21,6 +21,7 @@ import { ToolRegistry } from './core/tool.ts'
 import { undoSpans, undoTarget } from './core/undo.ts'
 import type {
   Approver,
+  BackgroundCommandStatus,
   Checkpointer,
   Compactor,
   LLMProvider,
@@ -40,7 +41,9 @@ import { createTaskTool } from './subagent/index.ts'
 import { createWebTools } from './tools/web/index.ts'
 import {
   createBashTool,
+  createBashTools,
   sandboxStatus,
+  type BackgroundControl,
   type BashToolOptions,
   type SandboxStatus,
 } from './tools/bash/index.ts'
@@ -118,7 +121,13 @@ export interface App {
    * reported there, not thrown.
    */
   reconnectMcp(server?: string): Promise<McpServerStatus[]>
-  /** Stops MCP servers. Call once before the process exits; sessions are closed by whoever opened them. */
+  /** The background commands the model started in this App, running and recently ended, oldest first. */
+  background(): BackgroundCommandStatus[]
+  /** Asked for by the user: stops background command `id`. Resolves `false` when there is none or it has ended. */
+  stopBackground(id: string): Promise<boolean>
+  /** Calls `listener` whenever a background command starts or ends; returns the unsubscribe function. */
+  onBackgroundChange(listener: () => void): () => void
+  /** Stops background commands and MCP servers. Call once before the process exits; sessions are closed by whoever opened them. */
   close(): Promise<void>
 }
 
@@ -140,6 +149,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     env,
     hiddenEnv: [config.provider.apiKeyEnv],
   }
+  let background: BackgroundControl | undefined
   const mcp = await connectMcp({
     config: config.mcp,
     env,
@@ -175,18 +185,25 @@ export async function createApp(options: AppOptions): Promise<App> {
       hiddenEnv: [config.provider.apiKeyEnv],
       projectRoot: paths.projectRoot,
     })
-    const baseTools = [
+    const sharedTools = [
       ...createFsTools({ projectRoot: paths.projectRoot }),
-      createBashTool(bashOptions),
       ...createWebTools({
         maxResultChars: config.limits.maxToolResultChars,
         ...(options.version !== undefined ? { version: options.version } : {}),
       }),
     ].map((tool) => hooks.wrapTool(tool))
+    const bash = createBashTools(bashOptions)
+    background = bash.background
+    const bashTools = bash.tools.map((tool) => hooks.wrapTool(tool))
     let mcpTools = new Map(mcp.tools.map((tool) => [tool, hooks.wrapTool(tool)]))
-    const tools = new ToolRegistry([...baseTools, ...mcpTools.values()])
+    const tools = new ToolRegistry([...sharedTools, ...bashTools, ...mcpTools.values()])
     // Subagents get the base and MCP tools, which leaves out the task tool itself and the memory tool.
-    const subagentTools = new ToolRegistry([...baseTools, ...mcpTools.values()])
+    // Their `bash` has no background commands: a subagent's session ends with its call, and nothing would own what it left running.
+    const subagentTools = new ToolRegistry([
+      ...sharedTools,
+      hooks.wrapTool(createBashTool(bashOptions)),
+      ...mcpTools.values(),
+    ])
     // The loop logs the new list as a `tools` event before the next model request of each session.
     mcp.onToolsChanged(() => {
       const next = new Map(
@@ -287,7 +304,16 @@ export async function createApp(options: AppOptions): Promise<App> {
         refreshMcpWarnings()
         return status
       },
-      close: () => mcp.close(),
+      background: () => bash.background.status(),
+      stopBackground: (id) => bash.background.stop(id),
+      onBackgroundChange: (listener) => bash.background.onChange(listener),
+      async close() {
+        try {
+          await bash.background.close()
+        } finally {
+          await mcp.close()
+        }
+      },
       async undo(session) {
         if (checkpointer === undefined) return undefined
         const target = undoTarget(session.events())
@@ -334,6 +360,14 @@ export async function createApp(options: AppOptions): Promise<App> {
         if (submitted.denied !== undefined) throw new HarnessError('hook_denied', submitted.denied)
         const added = submitted.runs.flatMap((run) => run.feedback ?? [])
 
+        // Interrupting the turn stops everything the model has running, not only the call in flight.
+        const signal = runOptions?.signal
+        let stopping: Promise<void> | undefined
+        const stopBackground = (): void => {
+          stopping ??= bash.background.abortSession(session.meta.id)
+        }
+        if (signal?.aborted === true) stopBackground()
+        signal?.addEventListener('abort', stopBackground, { once: true })
         const result = await runTurn(
           {
             llm,
@@ -348,7 +382,10 @@ export async function createApp(options: AppOptions): Promise<App> {
           session,
           [input, ...added].join('\n\n'),
           runOptions,
-        )
+        ).finally(async () => {
+          signal?.removeEventListener('abort', stopBackground)
+          await stopping
+        })
 
         // An interrupted turn runs no Stop hooks: the user asked for everything to stop.
         const stopped = await hooks.stop({
@@ -368,6 +405,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     }
   } catch (error) {
     // The caller gets no App to close, so the servers started above are stopped here.
+    await background?.close().catch(() => undefined)
     await mcp.close().catch(() => undefined)
     throw error
   }

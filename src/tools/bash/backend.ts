@@ -60,7 +60,8 @@ export type SandboxLaunch =
   | { ok: false; reason: string }
 
 /** What a backend that runs the command itself is given besides the command. */
-export interface SandboxRun extends Pick<RunInput, 'timeoutMs' | 'signal'> {
+export interface SandboxRun extends Pick<RunInput, 'signal'> {
+  timeoutMs: number
   output: { push(chunk: Buffer): void }
 }
 
