@@ -1,5 +1,6 @@
 import type {
   ApprovalAnswer,
+  ApprovalOrigin,
   Approver,
   PermissionRequest,
   PermissionVerdict,
@@ -129,8 +130,8 @@ export interface InteractiveApproverOptions {
   reader: LineReader
   out: Printer
   style: Style
-  /** The `task` call whose subagent is running right now, described for the user. */
-  origin?: () => string | undefined
+  /** The `task` call whose subagent asks, described for the user; `origin` names the call when the request says it. */
+  origin?: (origin?: ApprovalOrigin) => string | undefined
   columns?: () => number | undefined
 }
 
@@ -138,8 +139,8 @@ export interface InteractiveApproverOptions {
 export function createInteractiveApprover(options: InteractiveApproverOptions): Approver {
   const { reader, out, style } = options
   return {
-    async ask(request, verdict, signal) {
-      const describe = { origin: options.origin?.(), columns: options.columns?.() }
+    async ask(request, verdict, signal, origin) {
+      const describe = { origin: options.origin?.(origin), columns: options.columns?.() }
       for (const line of describeRequest(request, verdict, style, describe)) out.line(line)
       out.line(`  ${APPROVAL_CHOICES}`)
       for (;;) {

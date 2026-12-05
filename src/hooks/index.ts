@@ -63,6 +63,7 @@ export function createHooks(options: HooksOptions): Hooks {
       (hook) => hook.tools.length === 0 || picomatch.isMatch(tool, hook.tools),
     )
 
+  let last: Promise<unknown> = Promise.resolve()
   const run = async (
     event: HookEvent,
     hook: HookConfig,
@@ -79,14 +80,19 @@ export function createHooks(options: HooksOptions): Hooks {
         reason: `its input could not be written as JSON: ${errorMessage(error)}`,
       })
     }
-    const result = await runHookProcess({
-      command: hook.command,
-      input: stdin,
-      cwd: input.cwd,
-      env: { ...env, WANLI_HOOK_EVENT: event, WANLI_PROJECT_ROOT: options.projectRoot },
-      timeoutMs: hook.timeoutMs,
-      ...(signal !== undefined ? { signal } : {}),
-    })
+    // Tool calls may run at the same time; hooks were written to run one at a time.
+    const started = last.then(() =>
+      runHookProcess({
+        command: hook.command,
+        input: stdin,
+        cwd: input.cwd,
+        env: { ...env, WANLI_HOOK_EVENT: event, WANLI_PROJECT_ROOT: options.projectRoot },
+        timeoutMs: hook.timeoutMs,
+        ...(signal !== undefined ? { signal } : {}),
+      }),
+    )
+    last = started.catch(() => undefined)
+    const result = await started
     return finish(event, hook, position, input.tool, result, interpret(event, result))
   }
 
@@ -102,6 +108,9 @@ export function createHooks(options: HooksOptions): Hooks {
         permissions: (args, ctx) => tool.permissions(args, ctx),
         ...(tool.refusal !== undefined
           ? { refusal: (args, ctx) => tool.refusal?.(args, ctx) }
+          : {}),
+        ...(tool.concurrent !== undefined
+          ? { concurrent: (args) => tool.concurrent?.(args) === true }
           : {}),
         async execute(args, ctx) {
           const base = { sessionId: ctx.sessionId, cwd: ctx.cwd, tool: name, arguments: args }

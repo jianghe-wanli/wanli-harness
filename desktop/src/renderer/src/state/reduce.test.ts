@@ -545,3 +545,46 @@ test('live and reopened durations match without checkpoints, across multi-tool b
   expect(allRows(s)).toEqual(allRows(reopened))
   expect(s.view.commands).toEqual(reopened.view.commands)
 })
+
+test('an approval asked by one of several subagents marks the card of that one', () => {
+  const task = (id: string, description: string): ToolCall => ({
+    id,
+    name: 'task',
+    arguments: JSON.stringify({ description, prompt: 'p', agent: 'explore' }),
+  })
+  const calls = [task('t1', 'look at a'), task('t2', 'look at b')]
+  let s = reduce(start(), { type: 'turn_started', input: 'go', at: AT })
+  s = reduce(s, {
+    type: 'appended',
+    events: log(
+      { type: 'message', message: { role: 'user', content: 'go' } },
+      { type: 'message', message: { role: 'assistant', content: '', toolCalls: calls } },
+    ),
+  })
+  for (const call of calls) {
+    s = reduce(s, { type: 'turn_event', event: { type: 'tool_start', call }, at: AT })
+  }
+  const request: PermissionRequest = { kind: 'read', tool: 'read', path: '/elsewhere/x' }
+  const verdict: PermissionVerdict = { decision: 'ask', reason: 'outside the project' }
+  s = reduce(
+    s,
+    messageAction(
+      {
+        kind: 'request',
+        connectionId: 'c',
+        requestId: 7,
+        method: 'approval/ask',
+        params: { request, verdict, origin: { toolCallId: 't2' } },
+      },
+      AT,
+    ),
+  )
+
+  const rows = s.view.turns[0]?.items.flatMap((i) => (i.kind === 'tools' ? i.rows : [])) ?? []
+  expect(rows.map((row) => [row.id, row.state])).toEqual([
+    ['t1', 'running'],
+    ['t2', 'waiting'],
+  ])
+  expect(s.view.approval).toMatchObject({ requestId: 7, origin: { toolCallId: 't2' } })
+  expect(s.view.approval?.from).toBe(rows[1]?.code)
+})

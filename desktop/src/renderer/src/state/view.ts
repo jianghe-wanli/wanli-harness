@@ -2,6 +2,7 @@ import type { ServerInfo } from '../../../../../src/core/protocol.ts'
 import type {
   AgentEvent,
   ApprovalAnswer,
+  ApprovalOrigin,
   PermissionRequest,
   PermissionVerdict,
   SessionEvent,
@@ -128,6 +129,10 @@ export interface Approval {
   requestId: number
   request: PermissionRequest
   verdict: PermissionVerdict
+  /** The `task` call whose subagent asks. */
+  origin?: ApprovalOrigin
+  /** What that call is about, when it is on screen. */
+  from?: string
 }
 
 export interface View {
@@ -715,7 +720,8 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
   }
 
   const last = turns.at(-1)
-  const approval = live.approvals[0]
+  const first = live.approvals[0]
+  const approval = first ? { ...first } : undefined
   for (const turn of turns) {
     turn.durationMs = Math.max(0, Date.parse(turn.lastTs) - Date.parse(turn.startedAt)) || 0
     const isLast = turn === last
@@ -745,10 +751,18 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
       else if (live.started[row.id]) row.state = 'running'
     }
     if (turn.running && approval) {
-      const waiting = [...turn.rows.values()].find(
-        (row) => row.state === 'running' && rowMatches(row, approval.request),
-      )
-      if (waiting) {
+      // Several subagents may run at once: the request says whose it is, the kind of tool cannot.
+      const asking = approval.origin ? turn.rows.get(approval.origin.toolCallId) : undefined
+      if (asking?.sub) approval.from = asking.code
+      const waiting =
+        asking?.state === 'running'
+          ? asking
+          : [...turn.rows.values()].find(
+              (row) => row.state === 'running' && rowMatches(row, approval.request),
+            )
+      if (waiting === asking && asking) {
+        asking.state = 'waiting'
+      } else if (waiting) {
         waiting.state = 'waiting'
         const file = pendingFile(approval.request, root)
         if (file) {

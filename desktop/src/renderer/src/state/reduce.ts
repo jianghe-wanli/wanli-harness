@@ -2,6 +2,7 @@ import type { Connection, ConnectionMessage } from '../../../shared/api.ts'
 import type { ServerInfo } from '../../../../../src/core/protocol.ts'
 import type {
   AgentEvent,
+  ApprovalOrigin,
   PermissionRequest,
   PermissionVerdict,
   SessionEvent,
@@ -38,6 +39,7 @@ export type Action =
       requestId: number
       request: PermissionRequest
       verdict: PermissionVerdict
+      origin?: ApprovalOrigin
     }
   | { type: 'approval_cancelled'; id: number }
   | { type: 'approval_answered'; requestId: number }
@@ -241,7 +243,12 @@ function fold(state: SessionState, action: Action): Partial<SessionState> {
       return {
         approvals: [
           ...state.approvals,
-          { requestId: action.requestId, request: action.request, verdict: action.verdict },
+          {
+            requestId: action.requestId,
+            request: action.request,
+            verdict: action.verdict,
+            ...(action.origin === undefined ? {} : { origin: action.origin }),
+          },
         ],
       }
     case 'approval_cancelled':
@@ -291,6 +298,7 @@ export function messageAction(message: ConnectionMessage, at: string): Action {
       requestId: message.requestId,
       request: message.params.request,
       verdict: message.params.verdict,
+      ...(message.params.origin === undefined ? {} : { origin: message.params.origin }),
     }
   }
   switch (message.method) {

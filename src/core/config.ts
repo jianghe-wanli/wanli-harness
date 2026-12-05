@@ -111,6 +111,8 @@ export interface SubagentsConfig {
   maxSteps: number
   /** Input + output tokens per subagent run; 0 disables the budget. */
   maxTurnTokens: number
+  /** Read-only subagents of one step that may run at the same time; 1 runs them one after another. */
+  maxConcurrent: number
 }
 
 /** One MCP server: a local program spoken to over stdio (`command`) or a streamable HTTP endpoint (`url`). */
@@ -195,7 +197,7 @@ export const DEFAULT_CONFIG: Config = {
   bash: { defaultTimeoutMs: 120_000, maxTimeoutMs: 600_000, maxOutputChars: 30_000 },
   pricing: { inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0, currency: 'USD' },
   checkpoints: { enabled: true },
-  subagents: { enabled: true, maxSteps: 50, maxTurnTokens: 0 },
+  subagents: { enabled: true, maxSteps: 50, maxTurnTokens: 0, maxConcurrent: 4 },
   mcp: { servers: {} },
   hooks: { PreToolUse: [], PostToolUse: [], UserPromptSubmit: [], Stop: [] },
 }
@@ -243,7 +245,12 @@ const SCHEMA: { [S in keyof Config]: Record<string, FieldType> } = {
     currency: 'string',
   },
   checkpoints: { enabled: 'boolean' },
-  subagents: { enabled: 'boolean', maxSteps: 'number', maxTurnTokens: 'number' },
+  subagents: {
+    enabled: 'boolean',
+    maxSteps: 'number',
+    maxTurnTokens: 'number',
+    maxConcurrent: 'number',
+  },
   // `servers` is a nested mapping, parsed by `parseMcpServers`.
   mcp: {},
   // Lists of hooks per event, parsed by `parseHooks`.

@@ -1050,3 +1050,204 @@ describe('runTurn nested runs', () => {
     expect(await run('go')).toMatchObject({ reason: 'token_budget', steps: 1 })
   })
 })
+
+describe('runTurn calls that may run together', () => {
+  /** A read-only tool; `wait` holds a call until the test lets it go. */
+  function look(options: { wait?: (name: string) => Promise<void>; ask?: boolean } = {}) {
+    const state = { active: 0, most: 0, started: [] as string[] }
+    const tool = defineTool<{ name: string; alone?: boolean }>({
+      spec: { name: 'look', description: 'Looks.', parameters: { type: 'object' } },
+      parse: (raw) => {
+        const args = asObject(raw)
+        return { name: requireString(args, 'name'), alone: args.alone === true }
+      },
+      permissions: (args) =>
+        options.ask === true ? [{ kind: 'read', tool: 'look', path: `/outside/${args.name}` }] : [],
+      concurrent: (args) => args.alone !== true,
+      async execute(args) {
+        state.started.push(args.name)
+        state.active += 1
+        state.most = Math.max(state.most, state.active)
+        await options.wait?.(args.name)
+        state.active -= 1
+        return { content: `saw ${args.name}`, spent: [{ model: 'm', usage: USAGE }] }
+      },
+    })
+    return { tool, state }
+  }
+  const USAGE = { inputTokens: 3, outputTokens: 1 }
+
+  function gate() {
+    let open = (): void => {}
+    const opened = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    return { open, opened }
+  }
+
+  it('runs them at the same time and logs the results in the order of the calls', async () => {
+    const first = gate()
+    const { tool, state } = look({
+      // The first call ends only after the second: one after another would never finish.
+      wait: async (name) => (name === 'a' ? first.opened : first.open()),
+    })
+    const { run, session, events } = setup(
+      [
+        { toolCalls: [call('c1', 'look', { name: 'a' }), call('c2', 'look', { name: 'b' })] },
+        { text: 'done' },
+      ],
+      { tools: new ToolRegistry([tool]) },
+    )
+    const result = await run('go')
+
+    expect(state.most).toBe(2)
+    expect(toolMessages(session.messages())).toMatchObject([
+      { toolCallId: 'c1', content: 'saw a' },
+      { toolCallId: 'c2', content: 'saw b' },
+    ])
+    const logged = session
+      .events()
+      .flatMap((event) =>
+        event.type === 'message' && event.message.role === 'tool'
+          ? [event.message.toolCallId]
+          : event.type === 'usage' && event.source === 'subagent'
+            ? ['usage']
+            : [],
+      )
+    expect(logged).toEqual(['c1', 'usage', 'c2', 'usage'])
+    expect(result.usage).toMatchObject({ inputTokens: 26, outputTokens: 12 })
+    const order = events.flatMap((event) =>
+      event.type === 'tool_start' || event.type === 'tool_end'
+        ? [`${event.type}:${event.call.id}`]
+        : [],
+    )
+    expect(order).toEqual(['tool_start:c1', 'tool_start:c2', 'tool_end:c1', 'tool_end:c2'])
+  })
+
+  it('runs the step one call at a time when any call of it may not run beside others', async () => {
+    for (const other of [
+      call('c2', 'look', { name: 'b', alone: true }),
+      call('c2', 'echo', { text: 'b' }),
+      call('c2', 'look', '{not json'),
+      call('c2', 'missing', {}),
+    ]) {
+      const { tool, state } = look()
+      const { run, session } = setup(
+        [
+          {
+            toolCalls: [
+              call('c1', 'look', { name: 'a' }),
+              other,
+              call('c3', 'look', { name: 'c' }),
+            ],
+          },
+          { text: 'done' },
+        ],
+        { tools: new ToolRegistry([tool, echo]) },
+      )
+      await run('go')
+      expect(state.most).toBe(1)
+      expect(toolMessages(session.messages()).map((message) => message.toolCallId)).toEqual([
+        'c1',
+        'c2',
+        'c3',
+      ])
+    }
+  })
+
+  it('asks for their approvals one at a time', async () => {
+    const { tool, state } = look({ ask: true })
+    let asking = 0
+    let most = 0
+    const { run } = setup(
+      [
+        { toolCalls: ['a', 'b', 'c'].map((name) => call(name, 'look', { name })) },
+        { text: 'done' },
+      ],
+      {
+        tools: new ToolRegistry([tool]),
+        permissions: new StaticPermissions('ask'),
+        approver: {
+          async ask() {
+            asking += 1
+            most = Math.max(most, asking)
+            await new Promise((resolve) => setTimeout(resolve, 5))
+            asking -= 1
+            return { decision: 'allow' }
+          },
+        },
+      },
+    )
+    await run('go')
+    expect(most).toBe(1)
+    expect(state.started.sort()).toEqual(['a', 'b', 'c'])
+  })
+
+  it('gives every call a result when the turn is aborted while they run', async () => {
+    const controller = new AbortController()
+    const { tool } = look({
+      wait: () =>
+        new Promise((_resolve, reject) => {
+          controller.signal.addEventListener('abort', () => reject(new Error('stopped')))
+          setTimeout(() => controller.abort(), 5)
+        }),
+    })
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'look', { name: 'a' }), call('c2', 'look', { name: 'b' })] }],
+      { tools: new ToolRegistry([tool]) },
+    )
+    const result = await run('go', controller.signal)
+
+    expect(result.reason).toBe('aborted')
+    expect(toolMessages(session.messages())).toMatchObject([
+      { toolCallId: 'c1', isError: true },
+      { toolCallId: 'c2', isError: true },
+    ])
+  })
+
+  it('fails the turn only after every call of the step has ended when a result cannot be logged', async () => {
+    const second = gate()
+    const { tool, state } = look({
+      wait: async (name) => (name === 'b' ? second.opened : undefined),
+    })
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'look', { name: 'a' }), call('c2', 'look', { name: 'b' })] }],
+      { tools: new ToolRegistry([tool]) },
+    )
+    const append = session.append.bind(session)
+    session.append = async (body) => {
+      if (body.type === 'message' && body.message.role === 'tool') throw new Error('disk full')
+      return append(body)
+    }
+    let failed = false
+    const turn = run('go').catch((error: unknown) => {
+      failed = true
+      return error
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(failed).toBe(false)
+    expect(state.active).toBe(1)
+    second.open()
+    expect(await turn).toMatchObject({ message: 'disk full' })
+    expect(state.active).toBe(0)
+  })
+
+  it('tells a tool the id of the call it runs', async () => {
+    const ids: (string | undefined)[] = []
+    const tool = defineTool({
+      spec: { name: 'who', description: 'x', parameters: { type: 'object' } },
+      parse: (raw) => raw,
+      permissions: () => [],
+      execute: async (_args, ctx) => {
+        ids.push(ctx.toolCallId)
+        return { content: 'ok' }
+      },
+    })
+    const { run } = setup([{ toolCalls: [call('c7', 'who', {})] }, { text: 'done' }], {
+      tools: new ToolRegistry([tool]),
+    })
+    await run('go')
+    expect(ids).toEqual(['c7'])
+  })
+})

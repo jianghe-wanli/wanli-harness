@@ -33,6 +33,12 @@ export interface LoopDeps {
   checkpointer?: Checkpointer
 }
 
+/** What a tool call came to, and how long it ran without the wait for approval. */
+interface Outcome {
+  result: ToolResult
+  durationMs: number
+}
+
 export interface RunOptions {
   signal?: AbortSignal
   onEvent?: (event: AgentEvent) => void
@@ -86,9 +92,6 @@ export async function runTurn(
   let steps = 0
   let text = ''
   let remindedOfEmptyReply = false
-  /** How long the tool call being handled ran; the wait for approval is not part of it. */
-  let executionMs = 0
-
   const finish = (reason: TurnEndReason): TurnResult => {
     emit({ type: 'turn_end', reason })
     return { reason, text, steps, usage }
@@ -159,6 +162,14 @@ export async function runTurn(
     toolsRunning = false
   }
 
+  let queue: Promise<unknown> = Promise.resolve()
+  /** Runs `work` after everything given to it earlier has settled. */
+  const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
+    const done = queue.then(work)
+    queue = done.catch(() => undefined)
+    return done
+  }
+
   await answerUnansweredCalls(session)
   await checkpoint('turnStart')
   await session.append({ type: 'message', message: { role: 'user', content: input } })
@@ -221,16 +232,17 @@ export async function runTurn(
 
     // The output limit may have cut the arguments short; running them could do something unintended.
     const cutOff = response.finishReason === 'length'
-    for (const call of calls) {
-      emit({ type: 'tool_start', call })
-      executionMs = 0
-      const result = signal.aborted
-        ? failure(interrupted(signal))
-        : cutOff
-          ? failure(CUT_OFF)
-          : withHookFeedback(
-              await runToolCall(call).catch((error) => capResult(toolCrash(call)(error), maxChars)),
-            )
+    const handle = async (call: ToolCall): Promise<Outcome> => {
+      if (signal.aborted) return { result: failure(interrupted(signal)), durationMs: 0 }
+      if (cutOff) return { result: failure(CUT_OFF), durationMs: 0 }
+      try {
+        const outcome = await runToolCall(call)
+        return { ...outcome, result: withHookFeedback(outcome.result) }
+      } catch (error) {
+        return { result: capResult(toolCrash(call)(error), maxChars), durationMs: 0 }
+      }
+    }
+    const record = async (call: ToolCall, { result, durationMs }: Outcome): Promise<void> => {
       for (const run of result.hooks ?? []) {
         await session.append({ type: 'hook', run, toolCallId: call.id })
       }
@@ -248,7 +260,28 @@ export async function runTurn(
         usage = addUsage(usage, spend.usage)
         await session.append({ ...spend, type: 'usage', source: 'subagent' })
       }
-      emit({ type: 'tool_end', call, result, durationMs: executionMs })
+      emit({ type: 'tool_end', call, result, durationMs })
+    }
+
+    if (!cutOff && !signal.aborted && runTogether(calls)) {
+      for (const call of calls) emit({ type: 'tool_start', call })
+      const running = calls.map((call) => handle(call))
+      // Results enter the log in the order of the calls, whichever finishes first.
+      try {
+        for (const [index, call] of calls.entries()) {
+          const outcome = await running[index]
+          if (outcome !== undefined) await record(call, outcome)
+        }
+      } catch (error) {
+        // The turn fails, but not while calls of this step still run or wait for an answer.
+        await Promise.all(running)
+        throw error
+      }
+    } else {
+      for (const call of calls) {
+        emit({ type: 'tool_start', call })
+        await record(call, await handle(call))
+      }
     }
     await toolsPause()
 
@@ -257,8 +290,29 @@ export async function runTurn(
   }
   return finish('max_steps')
 
-  async function runToolCall(call: ToolCall): Promise<ToolResult> {
-    const fail = (content: string): ToolResult => capResult(failure(content), maxChars)
+  /**
+   * True when the step has several calls and every one of them says it may
+   * run beside the others. A call that cannot be read keeps the step sequential.
+   */
+  function runTogether(calls: readonly ToolCall[]): boolean {
+    if (calls.length < 2) return false
+    return calls.every((call) => {
+      const tool = deps.tools.get(call.name)
+      if (tool?.concurrent === undefined) return false
+      try {
+        const decoded: unknown = call.arguments.trim() === '' ? {} : JSON.parse(call.arguments)
+        return tool.concurrent(tool.parse(decoded)) === true
+      } catch {
+        return false
+      }
+    })
+  }
+
+  async function runToolCall(call: ToolCall): Promise<Outcome> {
+    const fail = (content: string): Outcome => ({
+      result: capResult(failure(content), maxChars),
+      durationMs: 0,
+    })
     const tool = deps.tools.get(call.name)
     if (tool === undefined) {
       const known = deps.tools
@@ -282,19 +336,25 @@ export async function runTurn(
     if (refusal !== undefined) return fail(refusal)
 
     const approved: PermissionRequest[] = []
-    for (const request of requests) {
-      const outcome = await authorize(request)
-      if (typeof outcome !== 'string') return fail(outcome.denial)
-      if (outcome === 'person') approved.push(request)
-    }
+    // Calls of a step that run together still ask, and checkpoint, one at a time.
+    const denial = await exclusive(async () => {
+      for (const request of requests) {
+        const outcome = await authorize(request)
+        if (typeof outcome !== 'string') return outcome.denial
+        if (outcome === 'person') approved.push(request)
+      }
+      await toolsStart()
+      return undefined
+    })
+    if (denial !== undefined) return fail(denial)
 
-    await toolsStart()
     let result: ToolResult
     const startedAt = Date.now()
     try {
       result = capResult(
         await tool.execute(args, {
           ...toolContext,
+          toolCallId: call.id,
           decide: (request) => deps.permissions.evaluate(request, approved).decision,
           granted: requests,
           emit: (event) => emit({ type: 'subagent', call, event }),
@@ -302,11 +362,12 @@ export async function runTurn(
         maxChars,
       )
     } catch (error) {
-      if (signal.aborted) return fail(interrupted(signal))
-      return fail(`Tool "${call.name}" failed: ${errorMessage(error)}`)
-    } finally {
-      executionMs = Date.now() - startedAt
+      const failed = signal.aborted
+        ? fail(interrupted(signal))
+        : fail(`Tool "${call.name}" failed: ${errorMessage(error)}`)
+      return { ...failed, durationMs: Date.now() - startedAt }
     }
+    const durationMs = Date.now() - startedAt
 
     const notes: string[] = []
     for (const request of requests) {
@@ -318,8 +379,8 @@ export async function runTurn(
         // Context files are advisory; a broken one must not fail the tool call.
       }
     }
-    if (notes.length === 0) return result
-    return { ...result, content: [result.content, ...notes].join('\n\n') }
+    if (notes.length === 0) return { result, durationMs }
+    return { result: { ...result, content: [result.content, ...notes].join('\n\n') }, durationMs }
   }
 
   /** Tells who let the request through, the mode and rules or a person, or why it may not proceed. */

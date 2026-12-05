@@ -4,6 +4,7 @@ import { runTurn, type LoopDeps } from '../core/loop.ts'
 import { defineTool, ToolRegistry } from '../core/tool.ts'
 import type {
   AgentEvent,
+  Approver,
   Compactor,
   ContextLoader,
   PermissionRequest,
@@ -95,6 +96,7 @@ function harness(
     permissions?: StaticPermissions
     compactor?: Compactor
     context?: () => ContextLoader
+    approver?: Approver
   } = {},
 ): Harness {
   const llm = new ScriptedLLM(steps)
@@ -105,12 +107,12 @@ function harness(
   const contexts: ContextLoader[] = []
   const tools = overrides.tools ?? ['read', 'grep', 'glob', 'write', 'bash'].map((n) => fakeTool(n))
   const tool = createTaskTool({
-    config: { enabled: true, maxSteps: 5, maxTurnTokens: 0, ...overrides.config },
+    config: { enabled: true, maxSteps: 5, maxTurnTokens: 0, maxConcurrent: 4, ...overrides.config },
     deps: {
       llm,
       tools: new ToolRegistry(tools),
       permissions,
-      approver,
+      approver: overrides.approver ?? approver,
       compactor: overrides.compactor ?? noCompaction,
     },
     maxToolResultChars: overrides.maxToolResultChars ?? 10_000,
@@ -681,5 +683,309 @@ describe('inside the loop of the main agent', () => {
     )
     expect(turn.reason).toBe('token_budget')
     expect(main.requests).toHaveLength(1)
+  })
+})
+
+describe('explore subagents called in one step', () => {
+  const explore = (name: string): ToolCall =>
+    call('task', { description: `Task ${name}`, prompt: `prompt ${name}`, agent: 'explore' }, name)
+  const general = (name: string): ToolCall =>
+    call('task', { description: `Task ${name}`, prompt: `prompt ${name}` }, name)
+
+  /** Which task a model request of a subagent belongs to, read from its prompt. */
+  const taskOf = (request: { messages: { role: string; content: string }[] }): string =>
+    request.messages.find((message) => message.role === 'user')?.content.replace('prompt ', '') ??
+    ''
+  const asked = (request: { messages: { role: string }[] }): boolean =>
+    request.messages.some((message) => message.role === 'tool')
+
+  /** A subagent model that reads once and then reports; every request goes through `each`. */
+  function reader(count: number, each?: (name: string, second: boolean) => Promise<void>) {
+    const state = { active: 0, most: 0, order: [] as string[] }
+    const step: ScriptedStep = async (request) => {
+      const name = taskOf(request)
+      const second = asked(request)
+      if (!second) {
+        state.order.push(name)
+        state.active += 1
+        state.most = Math.max(state.most, state.active)
+      }
+      await each?.(name, second)
+      if (!second) return { toolCalls: [call('read', {}, `read-${name}`)] }
+      state.active -= 1
+      return { text: `report ${name}` }
+    }
+    return { steps: Array.from({ length: count * 2 }, () => step), state }
+  }
+
+  async function turn(h: Harness, calls: ToolCall[], options: { signal?: AbortSignal } = {}) {
+    const session = new MemorySession({ id: 'main', cwd: '/work/project' })
+    const events: AgentEvent[] = []
+    const result = await runTurn(
+      {
+        llm: new ScriptedLLM([{ toolCalls: calls }, { text: 'done' }]),
+        tools: new ToolRegistry([h.tool]),
+        permissions: h.permissions,
+        approver: h.approver,
+        context: noContext,
+        compactor: noCompaction,
+        limits: { maxSteps: 10, maxTurnTokens: 0, maxToolResultChars: 10_000 },
+      },
+      session,
+      'go',
+      {
+        onEvent: (event) => events.push(event),
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      },
+    )
+    const results = session
+      .messages()
+      .flatMap((message) => (message.role === 'tool' ? [message] : []))
+    return { session, events, result, results }
+  }
+
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 2))
+
+  it('runs them at the same time and returns the reports in the order of the calls', async () => {
+    let bDone = (): void => {}
+    const afterB = new Promise<void>((resolve) => {
+      bDone = resolve
+    })
+    // The first subagent reports only after the second has: one after another would never finish.
+    const { steps, state } = reader(2, async (name, second) => {
+      if (!second) return
+      if (name === 'a') await afterB
+      else bDone()
+    })
+    const h = harness(steps)
+    const { results, session, result } = await turn(h, [explore('a'), explore('b')])
+
+    expect(state.most).toBe(2)
+    expect(results).toMatchObject([
+      { toolCallId: 'a', content: 'report a' },
+      { toolCallId: 'b', content: 'report b' },
+    ])
+    const spent = session
+      .events()
+      .filter((event) => event.type === 'usage' && event.source === 'subagent')
+    expect(spent).toMatchObject([
+      { usage: { inputTokens: 20, outputTokens: 10 } },
+      { usage: { inputTokens: 20, outputTokens: 10 } },
+    ])
+    expect(result.usage).toMatchObject({ inputTokens: 60, outputTokens: 30 })
+    expect(h.store.created.map((child) => child.meta.parentId)).toEqual(['main', 'main'])
+  })
+
+  it('keeps what each subagent saw in its own session', async () => {
+    const { steps } = reader(2, tick)
+    const h = harness(steps)
+    await turn(h, [explore('a'), explore('b')])
+
+    for (const child of h.store.created) {
+      const messages = child.messages()
+      const name = taskOf({ messages })
+      expect(messages.map((message) => message.role)).toEqual([
+        'system',
+        'user',
+        'assistant',
+        'tool',
+        'assistant',
+      ])
+      expect(messages.at(-1)).toMatchObject({ content: `report ${name}` })
+      expect(messages[3]).toMatchObject({ toolCallId: `read-${name}` })
+    }
+  })
+
+  it('names the call each nested event belongs to', async () => {
+    const { steps } = reader(2, tick)
+    const h = harness(steps)
+    const { events } = await turn(h, [explore('a'), explore('b')])
+
+    for (const name of ['a', 'b']) {
+      const own = events.flatMap((event) =>
+        event.type === 'subagent' && event.call.id === name ? [event.event] : [],
+      )
+      expect(own.at(-1)).toEqual({ type: 'turn_end', reason: 'done' })
+      expect(own).toContainEqual(
+        expect.objectContaining({ type: 'tool_end', call: call('read', {}, `read-${name}`) }),
+      )
+    }
+  })
+
+  it('runs them one after another when a general subagent is among them', async () => {
+    const { steps, state } = reader(3, tick)
+    const h = harness(steps)
+    const { results } = await turn(h, [explore('a'), general('b'), explore('c')])
+
+    expect(state.most).toBe(1)
+    expect(state.order).toEqual(['a', 'b', 'c'])
+    expect(results.map((message) => message.content)).toEqual(['report a', 'report b', 'report c'])
+  })
+
+  it('runs no more at a time than the configured number', async () => {
+    const { steps, state } = reader(5, tick)
+    const h = harness(steps, { config: { maxConcurrent: 2 } })
+    const { results } = await turn(h, ['a', 'b', 'c', 'd', 'e'].map(explore))
+
+    expect(state.most).toBe(2)
+    expect(results.map((message) => message.content)).toEqual(
+      ['a', 'b', 'c', 'd', 'e'].map((name) => `report ${name}`),
+    )
+  })
+
+  it.each([1, 0, -3, Number.NaN, Number.POSITIVE_INFINITY])(
+    'runs them one after another when the configured number is %s',
+    async (maxConcurrent) => {
+      const { steps, state } = reader(3, tick)
+      const h = harness(steps, { config: { maxConcurrent } })
+      await turn(h, ['a', 'b', 'c'].map(explore))
+
+      expect(state.most).toBe(1)
+      expect(state.order).toEqual(['a', 'b', 'c'])
+    },
+  )
+
+  it('tells the model how many run at once, and nothing of it when it is one', () => {
+    expect(harness([]).tool.spec.description).toContain('up to 4 run at once')
+    expect(harness([], { config: { maxConcurrent: 1 } }).tool.spec.description).not.toContain(
+      'at once',
+    )
+  })
+
+  const outside = (ctx: ToolContext): PermissionRequest[] => [
+    { kind: 'read', tool: 'read', path: `/outside/${ctx.sessionId}` },
+  ]
+
+  it('asks for approvals one at a time and says which call each comes from', async () => {
+    const { steps } = reader(3)
+    let asking = 0
+    let most = 0
+    const origins: (string | undefined)[] = []
+    const approver: Approver = {
+      async ask(_request, _verdict, _signal, origin) {
+        asking += 1
+        most = Math.max(most, asking)
+        origins.push(origin?.toolCallId)
+        await tick()
+        asking -= 1
+        return { decision: 'allow' }
+      },
+    }
+    const h = harness(steps, {
+      approver,
+      tools: [fakeTool('read', { requests: outside })],
+      permissions: new StaticPermissions('ask'),
+    })
+    const { results } = await turn(h, ['a', 'b', 'c'].map(explore), {})
+
+    expect(most).toBe(1)
+    expect([...origins].sort()).toEqual(['a', 'b', 'c'])
+    expect(results.every((message) => message.isError !== true)).toBe(true)
+    for (const child of h.store.created) {
+      expect(child.events().filter((event) => event.type === 'permission')).toHaveLength(1)
+    }
+  })
+
+  it('does not ask again for what an answer remembered meanwhile already settles', async () => {
+    const { steps } = reader(2)
+    let remembered = false
+    const permissions = new StaticPermissions(() =>
+      remembered
+        ? { decision: 'allow', reason: 'remembered', answered: true }
+        : { decision: 'ask', reason: 'outside the project' },
+    )
+    permissions.remember = async () => {
+      remembered = true
+    }
+    const read = fakeTool('read', {
+      requests: () => [{ kind: 'read', tool: 'read', path: '/outside/shared' }],
+    })
+    let asked = 0
+    const approver: Approver = {
+      async ask() {
+        asked += 1
+        await tick()
+        return { decision: 'allow', remember: 'session' }
+      },
+    }
+    const h = harness(steps, {
+      approver,
+      tools: [read],
+      permissions,
+    })
+    await turn(h, [explore('a'), explore('b')], {})
+
+    expect(asked).toBe(1)
+    expect(read.contexts).toHaveLength(2)
+  })
+
+  it('stops all of them on abort and gives every call a result', async () => {
+    const controller = new AbortController()
+    const { steps } = reader(3, async (name) => {
+      if (name === 'b') controller.abort()
+      await tick()
+    })
+    const h = harness(steps, { config: { maxConcurrent: 2 } })
+    const { result, results } = await turn(h, ['a', 'b', 'c'].map(explore), {
+      signal: controller.signal,
+    })
+
+    expect(result.reason).toBe('aborted')
+    expect(results.map((message) => message.toolCallId)).toEqual(['a', 'b', 'c'])
+    expect(results.every((message) => message.isError === true)).toBe(true)
+    // The third was waiting for a free place and never started.
+    expect(h.store.created).toHaveLength(2)
+    expect(results[2]?.content).toContain('not started')
+  })
+
+  it('withdraws approvals still waiting when the turn is aborted', async () => {
+    const controller = new AbortController()
+    const { steps } = reader(2)
+    let asked = 0
+    const approver: Approver = {
+      ask(_request, _verdict, signal) {
+        asked += 1
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('cancelled')))
+          setTimeout(() => controller.abort(), 2)
+        })
+      },
+    }
+    const h = harness(steps, {
+      approver,
+      tools: [fakeTool('read', { requests: outside })],
+      permissions: new StaticPermissions('ask'),
+    })
+    const { results } = await turn(h, [explore('a'), explore('b')], {
+      signal: controller.signal,
+    })
+
+    expect(asked).toBe(1)
+    expect(results).toMatchObject([{ isError: true }, { isError: true }])
+  })
+})
+
+describe('the explore agent', () => {
+  it('is refused anything but reading, whatever its tools ask for', async () => {
+    const read = fakeTool('read', {
+      requests: (ctx) => [{ kind: 'exec', tool: 'read', command: 'rm -rf .', cwd: ctx.cwd }],
+    })
+    const h = harness([{ toolCalls: [call('read')] }, { text: 'could not' }], {
+      tools: [read],
+      permissions: new StaticPermissions('allow'),
+    })
+    await h.run({ ...TASK, agent: 'explore' })
+
+    expect(read.contexts).toHaveLength(0)
+    expect(h.approver.asked).toHaveLength(0)
+    const tool = h.store.created[0]!.messages().find((message) => message.role === 'tool')
+    expect(tool).toMatchObject({ isError: true })
+    expect(tool?.content).toContain('can only read')
+  })
+
+  it('may run beside others; the general agent may not', () => {
+    const h = harness([])
+    expect(h.tool.concurrent?.(h.tool.parse({ ...TASK, agent: 'explore' }))).toBe(true)
+    expect(h.tool.concurrent?.(h.tool.parse(TASK))).toBe(false)
   })
 })

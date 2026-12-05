@@ -15,6 +15,7 @@ import {
 } from '../core/protocol.ts'
 import type {
   ApprovalAnswer,
+  ApprovalOrigin,
   Approver,
   PermissionRequest,
   PermissionVerdict,
@@ -95,7 +96,9 @@ export class ProtocolServer {
 
   constructor(options: ProtocolServerOptions) {
     this.#options = options
-    this.#approver = { ask: (request, verdict, signal) => this.#ask(request, verdict, signal) }
+    this.#approver = {
+      ask: (request, verdict, signal, origin) => this.#ask(request, verdict, signal, origin),
+    }
   }
 
   /** Serves until the input ends or a signal arrives; resolves with the exit code after cleaning up. */
@@ -544,6 +547,7 @@ export class ProtocolServer {
     request: PermissionRequest,
     verdict: PermissionVerdict,
     signal: AbortSignal,
+    origin?: ApprovalOrigin,
   ): Promise<ApprovalAnswer> {
     return new Promise<ApprovalAnswer>((resolveAsk) => {
       // Nobody is there to answer: that is a denial, never an approval.
@@ -562,7 +566,11 @@ export class ProtocolServer {
       this.#pending.set(id, settle)
       signal.addEventListener('abort', onAbort, { once: true })
       this.#flushAppended()
-      this.#write({ id, method: 'approval/ask', params: { request, verdict } })
+      this.#write({
+        id,
+        method: 'approval/ask',
+        params: { request, verdict, ...(origin !== undefined ? { origin } : {}) },
+      })
     })
   }
 
