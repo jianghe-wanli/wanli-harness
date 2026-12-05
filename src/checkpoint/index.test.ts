@@ -1150,6 +1150,24 @@ describe('revert', () => {
     expect(ws.exists('b.txt')).toBe(false)
   })
 
+  it('refuses when a later file the turn also edited is in the way of files to put back', async () => {
+    ws.write('d/x.txt', 'x')
+    const checkpointer = ws.checkpointer()
+    const first = (await checkpointer.save()) as string
+    ws.remove('d')
+    const second = (await checkpointer.save()) as string
+    // Made by somebody else between two tool batches of the turn, then edited by the turn.
+    ws.write('d', 'theirs')
+    const third = (await checkpointer.save()) as string
+    ws.write('d', 'theirs, edited by the turn')
+
+    const error = await failure(checkpointer.revert([{ from: first, to: second }, { from: third }]))
+
+    expect(error.code).toBe('checkpoint_failed')
+    expect(error.message).toMatch(/d was made after the turn and is in the way/)
+    expect(ws.read('d')).toBe('theirs, edited by the turn')
+  })
+
   it('refuses, changing nothing, when a later file is in the way of one to put back', async () => {
     ws.write('a', 'file')
     ws.write('d/x.txt', 'x')

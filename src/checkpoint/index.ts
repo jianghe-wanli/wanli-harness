@@ -579,7 +579,10 @@ export function createCheckpointer(options: CheckpointerOptions): Checkpointer {
         await rm(`${indexFile}.lock`, { force: true }).catch(() => undefined)
       }
       // Git makes room for a file by dropping what lies below its name, and the other way round.
-      const dropped = (await raw(current, tree)).find((change) => !result.has(change.path))
+      const dropped = (await raw(current, tree)).find((change) => {
+        const planned = result.get(change.path)
+        return planned === undefined || !sameEntry(change.new, planned)
+      })
       if (dropped !== undefined) {
         throw failed(
           `Cannot undo: ${display(dropped.path)} was made after the turn and is in the way of a file to put back. Move it away and undo again.`,
