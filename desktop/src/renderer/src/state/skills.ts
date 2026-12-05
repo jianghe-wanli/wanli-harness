@@ -54,7 +54,9 @@ export function slashOptions(
         },
       })),
   ]
-  return options.filter((option) => option.cmd.startsWith(text))
+  const matching = options.filter((option) => option.cmd.startsWith(text))
+  // A name typed in full comes first, so Enter runs it and not a longer command it begins.
+  return [...matching.filter((o) => o.cmd === text), ...matching.filter((o) => o.cmd !== text)]
 }
 
 const SKILL_HEADER =

@@ -101,3 +101,11 @@ test('only a message that begins with the typed command and the header is a skil
   const quoted = 'see\n\n[Skill "x" run by the user as a command. y]\n\nbody'
   expect(splitSkillCommand(quoted)).toEqual({ text: quoted })
 })
+
+test('a skill name typed in full comes before a longer command it begins', () => {
+  const comp = [
+    { name: 'comp', description: 'c', scope: 'user' as const, path: '/s/comp/SKILL.md' },
+  ]
+  expect(slashOptions('/comp', comp).map((o) => o.cmd)).toEqual(['/comp', '/compact'])
+  expect(slashOptions('/co', comp).map((o) => o.cmd)).toEqual(['/compact', '/comp'])
+})

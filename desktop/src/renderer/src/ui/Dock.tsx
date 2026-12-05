@@ -153,6 +153,11 @@ function Composer(props: {
   const area = useRef<HTMLTextAreaElement>(null)
   const [pick, setPick] = useState(0)
   const matches = slashOptions(text, app.skills[props.draftKey] ?? [])
+  useEffect(() => setPick(0), [text])
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    list.current?.querySelector('.opt.on')?.scrollIntoView?.({ block: 'nearest' })
+  }, [pick, matches.length])
   // Skills are files: read them again each time a command is begun.
   const slashing = text === '/'
   useEffect(() => {
@@ -210,7 +215,7 @@ function Composer(props: {
       // Enter on a skill typed in full runs it; on a partial name it completes it.
       if (picked === undefined || picked.cmd === text) submit(text)
       else choose(picked)
-    } else if (e.key === 'Tab' && matches.length > 0) {
+    } else if (e.key === 'Tab' && !e.shiftKey && matches.length > 0) {
       e.preventDefault()
       const picked = matches[pick % matches.length]
       if (picked) store.setDraft(props.draftKey, `${picked.cmd} `)
@@ -222,7 +227,7 @@ function Composer(props: {
   return (
     <div className="comp" style={{ position: 'relative' }}>
       {matches.length > 0 && (
-        <div className="slash" role="listbox">
+        <div className="slash" role="listbox" ref={list}>
           {matches.map((s, i) => (
             <button
               type="button"
