@@ -335,7 +335,7 @@ describe('session/fork with the real app', () => {
       expect(result.session.meta.parentId).toBe(sourceId)
       const fork = await readFile(logPath(result.session.meta.id), 'utf8')
       expect(fork).toContain('first done')
-      expect(fork).not.toContain('second')
+      expect(fork).not.toContain('"content":"second"')
       server.disconnect()
       await server.exit
     } finally {

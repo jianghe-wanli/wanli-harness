@@ -22,8 +22,11 @@ export interface Transport {
   send(message: JsonRpcMessage, signal?: AbortSignal): Promise<void>
   /** Set by the client: called for every message the server sends. */
   onMessage: (message: unknown) => void
-  /** Set by the client: called once when the server can no longer be reached. */
-  onClose: (reason: string) => void
+  /**
+   * Set by the client: called once when the server can no longer be reached.
+   * `refused` is the id of a request the server turned down without acting on it.
+   */
+  onClose: (reason: string, refused?: JsonRpcId) => void
   /** Ends the connection and whatever runs behind it. Safe to call twice. */
   close(): Promise<void>
   /** Told once the protocol version is agreed, for transports that must repeat it. */
@@ -51,6 +54,8 @@ export interface RpcClientOptions {
   sendTimeoutMs: number
   /** Blanks out secrets in text a server supplied, before it is shortened. */
   redact: (text: string) => string
+  /** Called for every notification the server sends. */
+  onNotification?: (method: string) => void
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -73,7 +78,7 @@ export class RpcClient {
     this.#transport = transport
     this.#options = options
     transport.onMessage = (message) => this.#receive(message)
-    transport.onClose = (reason) => this.#closeWith(reason)
+    transport.onClose = (reason, refused) => this.#closeWith(reason, refused)
   }
 
   /** Why the server can no longer be reached, or `undefined` while it can. */
@@ -84,7 +89,7 @@ export class RpcClient {
   /** Sends a request and resolves with its result. Rejects with an `McpError`. */
   request(method: string, params: unknown, options: RequestOptions): Promise<unknown> {
     if (this.#closed !== undefined) {
-      return Promise.reject(new McpError('mcp_disconnected', this.#closed))
+      return Promise.reject(new McpError('mcp_disconnected', this.#closed).asUnsent())
     }
     if (options.signal?.aborted === true) {
       return Promise.reject(new McpError('mcp_aborted', 'cancelled before it was sent'))
@@ -174,6 +179,7 @@ export class RpcClient {
     const { id } = message
     if (typeof message.method === 'string') {
       if (typeof id === 'string' || typeof id === 'number') this.#answer(id, message.method)
+      else if (id === undefined) this.#options.onNotification?.(message.method)
       return
     }
     if (typeof id !== 'number') return
@@ -203,11 +209,12 @@ export class RpcClient {
     this.#send(reply, 'a reply', this.#options.sendTimeoutMs).catch(() => undefined)
   }
 
-  #closeWith(reason: string): void {
+  #closeWith(reason: string, refused?: JsonRpcId): void {
     if (this.#closed !== undefined) return
     this.#closed = reason
-    for (const pending of [...this.#pending.values()]) {
-      pending.reject(new McpError('mcp_disconnected', reason))
+    for (const [id, pending] of [...this.#pending]) {
+      const error = new McpError('mcp_disconnected', reason)
+      pending.reject(id === refused ? error.asUnsent() : error)
     }
   }
 }

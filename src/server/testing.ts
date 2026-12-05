@@ -104,6 +104,8 @@ export interface FakeAppSpec {
     { active: boolean; backend: string; reason?: string; networkUnavailable?: string } | Error
   warnings?: string[]
   mcp?: McpServerStatus[]
+  /** What `reconnectMcp` turns the status into; it is left as it is when absent. */
+  reconnectMcp?: (server: string | undefined) => McpServerStatus[]
   /** Makes `createApp` fail this many times before it works. */
   createErrors?: Error[]
   config?: (config: Config) => void
@@ -222,6 +224,10 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         },
         undo: async (session) => spec.undo?.(session),
         mcpStatus: () => spec.mcp ?? [],
+        async reconnectMcp(server) {
+          if (spec.reconnectMcp !== undefined) spec.mcp = spec.reconnectMcp(server)
+          return spec.mcp ?? []
+        },
         async close() {
           world.appClosed += 1
           if (spec.closeError !== undefined) throw spec.closeError

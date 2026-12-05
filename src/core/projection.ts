@@ -1,4 +1,4 @@
-import type { Message, SessionEvent } from './types.ts'
+import type { Message, SessionEvent, ToolSpec } from './types.ts'
 
 export const COMPACTION_SUMMARY_PREFIX =
   'Earlier conversation was compacted. Summary of everything before this point:\n\n'
@@ -40,4 +40,31 @@ export function projectMessages(events: readonly SessionEvent[]): Message[] {
     }
   }
   return messages
+}
+
+/**
+ * The single definition of the tool list the model is given for a session
+ * log: the `tools` events applied in order. A changed tool keeps its place, a
+ * new one goes last.
+ */
+export function projectTools(events: readonly SessionEvent[]): ToolSpec[] {
+  const tools = new Map<string, ToolSpec>()
+  for (const event of events) {
+    if (event.type !== 'tools') continue
+    for (const name of event.removed) tools.delete(name)
+    for (const spec of event.added) tools.set(spec.name, spec)
+  }
+  return [...tools.values()]
+}
+
+/** What a `tools` event must say to turn `recorded` into `current`, or `undefined` when they agree. */
+export function diffTools(
+  recorded: readonly ToolSpec[],
+  current: readonly ToolSpec[],
+): { added: ToolSpec[]; removed: string[] } | undefined {
+  const before = new Map(recorded.map((spec) => [spec.name, JSON.stringify(spec)]))
+  const names = new Set(current.map((spec) => spec.name))
+  const added = current.filter((spec) => before.get(spec.name) !== JSON.stringify(spec))
+  const removed = recorded.map((spec) => spec.name).filter((name) => !names.has(name))
+  return added.length === 0 && removed.length === 0 ? undefined : { added, removed }
 }

@@ -786,3 +786,23 @@ test('a session is not reopened in the other engine, which keeps its own session
   expect(store.state.plans['s-discount']).toBeUndefined()
   expect(control.calls.filter((c) => c.method === 'connect')).toHaveLength(connects)
 })
+
+test('retrying a failed MCP server reconnects it in place: the session stays open', async () => {
+  const { store, control } = await open()
+  const mcp = () => store.current()?.state.info.mcp.map((server) => [server.name, server.state])
+  expect(mcp()).toEqual([
+    ['everything', 'connected'],
+    ['remote', 'failed'],
+  ])
+  const connection = store.current()?.connectionId
+
+  await store.reconnectMcp('remote')
+  expect(mcp()).toEqual([
+    ['everything', 'connected'],
+    ['remote', 'connected'],
+  ])
+  expect(store.current()?.connectionId).toBe(connection)
+  expect(control.calls.filter((call) => call.method === 'mcp/reconnect')).toEqual([
+    { method: 'mcp/reconnect', params: { server: 'remote' } },
+  ])
+})

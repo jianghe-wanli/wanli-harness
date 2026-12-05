@@ -3,7 +3,7 @@
  * where the argument is a JSON scenario (see `Scenario`).
  */
 import { spawn } from 'node:child_process'
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 interface Scenario {
@@ -28,6 +28,14 @@ interface Scenario {
   stderr?: string
   /** Printed to stdout before anything else; not JSON. */
   noise?: string
+  /** A line is appended here each time the server starts; needed by the two fields below. */
+  startsFile?: string
+  /** Tool pages of the n-th start (the last entry serves every later start); replaces `pages`. */
+  pagesByStart?: unknown[][][]
+  /** Starts, counted from 1, that exit when asked to initialize. */
+  failStarts?: number[]
+  /** Tool pages once the `change_tools` tool was called, announced with `list_changed`. */
+  pagesAfterChange?: unknown[][]
 }
 
 const scenario = JSON.parse(process.argv[2] ?? '{}') as Scenario
@@ -49,15 +57,22 @@ if (scenario.ignoreStdinEnd === true || scenario.ignoreSigterm === true) {
   setInterval(() => undefined, 1000)
 }
 
-const pages = scenario.pages ?? [
-  [
-    {
-      name: 'echo',
-      description: 'Returns its arguments.',
-      inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
-    },
-  ],
-]
+let start = 1
+if (scenario.startsFile !== undefined) {
+  appendFileSync(scenario.startsFile, `${process.pid}\n`)
+  start = readFileSync(scenario.startsFile, 'utf8').split('\n').filter(Boolean).length
+}
+const byStart = scenario.pagesByStart
+let pages = (byStart === undefined ? undefined : byStart[Math.min(start, byStart.length) - 1]) ??
+  scenario.pages ?? [
+    [
+      {
+        name: 'echo',
+        description: 'Returns its arguments.',
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+      },
+    ],
+  ]
 const waitingForPong = new Map<number, unknown>()
 let nextRequestId = 1000
 
@@ -71,6 +86,10 @@ function callTool(id: unknown, name: unknown, args: Record<string, unknown>): vo
       return reply(id, text(process.cwd()))
     case 'hang':
       return
+    case 'change_tools':
+      pages = scenario.pagesAfterChange ?? pages
+      send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+      return reply(id, text('changed'))
     case 'crash':
       process.stderr.write('fatal: the fake server crashed\n')
       return process.exit(3)
@@ -109,6 +128,7 @@ lines.on('line', (line) => {
   if (method === 'initialize') {
     if (scenario.initialize === 'hang') return
     if (scenario.initialize === 'exit') return process.exit(7)
+    if (scenario.failStarts?.includes(start) === true) return process.exit(8)
     if (scenario.initialize === 'garbage') return reply(id, { hello: 'world' })
     if (scenario.initialize === 'error') {
       return send({

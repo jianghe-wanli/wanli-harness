@@ -16,6 +16,7 @@ const THEMES = ['system', 'light', 'dark'] as const
 const MAX_INPUT_CHARS = 2_000_000
 const MAX_FEEDBACK_CHARS = 20_000
 const MAX_KEY_CHARS = 4096
+const MAX_SERVER_NAME_CHARS = 200
 const MAX_MEMORY_CHARS = 256 * 1024
 const TOPIC_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
 
@@ -189,6 +190,15 @@ export function checkRequest(
           ...(restoreFiles !== undefined ? { restoreFiles } : {}),
         },
       }
+    }
+    case 'mcp/reconnect': {
+      onlyKeys(raw, ['server'], 'parameters')
+      const { server } = raw
+      if (server === undefined) return { method, params: {} }
+      if (typeof server !== 'string' || server === '' || server.length > MAX_SERVER_NAME_CHARS) {
+        throw invalid('parameters')
+      }
+      return { method, params: { server } }
     }
     case 'turn/abort':
     case 'session/undo':

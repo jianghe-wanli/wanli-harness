@@ -1,6 +1,6 @@
 import { errorMessage } from '../core/errors.ts'
 import { McpError, oneLine } from './errors.ts'
-import type { JsonRpcMessage, Transport } from './jsonrpc.ts'
+import type { JsonRpcId, JsonRpcMessage, Transport } from './jsonrpc.ts'
 
 export interface HttpOptions {
   url: string
@@ -48,7 +48,7 @@ async function readText(response: Response, max: number): Promise<string> {
 /** Streamable HTTP: every message is a POST; the answer is a JSON body or an SSE stream. */
 export class HttpTransport implements Transport {
   onMessage: (message: unknown) => void = () => {}
-  onClose: (reason: string) => void = () => {}
+  onClose: (reason: string, refused?: JsonRpcId) => void = () => {}
 
   readonly #options: HttpOptions
   readonly #headers: Array<[string, string]> = []
@@ -90,7 +90,9 @@ export class HttpTransport implements Transport {
   }
 
   async send(message: JsonRpcMessage, signal?: AbortSignal): Promise<void> {
-    if (this.#closed !== undefined) throw new McpError('mcp_disconnected', this.#closed)
+    if (this.#closed !== undefined) {
+      throw new McpError('mcp_disconnected', this.#closed).asUnsent()
+    }
     const isRequest = message.method !== undefined && message.id !== undefined
     const sentSession = this.#sessionId
 
@@ -126,8 +128,9 @@ export class HttpTransport implements Transport {
     if (response.status === 404 && sentSession !== undefined) {
       await response.body?.cancel().catch(() => undefined)
       const reason = 'the server ended the session (HTTP 404)'
-      this.#fail(reason)
-      throw new McpError('mcp_disconnected', reason)
+      // The server turned this message down for its session id: it did not act on it.
+      this.#fail(reason, message.id)
+      throw new McpError('mcp_disconnected', reason).asUnsent()
     }
     if (!response.ok) throw new McpError('mcp_transport', await this.#describeFailure(response))
 
@@ -201,10 +204,10 @@ export class HttpTransport implements Transport {
     }
   }
 
-  #fail(reason: string): void {
+  #fail(reason: string, refused?: JsonRpcId): void {
     if (this.#closed !== undefined) return
     this.#closed = reason
-    this.onClose(reason)
+    this.onClose(reason, refused)
   }
 
   /** Configured headers first, so they cannot replace the ones the protocol needs. */

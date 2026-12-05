@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { HarnessError } from '../core/errors.ts'
 import type { ServerInfo, SessionSummary } from '../core/protocol.ts'
-import type { SessionEvent, TurnResult } from '../core/types.ts'
+import type { McpServerStatus, SessionEvent, TurnResult } from '../core/types.ts'
 import { MAX_LINE_BYTES } from './server.ts'
 import { CWD, call, fakeWorld, hang, startServer, type Harness, type Line } from './testing.ts'
 
@@ -146,6 +146,63 @@ describe('initialize', () => {
     })
     expect((await server.failure('status/get', {})).code).toBe('not_initialized')
     await server.request('initialize', INIT)
+    await finish(server)
+  })
+})
+
+describe('mcp/reconnect', () => {
+  const down: McpServerStatus[] = [
+    { name: 'files', state: 'failed', tools: ['mcp__files__search'], error: 'disconnected' },
+    { name: 'tracker', state: 'failed', tools: [], error: 'spawn ENOENT' },
+  ]
+
+  it('reconnects the named server, or all of them, and answers with the status afterwards', async () => {
+    const asked: Array<string | undefined> = []
+    const world = fakeWorld({
+      mcp: down,
+      reconnectMcp: (server) => {
+        asked.push(server)
+        return down.map((entry) =>
+          server === undefined || entry.name === server
+            ? { name: entry.name, state: 'connected', tools: [`mcp__${entry.name}__search`] }
+            : entry,
+        )
+      },
+    })
+    const server = startServer(world)
+    await server.request('initialize', INIT)
+    expect(await server.request('mcp/reconnect', { server: 'files' })).toMatchObject({
+      mcp: [
+        { name: 'files', state: 'connected', tools: ['mcp__files__search'] },
+        { name: 'tracker', state: 'failed' },
+      ],
+      warnings: [],
+    })
+    expect(await server.request('mcp/reconnect', {})).toMatchObject({
+      mcp: [{ state: 'connected' }, { state: 'connected' }],
+    })
+    expect(asked).toEqual(['files', undefined])
+    expect(await server.request('status/get', {})).toMatchObject({
+      mcp: [{ state: 'connected' }, { state: 'connected' }],
+    })
+    await finish(server)
+  })
+
+  it('refuses a server that is not configured, and a name that is not text', async () => {
+    const asked: unknown[] = []
+    const world = fakeWorld({
+      mcp: down,
+      reconnectMcp: (server) => {
+        asked.push(server)
+        return down
+      },
+    })
+    const server = startServer(world)
+    expect((await server.failure('mcp/reconnect', {})).code).toBe('not_initialized')
+    await server.request('initialize', INIT)
+    expect((await server.failure('mcp/reconnect', { server: 'nope' })).code).toBe('invalid_params')
+    expect((await server.failure('mcp/reconnect', { server: 7 })).code).toBe('invalid_params')
+    expect(asked).toEqual([])
     await finish(server)
   })
 })

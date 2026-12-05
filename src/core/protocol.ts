@@ -196,6 +196,18 @@ export interface ClientMethods {
     result: Pick<ServerInfo, 'sandbox' | 'mcp' | 'warnings'>
   }
   /**
+   * Asked for by the user: reconnects the MCP servers that are not connected
+   * and reads the tool list of the connected ones again, for all of them or
+   * only `server`. May be sent while a turn runs; needs no open session. A
+   * server that still fails is reported in `mcp`, not as an error. A changed
+   * tool list reaches a session as a `tools` event before its next model
+   * request.
+   */
+  'mcp/reconnect': {
+    params: { server?: string }
+    result: Pick<ServerInfo, 'mcp' | 'warnings'>
+  }
+  /**
    * The `memory/*` requests are the user's own view of long-term memory, as
    * `/memory` is in the command line: they need no open session, may be sent
    * while a turn runs, ask for no approval and append nothing to any session.

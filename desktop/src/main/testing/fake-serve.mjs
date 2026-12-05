@@ -122,6 +122,8 @@ function memory(method, params) {
     'ifRevision' in params &&
     params.ifRevision !== (current === undefined ? null : revisionOf(current))
   switch (method) {
+    case 'mcp/reconnect':
+      return { mcp: [], warnings: [] }
     case 'memory/list':
       return {
         scopes: ['user', 'project'].map((scope) => ({

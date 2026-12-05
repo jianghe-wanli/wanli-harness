@@ -36,6 +36,11 @@ export class ToolRegistry {
     this.#tools.set(tool.spec.name, tool)
   }
 
+  /** Takes a tool out, for tools whose source can withdraw them (MCP). False when there was none. */
+  unregister(name: string): boolean {
+    return this.#tools.delete(name)
+  }
+
   get(name: string): Tool | undefined {
     return this.#tools.get(name)
   }

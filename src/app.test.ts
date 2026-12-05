@@ -302,6 +302,94 @@ describe('start-up', () => {
   })
 })
 
+describe('MCP servers', () => {
+  const page = (...names: string[]): unknown[][] => [
+    names.map((name) => ({ name, description: `Does ${name}.`, inputSchema: { type: 'object' } })),
+  ]
+  const call = (id: string, name: string): ScriptedStep => ({
+    toolCalls: [{ id, name, arguments: '{}' }],
+  })
+
+  async function configure(scenario: Record<string, unknown>): Promise<void> {
+    await writeFile(
+      join(root, 'home', 'config.yaml'),
+      JSON.stringify({
+        mcp: {
+          servers: {
+            fake: {
+              command: process.execPath,
+              args: [
+                FAKE_MCP_SERVER,
+                JSON.stringify({ startsFile: join(root, 'starts'), ...scenario }),
+              ],
+            },
+          },
+        },
+      }),
+    )
+  }
+
+  it('keeps the tools, the warnings and the session log in step with a server that comes back changed', async () => {
+    await configure({ pagesByStart: [page('crash', 'cwd'), page('crash', 'echo')] })
+    const app = await createApp(
+      options([
+        call('c1', 'mcp__fake__crash'),
+        { text: 'it crashed' },
+        call('c2', 'mcp__fake__echo'),
+        { text: 'done' },
+      ]),
+    )
+    const mcpNames = (): string[] =>
+      app.tools
+        .specs()
+        .map((spec) => spec.name)
+        .filter((name) => name.startsWith('mcp__'))
+    expect(mcpNames()).toEqual(['mcp__fake__crash', 'mcp__fake__cwd'])
+    expect(app.warnings).toEqual([])
+
+    const session = await app.newSession()
+    await app.run(session, 'crash it')
+    expect(app.mcpStatus()[0]?.state).toBe('failed')
+
+    expect(await app.reconnectMcp('fake')).toEqual([
+      { name: 'fake', state: 'connected', tools: ['mcp__fake__crash', 'mcp__fake__echo'] },
+    ])
+    expect(mcpNames()).toEqual(['mcp__fake__crash', 'mcp__fake__echo'])
+    expect(app.warnings).toEqual([])
+
+    await app.run(session, 'now echo')
+    const changes = session.events().flatMap((event) =>
+      event.type === 'tools'
+        ? [
+            {
+              added: event.added.map((spec) => spec.name).filter((n) => n.startsWith('mcp__')),
+              removed: event.removed,
+            },
+          ]
+        : [],
+    )
+    expect(changes).toEqual([
+      { added: ['mcp__fake__crash', 'mcp__fake__cwd'], removed: [] },
+      { added: ['mcp__fake__echo'], removed: ['mcp__fake__cwd'] },
+    ])
+    expect(session.messages().at(-2)).toMatchObject({ role: 'tool', content: '{}' })
+    await session.close()
+    await app.close()
+  })
+
+  it('drops the warning about a server that failed at start-up once the user had it reconnected', async () => {
+    await configure({ pages: page('echo'), failStarts: [1] })
+    const app = await createApp(options([]))
+    expect(app.warnings.join('\n')).toContain('MCP server "fake" is not available')
+    expect(app.tools.get('mcp__fake__echo')).toBeUndefined()
+
+    await app.reconnectMcp()
+    expect(app.warnings).toEqual([])
+    expect(app.tools.get('mcp__fake__echo')).toBeDefined()
+    await app.close()
+  })
+})
+
 describe('long-term memory', () => {
   const memoryCall = (id: string, args: unknown): ScriptedStep => ({
     toolCalls: [{ id, name: 'memory', arguments: JSON.stringify(args) }],

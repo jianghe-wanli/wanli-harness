@@ -52,7 +52,7 @@ const COMMANDS_HELP = [
   '/rewind [n]    list the turns, or go back to before turn n: files restored, conversation continued in a new session',
   '/fork [n]      continue in a copy of this session, of all of it or of what came before turn n; files are not touched',
   '/status        model, directory, permission mode, sandbox, session, token use and cost',
-  '/mcp           MCP servers: state, number of tools, why one failed',
+  '/mcp           MCP servers: reconnect the failed ones, read the tool lists again, then show state and tools',
   '/memory        long-term memory: what is remembered (/memory show, add, edit, rm, clear change it)',
   '/exit          quit (also Ctrl-D, or Ctrl-C twice when idle)',
   'Ctrl-C         interrupt the running turn',
@@ -562,6 +562,10 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         await fork(arg)
         return false
       case '/mcp':
+        if (app.mcpStatus().some((server) => server.state !== 'disabled')) {
+          out.line(style.dim('  connecting to MCP servers…'))
+          await app.reconnectMcp()
+        }
         for (const line of mcpStatusLines(app, style)) out.line(line)
         return false
       case '/memory':

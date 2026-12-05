@@ -49,7 +49,6 @@ const CLIP_NOTE_CHARS = 120
 /** The `task` tool: runs a subtask in a session of its own. See docs/architecture.md#subagent. */
 export function createTaskTool(options: TaskToolOptions): Tool {
   // The task tool is left out by name as well, so a subagent cannot start another whatever the caller passed.
-  const generalTools = pickTools(options.deps.tools, (name) => name !== TASK_TOOL_NAME)
   const exploreTools = pickTools(options.deps.tools, (name) => EXPLORE_TOOLS.includes(name))
   const exploreNames = exploreTools.specs().map((spec) => spec.name)
   const agents: AgentKind[] = exploreNames.length > 0 ? ['general', 'explore'] : ['general']
@@ -102,7 +101,11 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     permissions: () => [],
 
     async execute(args, ctx) {
-      const tools = args.agent === 'explore' ? exploreTools : generalTools
+      // Picked per run: the tools given may change while the process runs (MCP).
+      const tools =
+        args.agent === 'explore'
+          ? exploreTools
+          : pickTools(options.deps.tools, (name) => name !== TASK_TOOL_NAME)
       const limit = options.maxToolResultChars
 
       let session: Session

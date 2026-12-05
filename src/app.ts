@@ -95,6 +95,13 @@ export interface App {
   undo(session: Session): Promise<UndoResult | undefined>
   /** One entry per configured MCP server. */
   mcpStatus(): McpServerStatus[]
+  /**
+   * Asked for by the user: reconnects the MCP servers that are not connected
+   * (only `server`, when given) and reads the tool list of the connected ones
+   * again. Resolves with the status afterwards; a server that still fails is
+   * reported there, not thrown.
+   */
+  reconnectMcp(server?: string): Promise<McpServerStatus[]>
   /** Stops MCP servers. Call once before the process exits; sessions are closed by whoever opened them. */
   close(): Promise<void>
 }
@@ -125,12 +132,26 @@ export async function createApp(options: AppOptions): Promise<App> {
     client: { name: 'wanli-harness', version: options.version ?? '0.0.0' },
   })
   try {
-    for (const server of mcp.status()) {
-      if (server.state === 'failed') {
-        warnings.push(`MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}`)
+    let mcpWarnings: string[] = []
+    /** Keeps what `warnings` says about MCP true after a server came back or its tools changed. */
+    const refreshMcpWarnings = (): void => {
+      for (const warning of mcpWarnings) {
+        const at = warnings.indexOf(warning)
+        if (at !== -1) warnings.splice(at, 1)
       }
+      mcpWarnings = [
+        ...mcp
+          .status()
+          .filter((server) => server.state === 'failed')
+          .map(
+            (server) =>
+              `MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}`,
+          ),
+        ...mcp.notes(),
+      ]
+      warnings.push(...mcpWarnings)
     }
-    warnings.push(...mcp.notes())
+    refreshMcpWarnings()
     // `config.hooks` only ever holds what the user-level file says: `loadConfig` drops the section of a project file.
     const hooks = createHooks({
       config: config.hooks,
@@ -145,9 +166,22 @@ export async function createApp(options: AppOptions): Promise<App> {
         maxResultChars: config.limits.maxToolResultChars,
         ...(options.version !== undefined ? { version: options.version } : {}),
       }),
-      ...mcp.tools,
     ].map((tool) => hooks.wrapTool(tool))
-    const tools = new ToolRegistry(baseTools)
+    let mcpTools = new Map(mcp.tools.map((tool) => [tool, hooks.wrapTool(tool)]))
+    const tools = new ToolRegistry([...baseTools, ...mcpTools.values()])
+    // Subagents get the base and MCP tools, which leaves out the task tool itself and the memory tool.
+    const subagentTools = new ToolRegistry([...baseTools, ...mcpTools.values()])
+    // The loop logs the new list as a `tools` event before the next model request of each session.
+    mcp.onToolsChanged(() => {
+      const next = new Map(
+        mcp.tools.map((tool) => [tool, mcpTools.get(tool) ?? hooks.wrapTool(tool)]),
+      )
+      for (const registry of [tools, subagentTools]) {
+        for (const tool of mcpTools.values()) registry.unregister(tool.spec.name)
+        for (const tool of next.values()) registry.register(tool)
+      }
+      mcpTools = next
+    })
     const memory = createMemoryStore({ home: paths.home, projectStateDir: paths.projectStateDir })
     // Not in `baseTools`: subagents get neither the memory tool nor memory in their prompt.
     const ownsProject = (cwd: string): boolean =>
@@ -186,10 +220,9 @@ export async function createApp(options: AppOptions): Promise<App> {
         hooks.wrapTool(
           createTaskTool({
             config: config.subagents,
-            // Subagents get the base tools, which leaves out the task tool itself and the memory tool.
             deps: {
               llm,
-              tools: new ToolRegistry(baseTools),
+              tools: subagentTools,
               permissions,
               approver: options.approver,
               compactor,
@@ -226,6 +259,11 @@ export async function createApp(options: AppOptions): Promise<App> {
       },
       sandboxStatus: () => sandboxStatus(bashOptions),
       mcpStatus: () => mcp.status(),
+      async reconnectMcp(server) {
+        const status = await mcp.reconnect(server)
+        refreshMcpWarnings()
+        return status
+      },
       close: () => mcp.close(),
       async undo(session) {
         if (checkpointer === undefined) return undefined

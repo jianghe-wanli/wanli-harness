@@ -224,6 +224,32 @@ describe('/mcp and the banner', () => {
     expect(out).not.toContain('\u001b')
   })
 
+  it('reconnects before it lists, and keeps the tools of a server that dropped', async () => {
+    let asked = 0
+    const t = cli({
+      mcp: [
+        {
+          name: 'files',
+          state: 'failed',
+          tools: ['mcp__files__search'],
+          error: 'disconnected: exited with code 3',
+        },
+        { name: 'tracker', state: 'failed', tools: ['mcp__tracker__get'], error: 'still down' },
+      ],
+      reconnectMcp: () => {
+        asked += 1
+        return [
+          { name: 'files', state: 'connected', tools: ['mcp__files__search', 'mcp__files__new'] },
+          { name: 'tracker', state: 'failed', tools: ['mcp__tracker__get'], error: 'still down' },
+        ]
+      },
+    })
+    expect(await t.run([], '/mcp\n/exit\n')).toBe(0)
+    expect(asked).toBe(1)
+    expect(t.out()).toContain('  files    connected  2 tools\n')
+    expect(t.out()).toContain('  tracker  failed     1 tool — still down\n')
+  })
+
   it('says so when no server is configured', async () => {
     const t = cli()
     expect(await t.run([], '/mcp\n/exit\n')).toBe(0)

@@ -379,24 +379,30 @@ describe('calling a tool over HTTP', () => {
     await hub.close()
   })
 
-  it('treats HTTP 404 on a session as the end of it', async () => {
+  it('treats HTTP 404 on a session as the end of it, and waits before trying the server again', async () => {
     let expired = false
     const server = fakeServer({
       session: 'session-abc',
       intercept: () => (expired ? new Response(null, { status: 404 }) : undefined),
     })
-    const hub = await connect(server.fetch)
+    const hub = await connect(server.fetch, http(), { reconnectDelayMs: 60_000 })
     expired = true
     const first = await call(hub, 'mcp__remote__echo')
     expect(first.isError).toBe(true)
     expect(first.content).toContain('MCP server "remote" is disconnected')
-    expect(first.content).toContain('ended the session')
+    expect(first.content).toContain('could not be reconnected')
+    expect(first.content).toContain('was not sent')
 
     const before = server.requests.length
     const second = await call(hub, 'mcp__remote__echo')
     expect(second.isError).toBe(true)
+    expect(second.content).toMatch(/next attempt may start in \d+ s/)
     expect(server.requests).toHaveLength(before)
-    expect(hub.status()[0]).toMatchObject({ state: 'failed', tools: ['mcp__remote__echo'] })
+    expect(hub.status()[0]).toMatchObject({
+      state: 'failed',
+      tools: ['mcp__remote__echo'],
+      error: expect.stringMatching(/ended the session.*next reconnect may start in \d+ s/),
+    })
     await hub.close()
   })
 })
@@ -522,6 +528,7 @@ describe('closing an HTTP server', () => {
     const result = await call(hub, 'mcp__remote__echo')
     expect(result.isError).toBe(true)
     expect(result.content).toContain('is disconnected')
+    expect(result.content).toContain('was not sent')
   })
 
   it('aborts a call in progress', async () => {
@@ -535,7 +542,8 @@ describe('closing an HTTP server', () => {
     await hub.close()
     const result = await pending
     expect(result.isError).toBe(true)
-    expect(result.content).toContain('is disconnected')
+    expect(result.content).toContain('disconnected during the call')
+    expect(result.content).not.toContain('reconnected')
   })
 
   it('closes even when the server refuses to end the session', async () => {

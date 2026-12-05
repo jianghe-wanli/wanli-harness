@@ -361,6 +361,17 @@ export type SessionEventBody =
       before?: string
     }
   | {
+      /**
+       * The tool list sent with model requests changed, starting with the next
+       * request: `added` holds tools that are new or whose description or
+       * schema changed, `removed` the names no longer offered. The list a
+       * request carried is `projectTools` of the events before it.
+       */
+      type: 'tools'
+      added: ToolSpec[]
+      removed: string[]
+    }
+  | {
       /** A user hook ran. `run.feedback` is part of the tool result or user message that follows. */
       type: 'hook'
       run: HookRun

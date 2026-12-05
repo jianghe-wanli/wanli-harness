@@ -794,6 +794,25 @@ export class Store {
     }
   }
 
+  /** Has the harness reconnect one MCP server; the session and a running turn are left alone. */
+  async reconnectMcp(server: string): Promise<void> {
+    const live = this.current()
+    if (!live || live.state.closed) return
+    const sessionId = live.summary.meta.id
+    try {
+      const status = await this.api.request(live.connectionId, 'mcp/reconnect', { server })
+      this.dispatch(sessionId, { type: 'status', status })
+      const info = this.state.live[sessionId]?.state.info
+      if (info) this.set({ lastInfo: { ...this.state.lastInfo, [live.projectId]: info } })
+      const now = status.mcp.find((entry) => entry.name === server)
+      if (now?.state === 'failed') {
+        this.toast(`MCP 服务器 ${server} 仍然连接失败：${now.error ?? '未知原因'}`)
+      }
+    } catch (error) {
+      this.toast(`重新连接 MCP 服务器失败：${messageOf(error)}`)
+    }
+  }
+
   dismissError(): void {
     const live = this.current()
     if (live) this.dispatch(live.summary.meta.id, { type: 'error', message: undefined })
