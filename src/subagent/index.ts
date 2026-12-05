@@ -11,6 +11,7 @@ import type {
   Tool,
   ToolContext,
   ToolResult,
+  ToolSpec,
 } from '../core/types.ts'
 import {
   EXPLORE_TOOLS,
@@ -101,11 +102,10 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     permissions: () => [],
 
     async execute(args, ctx) {
-      // Picked per run: the tools given may change while the process runs (MCP).
       const tools =
         args.agent === 'explore'
           ? exploreTools
-          : pickTools(options.deps.tools, (name) => name !== TASK_TOOL_NAME)
+          : new FollowingTools(options.deps.tools, (name) => name !== TASK_TOOL_NAME)
       const limit = options.maxToolResultChars
 
       let session: Session
@@ -194,6 +194,26 @@ function pickTools(source: ToolRegistry, keep: (name: string) => boolean): ToolR
     if (tool !== undefined && keep(spec.name)) picked.register(tool)
   }
   return picked
+}
+
+/** The tools of `source` that `keep` lets through, as they are now: the source may change while a task runs (MCP). */
+class FollowingTools extends ToolRegistry {
+  readonly #source: ToolRegistry
+  readonly #keep: (name: string) => boolean
+
+  constructor(source: ToolRegistry, keep: (name: string) => boolean) {
+    super()
+    this.#source = source
+    this.#keep = keep
+  }
+
+  override get(name: string): Tool | undefined {
+    return this.#keep(name) ? this.#source.get(name) : undefined
+  }
+
+  override specs(): ToolSpec[] {
+    return this.#source.specs().filter((spec) => this.#keep(spec.name))
+  }
 }
 
 /** Room below which a partial text is left out rather than cut to a few characters. */
