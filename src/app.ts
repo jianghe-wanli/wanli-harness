@@ -1,6 +1,12 @@
 import { join } from 'node:path'
 import { createCheckpointer } from './checkpoint/index.ts'
-import { createContextLoader } from './context/index.ts'
+import {
+  createContextLoader,
+  expandSkillCommand,
+  listSkillCommands,
+  type Skill,
+  type SkillExpansion,
+} from './context/index.ts'
 import { HarnessError } from './core/errors.ts'
 import {
   loadConfig,
@@ -50,6 +56,9 @@ export {
   revokeNativeSandboxAck,
 } from './tools/bash/index.ts'
 
+export { splitSkillCommand } from './context/index.ts'
+export type { Skill, SkillExpansion } from './context/index.ts'
+
 export interface AppOptions {
   /** Absolute working directory. */
   cwd: string
@@ -80,6 +89,13 @@ export interface App {
   readonly sessions: SessionStore
   /** Long-term memory files, for the user's own `/memory` commands. The model goes through the `memory` tool. */
   readonly memory: MemoryStore
+  /** The skills the user can run as `/name`, as they are on disk now, sorted by name. */
+  skills(): Promise<Skill[]>
+  /**
+   * The turn input that runs skill `name` with `args`: pass `input` to `run`, where it is
+   * logged as the user message. Throws `skill_not_found` or `skill_unreadable`.
+   */
+  expandSkill(name: string, args: string): Promise<SkillExpansion>
   /** Creates a session and logs its system prompt. */
   newSession(): Promise<Session>
   /** Runs one user turn. */
@@ -243,6 +259,13 @@ export async function createApp(options: AppOptions): Promise<App> {
       tools,
       sessions,
       memory,
+      async skills() {
+        const found = await listSkillCommands({ projectRoot: paths.projectRoot, home: paths.home })
+        for (const warning of found.warnings) pushOnce(warnings, warning)
+        return found.skills
+      },
+      expandSkill: (name, args) =>
+        expandSkillCommand({ projectRoot: paths.projectRoot, home: paths.home, name, args }),
       async newSession() {
         const session = await sessions.create({ cwd: options.cwd })
         const content = await context.systemPrompt({

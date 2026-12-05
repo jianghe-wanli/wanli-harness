@@ -14,6 +14,9 @@ import { isDistroName } from './wsl.ts'
 const MODES: readonly PermissionMode[] = ['default', 'accept-edits', 'read-only', 'yolo']
 const THEMES = ['system', 'light', 'dark'] as const
 const MAX_INPUT_CHARS = 2_000_000
+/** A skill is named, never given as a path; the kernel checks both again. */
+const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const MAX_SKILL_ARGS_CHARS = 100_000
 const MAX_FEEDBACK_CHARS = 20_000
 const MAX_KEY_CHARS = 4096
 const MAX_SERVER_NAME_CHARS = 200
@@ -200,6 +203,17 @@ export function checkRequest(
       }
       return { method, params: { server } }
     }
+    case 'skill/expand': {
+      onlyKeys(raw, ['name', 'arguments'], 'parameters')
+      const { name } = raw
+      const args = raw.arguments
+      if (typeof name !== 'string' || !SKILL_NAME.test(name)) throw invalid('parameters')
+      if (args !== undefined && (typeof args !== 'string' || args.length > MAX_SKILL_ARGS_CHARS)) {
+        throw invalid('parameters')
+      }
+      return { method, params: { name, ...(args !== undefined ? { arguments: args } : {}) } }
+    }
+    case 'skill/list':
     case 'turn/abort':
     case 'session/undo':
     case 'session/compact':

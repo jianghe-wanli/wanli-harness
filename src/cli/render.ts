@@ -93,18 +93,24 @@ export function createSubagentTracker(): {
   observe(event: AgentEvent): void
   /** The call whose subagent is running, if any. */
   current(): ToolCall | undefined
+  /** The call of this turn with that id, if it started. */
+  call(id: string): ToolCall | undefined
   reset(): void
 } {
   let running: ToolCall | undefined
+  const calls = new Map<string, ToolCall>()
   return {
     observe(event) {
-      if (event.type === 'subagent') running = event.call
+      if (event.type === 'tool_start') calls.set(event.call.id, event.call)
+      else if (event.type === 'subagent') running = event.call
       else if (event.type === 'tool_end' && event.call.id === running?.id) running = undefined
       else if (event.type === 'turn_end') running = undefined
     },
     current: () => running,
+    call: (id) => calls.get(id),
     reset() {
       running = undefined
+      calls.clear()
     },
   }
 }
@@ -127,6 +133,8 @@ export function createRenderer(options: RendererOptions): Renderer {
   let placeholder = false
   /** Model requests seen per call that runs a subagent. */
   const subagentSteps = new Map<string, number>()
+  /** The top-level call whose header was drawn last. */
+  let drawn: string | undefined
 
   const clearPlaceholder = (): void => {
     if (!placeholder) return
@@ -229,12 +237,21 @@ export function createRenderer(options: RendererOptions): Renderer {
     const pad = '  '.repeat(depth)
     // Ids are only unique within one conversation: a child call may reuse the id of its task call.
     const key = `${depth}:${call.id}`
-    if (!subagentSteps.has(key)) {
-      subagentSteps.set(key, 0)
+    const header = (): void => {
       clearPlaceholder()
       endReasoning()
       flushText()
       out.line(`${'  '.repeat(depth - 1)}${style.cyan('▸')} ${style.bold(taskLabel(call))}`)
+      if (depth === 1) drawn = call.id
+    }
+    if (!subagentSteps.has(key)) {
+      subagentSteps.set(key, 0)
+      header()
+    }
+    // Subagents that run at the same time take turns: say again whose lines follow.
+    const line = (text: string): void => {
+      if (depth === 1 && drawn !== call.id) header()
+      out.line(text)
     }
     switch (event.type) {
       case 'text_delta':
@@ -246,21 +263,21 @@ export function createRenderer(options: RendererOptions): Renderer {
         return
       case 'tool_end':
         subagentSteps.delete(`${depth + 1}:${event.call.id}`)
-        out.line(`${pad}${toolLine(event.call, event.result, event.durationMs, style)}`)
+        line(`${pad}${toolLine(event.call, event.result, event.durationMs, style)}`)
         return
       case 'permission': {
-        const line = permissionLine(event)
-        if (line !== undefined) out.line(`${pad}${line}`)
+        const denied = permissionLine(event)
+        if (denied !== undefined) line(`${pad}${denied}`)
         return
       }
       case 'compaction':
-        out.line(`${pad}${style.dim('(subagent context compacted)')}`)
+        line(`${pad}${style.dim('(subagent context compacted)')}`)
         return
       case 'turn_end': {
         const steps = subagentSteps.get(key) ?? 0
         const how = event.reason === 'done' ? 'finished' : SUBAGENT_STOP_NOTES[event.reason]
         const text = `subagent ${how} · ${steps} step(s)`
-        out.line(`${pad}${event.reason === 'done' ? style.dim(text) : style.yellow(text)}`)
+        line(`${pad}${event.reason === 'done' ? style.dim(text) : style.yellow(text)}`)
         return
       }
       case 'subagent':

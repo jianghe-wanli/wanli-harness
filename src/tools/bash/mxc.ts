@@ -331,21 +331,54 @@ export function mxcEnvironment(
 }
 
 // Module autoload does not work in the container on every build; the two modules everything uses are loaded by name.
+// The last line notes the newest error each time a program sets $LASTEXITCODE, so that the end of
+// the script can tell a program that failed last from one that failed before a cmdlet did.
 const PRELUDE = [
   'Import-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Management -ErrorAction SilentlyContinue',
   'try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; $OutputEncoding = [Console]::OutputEncoding } catch {}',
+  'try { $global:LASTEXITCODE = 0; (Get-Variable LASTEXITCODE -Scope Global).Attributes.Add((New-Object System.Management.Automation.ValidateScriptAttribute({ $global:wanliExit = @{ error = $Error[0] }; $true }))) } catch {}',
 ].join('\n')
 
-// The status of the last statement becomes the exit code, as in a POSIX shell.
+// The status of the last statement becomes the exit code, as in a POSIX shell. An exit code is
+// that of the last statement only while no error has been recorded since it was set.
 const TRAILER = [
   '$wanliOk = $?',
-  'if (-not $wanliOk) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }',
+  'if (-not $wanliOk) {',
+  '  $wanliStale = ($null -ne $global:wanliExit) -and -not [object]::ReferenceEquals($Error[0], $global:wanliExit.error)',
+  '  if ($LASTEXITCODE -and -not $wanliStale) { exit $LASTEXITCODE } else { exit 1 }',
+  '}',
   'exit 0',
 ].join('\n')
 
+const BLANK = /^(?:[ \t\r\n;]+|#[^\r\n]*|<#[\s\S]*?#>)/
+const USING =
+  /^using[ \t]+(?:namespace|module|assembly)[ \t]+(?:'[^'\r\n]*'|"[^"\r\n]*"|[^\s;#'"]+)[ \t]*(?=[\r\n;#]|$)/i
+
+/**
+ * Where the `using` statements a command opens with end. PowerShell accepts them only before
+ * every other statement of a script, so they have to stay ahead of the prelude.
+ */
+export function leadingUsings(command: string): number {
+  let end = 0
+  let at = 0
+  for (;;) {
+    const blank = BLANK.exec(command.slice(at))
+    if (blank !== null) {
+      at += blank[0].length
+      continue
+    }
+    const using = USING.exec(command.slice(at))
+    if (using === null) return end
+    at += using[0].length
+    end = at
+  }
+}
+
 /** The script file a command is run from: PowerShell 5.1 reads UTF-8 only with a byte order mark. */
 export function powershellScript(command: string): string {
-  return `\ufeff${PRELUDE}\n${command}\n${TRAILER}\n`
+  const split = leadingUsings(command)
+  const usings = split === 0 ? '' : `${command.slice(0, split)}\n`
+  return `\ufeff${usings}${PRELUDE}\n${command.slice(split)}\n${TRAILER}\n`
 }
 
 /** Margin of the container's own timeout over the tool's, which is the one that reports. */
@@ -370,7 +403,13 @@ function openSession(parent: string | undefined): Session {
     scriptDir,
     tempDir,
     script: join(scriptDir, 'command.ps1'),
-    remove: () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+    remove: () => {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      } catch {
+        // A container abandoned while it was starting can still hold the directory: left in the temp directory.
+      }
+    },
   }
 }
 
@@ -442,7 +481,36 @@ export async function runMxc(
   }
   let process: MxcProcess
   try {
-    process = await sdk.spawn(request)
+    // The first container of a session takes seconds to start: an abort does not wait for it.
+    const starting = sdk.spawn(request)
+    let stopWaiting: () => void = () => undefined
+    const abandoned = new Promise<undefined>((resolve) => {
+      stopWaiting = () => resolve(undefined)
+      input.signal.addEventListener('abort', stopWaiting, { once: true })
+    })
+    const started = await Promise.race([starting, abandoned])
+    input.signal.removeEventListener('abort', stopWaiting)
+    if (started === undefined) {
+      // Killed as soon as it exists; nothing reads its output.
+      starting.then(
+        (late) => {
+          // Drained and waited for, so that its pipes are closed and not left open.
+          for (const stream of [late.standardOutput, late.standardError]) {
+            stream?.on('error', () => undefined)
+            stream?.resume()
+          }
+          try {
+            late.kill()
+          } catch {
+            // Already gone, which is the goal.
+          }
+          late.wait().catch(() => undefined)
+        },
+        () => undefined,
+      )
+      return { exitCode: null, signal: null, timedOut: false, aborted: true }
+    }
+    process = started
   } catch (error) {
     return {
       exitCode: null,
@@ -734,9 +802,14 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
 
   const probe = async (
     request: SandboxRequest,
+    signal: AbortSignal,
   ): Promise<{ ok: true } | { ok: false; reason: string }> => {
+    const interrupted = (): { ok: false; reason: string } =>
+      refuse('the check was interrupted before it finished')
+    if (signal.aborted) return interrupted()
     const base = await ready(request)
     if (!base.ok) return base
+    if (signal.aborted) return interrupted()
     const projectRoot = resolveNative(request.layout.projectRoot)
     if (entryKind(projectRoot) !== 'directory') {
       return refuse(`project root ${request.layout.projectRoot} is not a directory`)
@@ -780,6 +853,7 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
       mkdirSync(outsideDir)
       writeFileSync(outsideFile, 'outside')
       listener = await listen()
+      if (signal.aborted) return interrupted()
       const nonce = randomBytes(8).toString('hex')
       const git = options.git ?? findOnPath('git.exe', hostValue('PATH'))
       writeFileSync(
@@ -804,9 +878,11 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
       const output = new Captured()
       const outcome = await runMxc(base.sdk, prepared.request, {
         timeoutMs: probeTimeoutMs,
-        signal: new AbortController().signal,
+        signal,
         output,
       })
+      // Whatever the container printed before it was killed proves nothing.
+      if (outcome.aborted || signal.aborted) return interrupted()
       const failures = output.text
         .split(/\r?\n/)
         .filter((line) => line.startsWith('FAIL '))
@@ -840,6 +916,8 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
       const stop = new AbortController()
       const waiting = new Captured()
       let abortedAt: number | undefined
+      const forward = (): void => stop.abort()
+      signal.addEventListener('abort', forward, { once: true })
       const result = await runMxc(base.sdk, prepared.request, {
         timeoutMs: probeTimeoutMs,
         signal: stop.signal,
@@ -853,6 +931,9 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
           },
         },
       })
+      signal.removeEventListener('abort', forward)
+      // The container was killed for the caller, not by the check: the kill was not timed.
+      if (signal.aborted) return interrupted()
       const took = abortedAt === undefined ? undefined : Date.now() - abortedAt
       if (took === undefined || result.timedOut || took > KILL_LIMIT_MS) {
         return refuse(
@@ -874,8 +955,8 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
     name: 'mxc',
     shell: 'powershell',
 
-    async probe(request) {
-      const result = await probe(request)
+    async probe(request, signal) {
+      const result = await probe(request, signal ?? new AbortController().signal)
       if (!result.ok) return result
       const off = networkOff(request)
       return off === undefined ? { ok: true } : { ok: true, networkOff: off }

@@ -509,6 +509,18 @@ describe('a streamable HTTP server', () => {
 })
 
 describe('inside the loop', () => {
+  // A server's tools may have side effects and one connection is reconnected for all of them.
+  it('never offers its tools for parallel execution, also after the list changed', async () => {
+    const hub = await connect({
+      s: stdio({ pages: tools('change_tools', 'echo'), pagesAfterChange: tools('env') }),
+    })
+    expect(hub.tools.map((entry) => entry.concurrent)).toEqual([undefined, undefined])
+    const changed = new Promise<void>((resolve) => hub.onToolsChanged(resolve))
+    await call(hub, 'mcp__s__change_tools')
+    await changed
+    expect(hub.tools.map((entry) => entry.concurrent)).toEqual([undefined])
+  })
+
   /** A registry kept in step with the hub, the way the composition root does it. */
   function registryOf(hub: McpHub): ToolRegistry {
     const registry = new ToolRegistry(hub.tools)

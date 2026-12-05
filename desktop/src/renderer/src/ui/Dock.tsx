@@ -9,13 +9,7 @@ import type { Approval } from '../state/view.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { memoryAsk, SCOPE_NAME, type MemoryAsk } from '../state/memory.ts'
 import { Icon } from './icons.tsx'
-
-const SLASH = [
-  { cmd: '/compact', about: '把较早的对话压缩成摘要' },
-  { cmd: '/undo', about: '撤销上一回合的文件改动' },
-  { cmd: '/plan', about: '计划模式：只读调查，先给出计划' },
-  { cmd: '/go', about: '批准计划，回到原来的权限模式并执行' },
-]
+import { slashOptions } from '../state/skills.ts'
 
 function ModePopover(props: { up?: boolean; style?: React.CSSProperties }) {
   const store = useStore()
@@ -145,6 +139,22 @@ function Chips(props: {
   )
 }
 
+/** Where the cursor was in each draft: the box of a session is a new one after it reconnects. */
+const carets = new Map<
+  string,
+  [start: number, end: number, direction: 'forward' | 'backward' | 'none']
+>()
+
+/** Focus the box with the cursor where it was left, or after the text. */
+function focusDraft(el: HTMLTextAreaElement | null, draftKey: string): void {
+  if (!el) return
+  const length = el.value.length
+  const [start, end, direction] = carets.get(draftKey) ?? [length, length, 'none']
+  el.focus()
+  if (document.activeElement !== el) return
+  el.setSelectionRange(Math.min(start, length), Math.min(end, length), direction)
+}
+
 function Composer(props: {
   draftKey: string
   placeholder: string
@@ -158,8 +168,24 @@ function Composer(props: {
   const text = app.drafts[props.draftKey] ?? ''
   const area = useRef<HTMLTextAreaElement>(null)
   const [pick, setPick] = useState(0)
-  const matches =
-    text.startsWith('/') && !text.includes(' ') ? SLASH.filter((s) => s.cmd.startsWith(text)) : []
+  const matches = slashOptions(text, app.skills[props.draftKey] ?? [])
+  useEffect(() => setPick(0), [text])
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    list.current?.querySelector('.opt.on')?.scrollIntoView?.({ block: 'nearest' })
+  }, [pick, matches.length])
+  // Skills are files: read them again each time a command is begun.
+  const slashing = text === '/'
+  useEffect(() => {
+    if (slashing) void store.loadSkills(props.draftKey)
+  }, [slashing, props.draftKey, store])
+
+  /** A skill takes arguments, so picking one fills in its name; a built-in runs at once. */
+  const choose = (option: (typeof matches)[number]): void => {
+    if (option.skill === undefined) return submit(option.cmd)
+    store.setDraft(props.draftKey, `${option.cmd} `)
+    area.current?.focus()
+  }
 
   useEffect(() => {
     const el = area.current
@@ -169,7 +195,7 @@ function Composer(props: {
   }, [text])
 
   useEffect(() => {
-    area.current?.focus()
+    focusDraft(area.current, props.draftKey)
   }, [props.draftKey])
 
   // Picking a mode or a project leaves the focus on a menu that is gone.
@@ -185,12 +211,13 @@ function Composer(props: {
     }
     if (!owed.current || disabled) return
     owed.current = false
-    if (document.activeElement === document.body) area.current?.focus()
-  }, [popover, disabled])
+    if (document.activeElement === document.body) focusDraft(area.current, props.draftKey)
+  }, [popover, disabled, props.draftKey])
 
   const submit = (value: string): void => {
     if (props.disabled || props.running || !value.trim()) return
     store.setDraft(props.draftKey, '')
+    carets.delete(props.draftKey)
     store.send(value).catch(() => store.setDraft(props.draftKey, value))
   }
 
@@ -201,7 +228,14 @@ function Composer(props: {
       setPick((pick + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length)
     } else if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      submit(matches[pick % Math.max(1, matches.length)]?.cmd ?? text)
+      const picked = matches[pick % Math.max(1, matches.length)]
+      // Enter on a skill typed in full runs it; on a partial name it completes it.
+      if (picked === undefined || picked.cmd === text) submit(text)
+      else choose(picked)
+    } else if (e.key === 'Tab' && !e.shiftKey && matches.length > 0) {
+      e.preventDefault()
+      const picked = matches[pick % matches.length]
+      if (picked) store.setDraft(props.draftKey, `${picked.cmd} `)
     } else if (e.key === 'Escape' && props.running) {
       void store.abort()
     }
@@ -210,16 +244,23 @@ function Composer(props: {
   return (
     <div className="comp" style={{ position: 'relative' }}>
       {matches.length > 0 && (
-        <div className="slash" role="listbox">
+        <div className="slash" role="listbox" ref={list}>
           {matches.map((s, i) => (
             <button
               type="button"
               key={s.cmd}
               className={i === pick % matches.length ? 'opt on' : 'opt'}
-              onClick={() => submit(s.cmd)}
+              title={s.skill ? s.about : undefined}
+              onClick={() => choose(s)}
             >
-              <b>{s.cmd}</b>
-              <span>{s.about}</span>
+              <b>
+                {s.cmd}
+                {s.skill?.hint ? <i> {s.skill.hint}</i> : null}
+              </b>
+              <span>
+                {s.skill ? `${s.skill.scope === 'project' ? '项目技能' : '我的技能'} · ` : ''}
+                {s.about}
+              </span>
             </button>
           ))}
         </div>
@@ -232,6 +273,13 @@ function Composer(props: {
         disabled={props.disabled}
         aria-label="输入任务"
         onChange={(e) => store.setDraft(props.draftKey, e.target.value)}
+        onSelect={(e) =>
+          carets.set(props.draftKey, [
+            e.currentTarget.selectionStart,
+            e.currentTarget.selectionEnd,
+            e.currentTarget.selectionDirection,
+          ])
+        }
         onKeyDown={onKeyDown}
       />
       <div className="bar">
@@ -418,6 +466,11 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
       <div className="ask-p" title={approval.verdict.reason}>
         {explain(approval.request, info.permissionMode, memory)}
       </div>
+      {approval.origin && (
+        <div className="ask-more">
+          来自子 agent{approval.from ? `：${approval.from}` : ''}，不是主 agent。
+        </div>
+      )}
       {text.more && <div className="ask-more">{text.more}</div>}
       <input
         ref={input}

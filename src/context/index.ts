@@ -12,6 +12,14 @@ import {
 import { buildSystemPrompt, formatDate } from './prompt.ts'
 import { discoverSkills } from './skills.ts'
 
+export {
+  MAX_SKILL_COMMAND_BYTES,
+  expandSkillCommand,
+  listSkillCommands,
+  splitSkillCommand,
+} from './skills.ts'
+export type { Skill, SkillExpansion } from './skills.ts'
+
 export interface ContextLoaderOptions {
   /** Absolute project root. */
   projectRoot: string

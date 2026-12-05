@@ -15,6 +15,7 @@ import type {
   MemoryScopeName,
   ServerInfo,
   SessionSummary,
+  SkillCommand,
 } from '../../../../../src/core/protocol.ts'
 import type { ApprovalAnswer } from '../../../../../src/core/types.ts'
 import {
@@ -25,6 +26,7 @@ import {
   type SessionState,
 } from '../state/reduce.ts'
 import { modeAfterPlan, planLogged, planNote, planProposed, withPlanNote } from '../state/plan.ts'
+import { parseSkillInput } from '../state/skills.ts'
 import { isTopicName } from '../state/memory.ts'
 import type { Snapshot } from '../state/view.ts'
 
@@ -113,6 +115,8 @@ export interface AppState {
   homePlan?: boolean
   /** Sessions in plan mode, with the permission mode approving the plan goes back to. */
   plans: Record<string, PermissionMode>
+  /** The skills that can be run as commands in a connected session, by session id. */
+  skills: Record<string, SkillCommand[]>
   /** Connected sessions by session id. */
   live: Record<string, Live>
   /** Session being connected, and what went wrong when it failed. */
@@ -167,6 +171,7 @@ export class Store {
       route: { kind: 'home' },
       live: {},
       plans: {},
+      skills: {},
       unread: {},
       lastInfo: {},
       drafts: {},
@@ -297,6 +302,36 @@ export class Store {
     this.early = []
     for (const message of early) this.onMessage(message)
     return this.state.live[id] ?? live
+  }
+
+  /** Reads the skills of a session's project again; the composer asks when a command is typed. */
+  async loadSkills(sessionId: string): Promise<SkillCommand[]> {
+    const live = this.state.live[sessionId]
+    if (!live || live.state.closed) return []
+    try {
+      const { skills } = await this.api.request(live.connectionId, 'skill/list', {})
+      this.set({ skills: { ...this.state.skills, [sessionId]: skills } })
+      return skills
+    } catch {
+      // A kernel without skill commands: nothing is offered, and `/name` is sent as typed.
+      return []
+    }
+  }
+
+  /**
+   * The input of a turn for what was typed: the skill's message when it names a skill, the text
+   * itself otherwise. Throws when the skill cannot be run, so that no turn starts.
+   */
+  private async skillInput(live: Live, text: string): Promise<string> {
+    const typed = parseSkillInput(text)
+    if (typed === undefined) return text
+    const skills = await this.loadSkills(live.summary.meta.id)
+    if (!skills.some((skill) => skill.name === typed.name)) return text
+    const { input } = await this.api.request(live.connectionId, 'skill/expand', {
+      name: typed.name,
+      arguments: typed.args,
+    })
+    return input
   }
 
   private async drop(sessionId: string): Promise<void> {
@@ -583,8 +618,21 @@ export class Store {
       this.toast('计划模式需要只读连接，请重新选择计划模式')
       return
     }
+    let body = text
+    // Anything else starts its turn at once, without a round trip to the kernel.
+    if (!approved && parseSkillInput(text) !== undefined) {
+      try {
+        body = await this.skillInput(live, text)
+      } catch (error) {
+        this.toast(`没有运行技能：${messageOf(error)}`)
+        throw error
+      }
+      // The session may have changed while the skill was read.
+      live = this.state.live[id] ?? live
+      if (live.state.running || live.state.closed) return
+    }
     const input = withPlanNote(
-      text,
+      body,
       planNote(live.state.log, { plan, mode: live.state.info.permissionMode, approved }),
     )
     if (input === '') return

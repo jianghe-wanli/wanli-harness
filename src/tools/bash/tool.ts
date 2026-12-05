@@ -197,6 +197,9 @@ function describe(options: BashToolOptions, shell?: 'powershell'): string {
   return lines.join(' ')
 }
 
+const PROBE_INTERRUPTED =
+  'Interrupted while the sandbox was being checked. The command was not run.'
+
 /**
  * Why the last probe for these options refused, while it does. The tool and
  * `sandboxStatus` are given the same options object, so a refusal found at
@@ -300,7 +303,8 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
       // The approval was skipped because the sandbox was refusing: the command must not run.
       const unasked = sandboxed && ctx.granted !== undefined && ctx.granted.length === 0
       if (unasked) {
-        const result = await backend.probe(sandboxRequest(options))
+        const result = await backend.probe(sandboxRequest(options), ctx.signal)
+        if (ctx.signal.aborted) return failure(PROBE_INTERRUPTED)
         if (!result.ok) {
           refusals.set(options, result.reason)
           return failure(sandboxUnavailable(result.reason))
@@ -332,7 +336,9 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
       if (sandboxed) {
         const request = sandboxRequest(options, dir)
         if (!probed) {
-          const result: SandboxProbe = await backend.probe(request)
+          const result: SandboxProbe = await backend.probe(request, ctx.signal)
+          // Neither a success nor a refusal to remember: the next command checks again.
+          if (ctx.signal.aborted) return failure(PROBE_INTERRUPTED)
           if (!result.ok) {
             refusals.set(options, result.reason)
             return failure(sandboxUnavailable(result.reason))

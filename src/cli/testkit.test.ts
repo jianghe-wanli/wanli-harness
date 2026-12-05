@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, expect, it } from 'vitest'
-import { createMemoryStore, type App, type AppOptions, type UndoResult } from '../app.ts'
+import {
+  createMemoryStore,
+  type App,
+  type AppOptions,
+  type Skill,
+  type UndoResult,
+} from '../app.ts'
 import { DEFAULT_CONFIG, resolvePaths, type Config } from '../core/config.ts'
 import { HarnessError } from '../core/errors.ts'
 import { runTurn } from '../core/loop.ts'
@@ -144,6 +150,8 @@ export interface FakeAppSpec {
   undo?: (session: Session) => Promise<UndoResult | undefined>
   /** Runs before every turn; may throw to make the turn fail. */
   onRun?: (session: Session) => void | Promise<void>
+  /** Skills that can be run as commands, with the instructions `expandSkill` puts in the turn input. */
+  skills?: Array<Skill & { body: string }>
   /** Makes `app.close()` fail. */
   closeError?: Error
 }
@@ -320,6 +328,19 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
       llm: model,
       tools: registry,
       sessions: store,
+      skills: async () => (spec.skills ?? []).map(({ body: _body, ...skill }) => skill),
+      async expandSkill(name, args) {
+        const found = (spec.skills ?? []).find((skill) => skill.name === name)
+        if (found === undefined) {
+          throw new HarnessError('skill_not_found', `No skill named "${name}" can be run.`)
+        }
+        const { body, ...skill } = found
+        const typed = args === '' ? `/${name}` : `/${name} ${args}`
+        return {
+          skill,
+          input: `${typed}\n\n[Skill "${name}" run by the user as a command. Its instructions, from ${skill.path} (${skill.scope} skill), follow.]\n\n${body.split('$ARGUMENTS').join(args)}`,
+        }
+      },
       async newSession() {
         const session = await store.create({ cwd: options.cwd })
         await session.append({ type: 'message', message: { role: 'system', content: 'system' } })

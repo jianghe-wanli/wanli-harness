@@ -145,12 +145,20 @@ export interface PermissionEngine {
   ): Promise<void>
 }
 
+/** Who asks for approval when it is not the agent of the turn itself. */
+export interface ApprovalOrigin {
+  /** Id of the tool call of the turn in which the asking agent runs, such as a `task` call. */
+  toolCallId: string
+}
+
 /** Implemented by the interface layer (CLI). Called only for `ask` verdicts. */
 export interface Approver {
+  /** `origin` is given when an agent nested in a tool call asks. */
   ask(
     request: PermissionRequest,
     verdict: PermissionVerdict,
     signal: AbortSignal,
+    origin?: ApprovalOrigin,
   ): Promise<ApprovalAnswer>
 }
 
@@ -161,6 +169,8 @@ export interface ToolContext {
   cwd: string
   sessionId: string
   signal: AbortSignal
+  /** Id of the tool call being run. */
+  toolCallId?: string
   /**
    * What the permission engine decides for a request right now, without
    * asking anyone and knowing what a person approved for this call. Tools
@@ -245,6 +255,11 @@ export interface Tool {
    * without asking anyone or running the call, so no hook runs either.
    */
   refusal?(args: unknown, ctx: ToolContext): string | undefined
+  /**
+   * True when a call with these arguments changes nothing and may run at the
+   * same time as other such calls of the same step. Must be side-effect free.
+   */
+  concurrent?(args: unknown): boolean
   /** Runs the call. Expected failures return `isError: true`, not throw. */
   execute(args: unknown, ctx: ToolContext): Promise<ToolResult>
 }
