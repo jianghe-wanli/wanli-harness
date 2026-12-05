@@ -435,7 +435,9 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
   2. `sdk.probe(请求)` 报告的隔离层是 `base-container` 且支持拒绝路径。不看 `getPlatformSupport().isSupported`：它在不支持的机器上也说支持。
   3. 用和真实命令完全相同的策略在容器里跑一段检查脚本：node、git（宿主机上有的话）能启动；项目之外读不了、写不了；每个受保护路径及其大写写法改不了；`read-only` 模式下项目写不了；被隐藏的路径读不了；连不上宿主机 `127.0.0.1` 上临时开的监听（宿主机一侧也确认没有连接进来）；`hiddenEnv` 的变量和探测期间放进 harness 环境的一个哨兵变量在容器里都不存在。
   4. 再起一个容器，等它输出后杀掉，确认在限定时间内结束：中止和超时靠的就是这个。
-- 中止和超时：`MxcProcess.kill()` 结束容器里的整棵进程树；另把略长于工具超时的 `timeoutMs` 交给 MXC 兜底。输出上限、截断和落盘与 Linux 相同（`OutputCollector`）。
+  5. 探测可以被中止：`SandboxBackend.probe(request, signal)` 收到本回合的中止信号后杀掉正在跑的容器并马上返回。被中止的探测算拒绝，从不算通过（哪怕容器已经输出了全部结果），也不记成一次拒绝：bash 工具回报「检查沙箱时被中断，命令没有运行」，下一条命令重新探测。
+- 命令脚本：命令写进一个 `.ps1`，前面是 harness 的几行准备（按名字加载两个模块、UTF-8 输出），后面把最后一条语句的状态变成退出码。命令开头的 `using namespace` / `using module` / `using assembly` 语句（`leadingUsings`）原样挪到准备之前，因为 PowerShell 只接受它们出现在脚本最前面；权限分析对 `using` 语句仍然是「看不懂就问」。退出码：最后一条语句失败时，只有在程序设置 `$LASTEXITCODE` 之后没有新的错误记录时才用它（准备里给 `$LASTEXITCODE` 挂了一个记下当时最新错误的校验属性），否则是 1——先有程序失败、后有 cmdlet 失败时，报的是 1 而不是那个程序的退出码。
+- 中止和超时：`MxcProcess.kill()` 结束容器里的整棵进程树；另把略长于工具超时的 `timeoutMs` 交给 MXC 兜底。容器还在启动时（每个会话的第一个容器要几秒）中止不等它：先返回，等它启动出来立即杀掉。输出上限、截断和落盘与 Linux 相同（`OutputCollector`）。
 - 状态：`SandboxStatus.native` / 协议的 `SandboxInfo.native`（只在 harness 本身运行在 Windows 上时出现）给出 `requested`、`acknowledged`、`active`、未启用时的 `reason` 和 `fallback: 'wsl2'`，桌面端（#66）据此显示开关、告知和回退原因。CLI 启动信息在配置了 `mxc` 却没有确认时给出警告；`wanli native-sandbox status [--json]` 给出配置和确认状态。
 - 依赖：`@microsoft/mxc-sdk@1.1.0` 是可选的、只在 Windows 上用的依赖，**不写进 `package.json`**，只在要用原生模式的 Windows 上执行 `npm install --no-save @microsoft/mxc-sdk@1.1.0`（版本号在 `MXC_SDK_VERSION`）。原因：这个包自己没有声明 `os`，里面带着所有平台的二进制（解包 114 MB），列为 `optionalDependencies` 会让每个 Linux 安装和桌面端自带的运行环境都多出这些；列为可选 peer 依赖则 npm 会把它当作已满足，在本仓库里反而装不上。代码里用运行时拼出的模块名动态加载，类型自己声明（`MxcSdk`），没装时探测失败并给出安装命令。
 - 首个容器启动要 10–30 秒，之后每条命令 0.5–1 秒。

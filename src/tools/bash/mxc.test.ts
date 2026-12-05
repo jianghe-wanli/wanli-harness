@@ -8,6 +8,7 @@ import {
   buildMxcPolicy,
   buildMxcRequest,
   mxcEnvironment,
+  leadingUsings,
   powershellScript,
   resolveNative,
   supportsMxcSpawn,
@@ -53,7 +54,14 @@ interface Fake extends MxcSdk {
 /** An SDK whose containers pass the start-up check and then do what `behaviour` says. */
 function fakeSdk(
   behaviour: Behaviour = () => ({ output: 'ran\n' }),
-  extra: { tier?: string; probeOutput?: string } = {},
+  extra: {
+    tier?: string
+    probeOutput?: string
+    probeHangs?: boolean
+    onProbe?: () => void
+    /** How long a container takes to exist. */
+    startMs?: number
+  } = {},
 ): Fake {
   const fake: Fake = {
     requests: [],
@@ -68,9 +76,12 @@ function fakeSdk(
       const file = /-File "([^"]+)"/.exec(request.command)?.[1] as string
       const script = readFileSync(file, 'utf8')
       const nonce = /WANLI-PROBE-DONE ([0-9a-f]+)/.exec(script)?.[1]
+      if (nonce !== undefined) extra.onProbe?.()
       const plan =
         nonce !== undefined
-          ? { output: `${extra.probeOutput ?? ''}WANLI-PROBE-DONE ${nonce}\n` }
+          ? extra.probeHangs === true
+            ? { hang: true }
+            : { output: `${extra.probeOutput ?? ''}WANLI-PROBE-DONE ${nonce}\n` }
           : script.includes('WANLI-READY')
             ? { output: 'WANLI-READY\n', hang: true }
             : behaviour(script, request)
@@ -96,7 +107,9 @@ function fakeSdk(
           end(-1)
         },
       }
-      return Promise.resolve(process)
+      const startMs = extra.startMs
+      if (startMs === undefined) return Promise.resolve(process)
+      return new Promise((resolve) => setTimeout(() => resolve(process), startMs))
     },
   }
   return fake
@@ -385,6 +398,28 @@ describe('the request sent to MXC', () => {
     expect(script).toMatch(/Import-Module Microsoft\.PowerShell\.Utility/)
     expect(script).toMatch(/\ngit status\n\$wanliOk = \$\?\n/)
   })
+
+  it.each([
+    ['using namespace System.IO\n[Path]::GetFileName("a")', 'using namespace System.IO'],
+    [
+      "# first\r\nusing namespace System.IO; using module 'C:\\my mods\\a;b.psm1'\n<# x #>\nUSING Assembly System.Web\nGet-Date",
+      "# first\r\nusing namespace System.IO; using module 'C:\\my mods\\a;b.psm1'\n<# x #>\nUSING Assembly System.Web",
+    ],
+    ['Get-Date\nusing namespace System.IO', ''],
+    ['using-thing namespace X', ''],
+    ['$using = 1', ''],
+    ['"using namespace System.IO"', ''],
+  ])(
+    'keeps the using statements a command opens with ahead of its own first lines: %j',
+    (command, head) => {
+      expect(command.slice(0, leadingUsings(command))).toBe(head)
+      const script = powershellScript(command)
+      expect(
+        script.startsWith(`\ufeff${head === '' ? 'Import-Module' : `${head}\nImport-Module`}`),
+      ).toBe(true)
+      expect(script).toContain(`\n${command.slice(head.length)}\n$wanliOk = $?\n`)
+    },
+  )
 })
 
 describe('bash on native Windows with the MXC sandbox asked for', () => {
@@ -523,6 +558,77 @@ describe('bash on native Windows with the MXC sandbox asked for', () => {
     setTimeout(() => abort.abort(), 100)
     expect((await pending).content).toMatch(/Interrupted by the user/)
     expect(sdk.kills).toBe(before + 1)
+  })
+
+  it('stops the start-up check on abort, and checks again for the next command', async () => {
+    const root = dir()
+    const extra = { probeHangs: true }
+    const sdk = fakeSdk(undefined, extra)
+    const opts = options(root, sdk)
+    acknowledgeNativeSandbox(opts.home as string)
+    const tool = createBashTool(opts)
+
+    const abort = new AbortController()
+    const started = Date.now()
+    const pending = run(tool, root, { command: 'Get-Date' }, abort.signal)
+    setTimeout(() => abort.abort(), 100)
+    const interrupted = await pending
+    expect(Date.now() - started).toBeLessThan(5_000)
+    expect(interrupted.isError).toBe(true)
+    expect(interrupted.content).toMatch(/Interrupted while the sandbox was being checked/)
+    expect(interrupted.content).toMatch(/The command was not run/)
+    expect(sdk.kills).toBe(1)
+    expect(sdk.requests).toHaveLength(1)
+    // Not remembered as a refusal either: the command is still put to the user.
+    const asked = tool.permissions?.(tool.parse({ command: 'Get-Date' }), {
+      ...context(root),
+      decide: () => 'ask',
+    })
+    expect(asked).toHaveLength(1)
+
+    extra.probeHangs = false
+    const result = await run(tool, root, { command: 'Get-Date' })
+    expect(result.content).toMatch(/ran/)
+    // The check, the kill check, then the command.
+    expect(sdk.requests).toHaveLength(4)
+  })
+
+  it('does not wait on abort for a container that is still starting, and kills it once it exists', async () => {
+    const root = dir()
+    const sdk = fakeSdk(undefined, { startMs: 600 })
+    const opts = options(root, sdk)
+    acknowledgeNativeSandbox(opts.home as string)
+    const tool = createBashTool(opts)
+
+    const abort = new AbortController()
+    const started = Date.now()
+    const pending = run(tool, root, { command: 'Get-Date' }, abort.signal)
+    setTimeout(() => abort.abort(), 50)
+    expect((await pending).content).toMatch(/Interrupted while the sandbox was being checked/)
+    expect(Date.now() - started).toBeLessThan(400)
+    expect(sdk.kills).toBe(0)
+    await new Promise((done) => setTimeout(done, 700))
+    expect(sdk.kills).toBe(1)
+  })
+
+  it('does not take a check that was aborted for passed, whatever the container printed', async () => {
+    const root = dir()
+    const abort = new AbortController()
+    const extra: { onProbe?: () => void } = { onProbe: () => abort.abort() }
+    const sdk = fakeSdk(undefined, extra)
+    const opts = options(root, sdk)
+    acknowledgeNativeSandbox(opts.home as string)
+    const tool = createBashTool(opts)
+
+    const interrupted = await run(tool, root, { command: 'Get-Date' }, abort.signal)
+    expect(interrupted.content).toMatch(/Interrupted while the sandbox was being checked/)
+    const seen = sdk.requests.length
+
+    delete extra.onProbe
+    const result = await run(tool, root, { command: 'Get-Date' })
+    expect(result.content).toMatch(/ran/)
+    // The whole check ran again before the command did.
+    expect(sdk.requests.length - seen).toBe(3)
   })
 
   it('gives no network, and says why, where the allowlist is asked for', async () => {
