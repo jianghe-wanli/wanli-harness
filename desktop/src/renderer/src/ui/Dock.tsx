@@ -145,6 +145,22 @@ function Chips(props: {
   )
 }
 
+/** Where the cursor was in each draft: the box of a session is a new one after it reconnects. */
+const carets = new Map<
+  string,
+  [start: number, end: number, direction: 'forward' | 'backward' | 'none']
+>()
+
+/** Focus the box with the cursor where it was left, or after the text. */
+function focusDraft(el: HTMLTextAreaElement | null, draftKey: string): void {
+  if (!el) return
+  const length = el.value.length
+  const [start, end, direction] = carets.get(draftKey) ?? [length, length, 'none']
+  el.focus()
+  if (document.activeElement !== el) return
+  el.setSelectionRange(Math.min(start, length), Math.min(end, length), direction)
+}
+
 function Composer(props: {
   draftKey: string
   placeholder: string
@@ -169,7 +185,7 @@ function Composer(props: {
   }, [text])
 
   useEffect(() => {
-    area.current?.focus()
+    focusDraft(area.current, props.draftKey)
   }, [props.draftKey])
 
   // Picking a mode or a project leaves the focus on a menu that is gone.
@@ -185,12 +201,13 @@ function Composer(props: {
     }
     if (!owed.current || disabled) return
     owed.current = false
-    if (document.activeElement === document.body) area.current?.focus()
-  }, [popover, disabled])
+    if (document.activeElement === document.body) focusDraft(area.current, props.draftKey)
+  }, [popover, disabled, props.draftKey])
 
   const submit = (value: string): void => {
     if (props.disabled || props.running || !value.trim()) return
     store.setDraft(props.draftKey, '')
+    carets.delete(props.draftKey)
     store.send(value).catch(() => store.setDraft(props.draftKey, value))
   }
 
@@ -232,6 +249,13 @@ function Composer(props: {
         disabled={props.disabled}
         aria-label="输入任务"
         onChange={(e) => store.setDraft(props.draftKey, e.target.value)}
+        onSelect={(e) =>
+          carets.set(props.draftKey, [
+            e.currentTarget.selectionStart,
+            e.currentTarget.selectionEnd,
+            e.currentTarget.selectionDirection,
+          ])
+        }
         onKeyDown={onKeyDown}
       />
       <div className="bar">
