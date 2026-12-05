@@ -267,9 +267,15 @@ export async function runTurn(
       for (const call of calls) emit({ type: 'tool_start', call })
       const running = calls.map((call) => handle(call))
       // Results enter the log in the order of the calls, whichever finishes first.
-      for (const [index, call] of calls.entries()) {
-        const outcome = await running[index]
-        if (outcome !== undefined) await record(call, outcome)
+      try {
+        for (const [index, call] of calls.entries()) {
+          const outcome = await running[index]
+          if (outcome !== undefined) await record(call, outcome)
+        }
+      } catch (error) {
+        // The turn fails, but not while calls of this step still run or wait for an answer.
+        await Promise.all(running)
+        throw error
       }
     } else {
       for (const call of calls) {

@@ -1205,6 +1205,34 @@ describe('runTurn calls that may run together', () => {
     ])
   })
 
+  it('fails the turn only after every call of the step has ended when a result cannot be logged', async () => {
+    const second = gate()
+    const { tool, state } = look({
+      wait: async (name) => (name === 'b' ? second.opened : undefined),
+    })
+    const { run, session } = setup(
+      [{ toolCalls: [call('c1', 'look', { name: 'a' }), call('c2', 'look', { name: 'b' })] }],
+      { tools: new ToolRegistry([tool]) },
+    )
+    const append = session.append.bind(session)
+    session.append = async (body) => {
+      if (body.type === 'message' && body.message.role === 'tool') throw new Error('disk full')
+      return append(body)
+    }
+    let failed = false
+    const turn = run('go').catch((error: unknown) => {
+      failed = true
+      return error
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(failed).toBe(false)
+    expect(state.active).toBe(1)
+    second.open()
+    expect(await turn).toMatchObject({ message: 'disk full' })
+    expect(state.active).toBe(0)
+  })
+
   it('tells a tool the id of the call it runs', async () => {
     const ids: (string | undefined)[] = []
     const tool = defineTool({
