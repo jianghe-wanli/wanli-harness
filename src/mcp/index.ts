@@ -348,7 +348,8 @@ class ServerLink implements Server {
       this.#listProblem = undefined
       this.#opening = undefined
       this.#offer(listed)
-      if (changedMeanwhile) await this.#relist()
+      // Not awaited: connecting stays within its one deadline whatever the server keeps announcing.
+      if (changedMeanwhile) void this.#relist()
     } catch (error) {
       this.#opening = undefined
       const log = transport?.diagnostics?.() ?? ''

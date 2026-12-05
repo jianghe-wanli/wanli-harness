@@ -356,6 +356,8 @@ describe('a tool list that changes', () => {
         pagesAfterChange: tools('new'),
       }),
     })
+    const changed = new Promise<void>((resolve) => hub.onToolsChanged(resolve))
+    if (names(hub)[0] !== 'mcp__s__new') await changed
     expect(names(hub)).toEqual(['mcp__s__new'])
   })
 })
