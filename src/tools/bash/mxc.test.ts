@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { SandboxConfig } from '../../core/config.ts'
@@ -413,6 +413,8 @@ describe('the request sent to MXC', () => {
     ],
     ['Get-Date\nusing namespace System.IO', ''],
     ['using-thing namespace X', ''],
+    ["using module 'a.psm1'#x\nGet-Date", ''],
+    ['using module .\\a#b.psm1\nGet-Date', 'using module .\\a#b.psm1'],
     ['$using = 1', ''],
     ['"using namespace System.IO"', ''],
   ])(
@@ -426,6 +428,87 @@ describe('the request sent to MXC', () => {
       expect(script).toContain(`\n${command.slice(head.length)}\n$wanliOk = $?\n`)
     },
   )
+})
+
+describe('using statements that name a file', () => {
+  const cwd = 'C:\\work\\my proj'
+  const head = (command: string): string => {
+    const script = powershellScript(command, cwd)
+    return script.slice(1, script.indexOf('\nImport-Module'))
+  }
+
+  it.each([
+    ['using module .\\tools.psm1', "using module 'C:\\work\\my proj\\tools.psm1'"],
+    ['using module sub\\tools.psm1', "using module 'C:\\work\\my proj\\sub\\tools.psm1'"],
+    ['using module ..\\shared\\tools.psm1', "using module 'C:\\work\\shared\\tools.psm1'"],
+    ["using module '.\\my tools.psm1'", "using module 'C:\\work\\my proj\\my tools.psm1'"],
+    ['using module ".\\my tools.psm1"', "using module 'C:\\work\\my proj\\my tools.psm1'"],
+    ['USING  Module\t.\\dir  ', "USING  Module\t'C:\\work\\my proj\\dir'  "],
+    ['using module ".\\it\'s.psm1"', "using module 'C:\\work\\my proj\\it''s.psm1'"],
+    ['using assembly .\\a.dll', "using assembly 'C:\\work\\my proj\\a.dll'"],
+    ['using assembly a.dll', "using assembly 'C:\\work\\my proj\\a.dll'"],
+    ['using module .\\a#b.psm1', "using module 'C:\\work\\my proj\\a#b.psm1'"],
+    ['using module .\\a.psm1 #b', "using module 'C:\\work\\my proj\\a.psm1' "],
+    ['using assembly Tools.EXE', "using assembly 'C:\\work\\my proj\\Tools.EXE'"],
+    ['using assembly lib/a.dll', "using assembly 'C:\\work\\my proj\\lib\\a.dll'"],
+  ])('resolves %j against the working directory', (statement, expected) => {
+    expect(head(`${statement}\nGet-Date`)).toBe(expected)
+  })
+
+  it.each([
+    // Already resolved against the working directory, or looked up by name, by PowerShell itself.
+    'using module ./tools.psm1',
+    'using module sub/tools.psm1',
+    'using module Pester',
+    'using module tools.psm1',
+    'using namespace System.IO',
+    // Installed on the machine and found by name.
+    'using assembly System.Web',
+    'using assembly System.Windows.Forms',
+    // Rooted.
+    'using module C:\\mods\\tools.psm1',
+    'using module \\\\server\\share\\tools.psm1',
+    'using module \\mods\\tools.psm1',
+    'using module C:tools.psm1',
+    'using assembly D:\\lib\\a.dll',
+    'using assembly /lib/a.dll',
+    // Not plain text: left to fail as PowerShell decides.
+    'using module ".\\$name.psm1"',
+    'using module .\\to`ols.psm1',
+    'using module ""',
+  ])('keeps %j as it is', (statement) => {
+    expect(head(`${statement}\nGet-Date`)).toBe(statement)
+  })
+
+  it('touches only the statements a command opens with, and keeps what lies between them', () => {
+    const command =
+      "# mods\r\nusing namespace System.IO; using module .\\a.psm1 # first\n<# x #>\nusing module '.\\b.psm1'\nWrite-Output 'using module .\\c.psm1'\nusing module .\\d.psm1"
+    const script = powershellScript(command, cwd)
+    expect(script).toBe(
+      "\ufeff# mods\r\nusing namespace System.IO; using module 'C:\\work\\my proj\\a.psm1' # first\n<# x #>\nusing module 'C:\\work\\my proj\\b.psm1'\n" +
+        powershellScript("\nWrite-Output 'using module .\\c.psm1'\nusing module .\\d.psm1").slice(
+          1,
+        ),
+    )
+  })
+
+  it('writes the script of a command with the statement resolved against its working directory', async () => {
+    const root = dir()
+    const sub = join(root, 'pkg')
+    mkdirSync(sub)
+    const scripts: string[] = []
+    const sdk = fakeSdk((script) => {
+      scripts.push(script)
+      return { output: 'ran\n' }
+    })
+    const opts = options(root, sdk)
+    acknowledgeNativeSandbox(opts.home as string)
+    await run(createBashTool(opts), sub, { command: 'using module .\\tools.psm1\nGet-Date' })
+    expect(scripts).toHaveLength(1)
+    expect(scripts[0]).toContain(
+      `using module '${win32.resolve(sub, 'tools.psm1')}'\nImport-Module`,
+    )
+  })
 })
 
 describe('bash on native Windows with the MXC sandbox asked for', () => {
