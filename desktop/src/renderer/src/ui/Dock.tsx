@@ -10,6 +10,7 @@ import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { memoryAsk, SCOPE_NAME, type MemoryAsk } from '../state/memory.ts'
 import { Icon } from './icons.tsx'
 import { slashOptions } from '../state/skills.ts'
+import { todosDone, type TodoItem } from '../state/todos.ts'
 
 function ModePopover(props: { up?: boolean; style?: React.CSSProperties }) {
   const store = useStore()
@@ -547,6 +548,50 @@ function PlanBar(props: { back: PermissionMode; ready: boolean; disabled: boolea
   )
 }
 
+const TODO_MARK: Record<TodoItem['status'], string> = {
+  pending: '○',
+  in_progress: '◐',
+  completed: '✓',
+}
+const TODO_STATUS_TEXT: Record<TodoItem['status'], string> = {
+  pending: '待办',
+  in_progress: '进行中',
+  completed: '已完成',
+}
+
+/** The model's todo list. Its text is model output and is shown as plain text. */
+function Todos(props: { todos: TodoItem[] }) {
+  const [open, setOpen] = useState(true)
+  const { todos } = props
+  const done = todosDone(todos)
+  const active = todos.find((item) => item.status === 'in_progress')
+  return (
+    <div className="todos" role="region" aria-label="待办列表">
+      <button type="button" className="todos-h" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name="list" size="s" />
+        <span className="t">待办</span>
+        <span className="n">
+          {done}/{todos.length}
+        </span>
+        {!open && active && <span className="cur">{active.content}</span>}
+        <Icon name="chevron" size="xs" className={open ? 'chev open' : 'chev'} />
+      </button>
+      {open && (
+        <ul>
+          {todos.map((item, index) => (
+            <li key={index} className={item.status}>
+              <span className="m" role="img" aria-label={TODO_STATUS_TEXT[item.status]}>
+                {TODO_MARK[item.status]}
+              </span>
+              <span className="c">{item.content}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 export function Dock(props: { live: Live }) {
   const app = useApp()
   const store = useStore()
@@ -566,6 +611,7 @@ export function Dock(props: { live: Live }) {
   return (
     <div className="dock">
       <div className="col" style={{ position: 'relative' }}>
+        {view.todos.some((item) => item.status !== 'completed') && <Todos todos={view.todos} />}
         {view.approval ? (
           <>
             <Ask approval={view.approval} waiting={view.approvalsWaiting} live={live} />
