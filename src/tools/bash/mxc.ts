@@ -494,11 +494,17 @@ export async function runMxc(
       // Killed as soon as it exists; nothing reads its output.
       starting.then(
         (late) => {
+          // Drained and waited for, so that its pipes are closed and not left open.
+          for (const stream of [late.standardOutput, late.standardError]) {
+            stream?.on('error', () => undefined)
+            stream?.resume()
+          }
           try {
             late.kill()
           } catch {
             // Already gone, which is the goal.
           }
+          late.wait().catch(() => undefined)
         },
         () => undefined,
       )

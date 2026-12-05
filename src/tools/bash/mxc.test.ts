@@ -49,6 +49,8 @@ type Behaviour = (
 interface Fake extends MxcSdk {
   requests: MxcRequest[]
   kills: number
+  /** Containers whose output was read to its end. */
+  drained: number
 }
 
 /** An SDK whose containers pass the start-up check and then do what `behaviour` says. */
@@ -66,6 +68,7 @@ function fakeSdk(
   const fake: Fake = {
     requests: [],
     kills: 0,
+    drained: 0,
     probe: () => ({
       tier: extra.tier ?? 'base-container',
       warnings: [],
@@ -87,6 +90,9 @@ function fakeSdk(
             : behaviour(script, request)
       const stdout = new PassThrough()
       const stderr = new PassThrough()
+      stdout.once('end', () => {
+        fake.drained += 1
+      })
       let finish: (result: { exitCode: number; timedOut: boolean }) => void = () => undefined
       const done = new Promise<{ exitCode: number; timedOut: boolean }>((resolve) => {
         finish = resolve
@@ -609,6 +615,7 @@ describe('bash on native Windows with the MXC sandbox asked for', () => {
     expect(sdk.kills).toBe(0)
     await new Promise((done) => setTimeout(done, 700))
     expect(sdk.kills).toBe(1)
+    expect(sdk.drained).toBe(1)
   })
 
   it('does not take a check that was aborted for passed, whatever the container printed', async () => {
