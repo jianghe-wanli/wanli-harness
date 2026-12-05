@@ -47,7 +47,7 @@ describe('completion and help', () => {
   })
 
   it('never offers a skill under the name of a built-in', () => {
-    expect(completeSlash('/ex', skills)).toEqual(['/exit '])
+    expect(completeSlash('/ex', skills)).toEqual(['/exit ', '/export '])
     const lines = skillHelpLines(skills)
     expect(lines.join('\n')).toContain('/review [pr]')
     expect(lines.join('\n')).toContain('(project)')
