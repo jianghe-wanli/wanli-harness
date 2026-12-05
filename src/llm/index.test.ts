@@ -689,6 +689,13 @@ describe('abort and timeout', () => {
     })
     // Mixed text, and a character outside the basic plane counted once.
     expect(await usageOf('修复 login 的 bug', '𠮷')).toEqual({ inputTokens: 10, outputTokens: 5 })
+    // Vertical punctuation and the rarer kana blocks count as CJK too.
+    expect(
+      await usageOf('\uFE10\uFE11\uFE12\uFE19', '\u{1AFF0}\u{1AFF1}\u{1AFF2}\u{1AFF3}'),
+    ).toEqual({
+      inputTokens: 8,
+      outputTokens: 8,
+    })
   })
 
   it('carries the usage the provider reported before an aborted stream ended', async () => {
