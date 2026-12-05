@@ -15,6 +15,7 @@ import type {
   ToolResult,
   ToolSpec,
 } from '../core/types.ts'
+import { createWorktree, type Worktree, type WorktreeChanges } from './worktree.ts'
 import {
   EXPLORE_TOOLS,
   stopExplanation,
@@ -37,13 +38,57 @@ export interface TaskToolOptions {
   sessions: SessionStore
   /** A fresh context loader for each subagent session. */
   createContext(): ContextLoader
+  /**
+   * Lets a `general` subagent work in a git worktree of its own when the call
+   * asks for it. Without it the `worktree` argument is not offered.
+   */
+  worktrees?: WorktreeOptions
+}
+
+/** What a subagent that works in a worktree is built from: everything in it treats `root` as the project. */
+export interface WorktreeScope {
+  tools: ToolRegistry
+  permissions: PermissionEngine
+  createContext(): ContextLoader
+}
+
+export interface WorktreeOptions {
+  /** The project: the top of a git work tree. */
+  projectRoot: string
+  /** Where worktrees are created; outside the project and outside `home`. */
+  dir: string
+  /** Harness state root. */
+  home: string
+  env?: Record<string, string | undefined>
+  /** Environment variables git must not see, such as the model key. */
+  hiddenEnv?: readonly string[]
+  /**
+   * Tools, permission engine and context loader whose project root is `root`.
+   * `gitDir` is the git directory of the project, which git commands in the
+   * worktree have to read.
+   */
+  scope(root: string, gitDir: string): Promise<WorktreeScope> | WorktreeScope
 }
 
 interface TaskArgs {
   description: string
   prompt: string
   agent: AgentKind
+  worktree: boolean
 }
+
+/** Where one subagent runs and what it may use. */
+interface Scope {
+  tools: ToolRegistry
+  permissions: PermissionEngine
+  createContext(): ContextLoader
+  cwd: string
+  /** Set when the subagent works in a worktree instead of the workspace. */
+  worktree?: Worktree
+}
+
+/** Kept free in a tool result for what is said about the worktree after the report. */
+const WORKTREE_NOTE_CHARS = 2_500
 
 const MAX_ERROR_CHARS = 1_000
 /** Room kept for the lines around a clipped report. */
@@ -66,6 +111,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
         agents,
         exploreTools: exploreNames,
         maxConcurrent: slots.size,
+        worktrees: options.worktrees !== undefined,
       }),
       parameters: {
         type: 'object',
@@ -84,6 +130,15 @@ export function createTaskTool(options: TaskToolOptions): Tool {
             enum: agents,
             description: 'Which agent runs the task. Defaults to `general`.',
           },
+          ...(options.worktrees !== undefined
+            ? {
+                worktree: {
+                  type: 'boolean',
+                  description:
+                    'Only for `general`. `true` runs the subagent in a git worktree of its own; its changes come back as a branch that you apply yourself. Defaults to `false`.',
+                },
+              }
+            : {}),
         },
         required: ['description', 'prompt'],
         additionalProperties: false,
@@ -104,7 +159,17 @@ export function createTaskTool(options: TaskToolOptions): Tool {
           `"agent" must be one of: ${agents.join(', ')}. Got ${JSON.stringify(agent.slice(0, 40))}.`,
         )
       }
-      return { description, prompt, agent: agent as AgentKind }
+      const worktree = args.worktree ?? false
+      if (typeof worktree !== 'boolean') throw new ToolInputError('"worktree" must be a boolean.')
+      if (worktree && options.worktrees === undefined) {
+        throw new ToolInputError('"worktree" is not available here. Leave it out.')
+      }
+      if (worktree && agent !== 'general') {
+        throw new ToolInputError(
+          '"worktree" only applies to the `general` agent: `explore` changes nothing. Leave it out.',
+        )
+      }
+      return { description, prompt, agent: agent as AgentKind, worktree }
     },
 
     // The task itself touches nothing; every tool call of the subagent is authorised on its own.
@@ -114,12 +179,6 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     concurrent: (args) => args.agent === 'explore' && slots.size > 1,
 
     async execute(args, ctx) {
-      const tools =
-        args.agent === 'explore'
-          ? exploreTools
-          : new FollowingTools(options.deps.tools, (name) => name !== TASK_TOOL_NAME)
-      const limit = options.maxToolResultChars
-
       let release: () => void
       try {
         release = await slots.take(ctx.signal)
@@ -130,23 +189,83 @@ export function createTaskTool(options: TaskToolOptions): Tool {
         }
       }
       try {
-        return await start(args, ctx, tools, limit)
+        if (args.worktree) return await startInWorktree(args, ctx)
+        const scope: Scope = {
+          tools:
+            args.agent === 'explore'
+              ? exploreTools
+              : new FollowingTools(options.deps.tools, (name) => name !== TASK_TOOL_NAME),
+          permissions: args.agent === 'explore' ? readOnly : options.deps.permissions,
+          createContext: options.createContext,
+          cwd: ctx.cwd,
+        }
+        return await start(args, ctx, scope, options.maxToolResultChars)
       } finally {
         release()
       }
     },
   })
 
+  /**
+   * Nothing runs unless the worktree and everything scoped to it exist: a
+   * subagent that was to be kept out of the workspace is never run in it.
+   */
+  async function startInWorktree(args: TaskArgs, ctx: ToolContext): Promise<ToolResult> {
+    const host = options.worktrees
+    const refused = (why: string): ToolResult => ({
+      content: `The subagent was not started: no git worktree could be set up for it (${clip(why, MAX_ERROR_CHARS)}). Nothing was done. Call \`task\` without \`worktree\` only if the subagent may work directly in the workspace.`,
+      isError: true,
+    })
+    if (host === undefined) return refused('worktrees are not available')
+    if (ctx.signal.aborted) {
+      return {
+        content: `The subagent was not started: ${stopExplanation('aborted', options.config, ctx.signal)}`,
+        isError: true,
+      }
+    }
+    let worktree: Worktree
+    try {
+      worktree = await createWorktree(host)
+    } catch (error) {
+      return refused(errorMessage(error))
+    }
+    let result: ToolResult
+    try {
+      const scoped = await host.scope(worktree.root, worktree.gitDir)
+      const scope: Scope = {
+        tools: pickTools(scoped.tools, (name) => name !== TASK_TOOL_NAME),
+        permissions: scoped.permissions,
+        createContext: () => scoped.createContext(),
+        cwd: worktree.cwdFor(ctx.cwd),
+        worktree,
+      }
+      const limit = Math.max(0, options.maxToolResultChars - WORKTREE_NOTE_CHARS)
+      result = await start(args, ctx, scope, limit)
+    } catch (error) {
+      result = refused(errorMessage(error))
+    }
+    let changes: WorktreeChanges
+    try {
+      changes = await worktree.finish(args.description)
+    } catch (error) {
+      result.content += `\n\n[The changes the subagent made in its worktree ${worktree.root} could not be recorded: ${clip(errorMessage(error), MAX_ERROR_CHARS)}. Nothing was changed in the workspace. Tell the user.]`
+      result.isError = true
+      return result
+    }
+    result.content += `\n\n${worktreeNote(changes)}`
+    return result
+  }
+
   async function start(
     args: TaskArgs,
     ctx: ToolContext,
-    tools: ToolRegistry,
+    scope: Scope,
     limit: number,
   ): Promise<ToolResult> {
     let session: Session
     try {
       session = await options.sessions.create({
-        cwd: ctx.cwd,
+        cwd: scope.cwd,
         parentId: ctx.sessionId,
         kind: 'subagent',
       })
@@ -159,7 +278,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
 
     let result: ToolResult
     try {
-      result = await run(session, tools, args, ctx)
+      result = await run(session, scope, args, ctx, limit)
     } catch (error) {
       const interrupted = ctx.signal.aborted
       result = stopped(
@@ -205,12 +324,13 @@ export function createTaskTool(options: TaskToolOptions): Tool {
 
   async function run(
     session: Session,
-    tools: ToolRegistry,
+    scope: Scope,
     args: TaskArgs,
     ctx: ToolContext,
+    limit: number,
   ): Promise<ToolResult> {
-    const context = options.createContext()
-    const permissions = args.agent === 'explore' ? readOnly : options.deps.permissions
+    const context = scope.createContext()
+    const { tools, permissions } = scope
     const approver = approverFor(ctx, permissions)
     const limits = {
       maxSteps: options.config.maxSteps,
@@ -218,11 +338,17 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       maxToolResultChars: options.maxToolResultChars,
     }
     const base = await context.systemPrompt({
-      cwd: ctx.cwd,
+      cwd: scope.cwd,
       tools: tools.specs(),
       model: options.deps.llm.model,
     })
-    const instructions = subagentInstructions({ agent: args.agent, maxSteps: limits.maxSteps })
+    const instructions = subagentInstructions({
+      agent: args.agent,
+      maxSteps: limits.maxSteps,
+      ...(scope.worktree !== undefined && options.worktrees !== undefined
+        ? { worktree: { root: scope.worktree.root, projectRoot: options.worktrees.projectRoot } }
+        : {}),
+    })
     await session.append({
       type: 'message',
       message: { role: 'system', content: `${base}\n\n${instructions}` },
@@ -238,15 +364,30 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       },
     )
     if (turn.reason === 'done') {
-      return { content: clip(turn.text, options.maxToolResultChars) }
+      return { content: clip(turn.text, limit) }
     }
     return stopped(
       session,
       stopExplanation(turn.reason, limits, ctx.signal),
       turn.text.trim() !== '' ? turn.text : lastAssistantText(session),
-      options.maxToolResultChars,
+      limit,
     )
   }
+}
+
+/** What the calling model is told about the worktree after the report: where the changes are and how to take them. */
+function worktreeNote(changes: WorktreeChanges): string {
+  const lines =
+    changes.branch === undefined
+      ? [
+          'The subagent worked in a git worktree of its own and left no file changes there. Nothing was changed in the workspace.',
+        ]
+      : [
+          `The subagent worked in a git worktree of its own. Nothing was changed in the workspace: its file changes are on the branch \`${changes.branch}\`.`,
+          ...(changes.stat !== undefined && changes.stat !== '' ? [changes.stat] : []),
+          `Review them with \`git show ${changes.branch}\`. To apply them to the workspace run \`git show --format= --binary ${changes.branch} | git apply\`, or take single files with \`git checkout ${changes.branch} -- <path>\`. Delete the branch with \`git branch -D ${changes.branch}\` when it is no longer needed.`,
+        ]
+  return `[${[...lines, ...changes.problems].join('\n')}]`
 }
 
 /** The engine of an `explore` run: whatever its tools ask for, nothing but reading can be allowed. */

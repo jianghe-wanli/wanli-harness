@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createCheckpointer } from './checkpoint/index.ts'
 import {
   createContextLoader,
@@ -175,14 +175,16 @@ export async function createApp(options: AppOptions): Promise<App> {
       hiddenEnv: [config.provider.apiKeyEnv],
       projectRoot: paths.projectRoot,
     })
+    const webTools = createWebTools({
+      maxResultChars: config.limits.maxToolResultChars,
+      ...(options.version !== undefined ? { version: options.version } : {}),
+    }).map((tool) => hooks.wrapTool(tool))
     const baseTools = [
-      ...createFsTools({ projectRoot: paths.projectRoot }),
-      createBashTool(bashOptions),
-      ...createWebTools({
-        maxResultChars: config.limits.maxToolResultChars,
-        ...(options.version !== undefined ? { version: options.version } : {}),
-      }),
-    ].map((tool) => hooks.wrapTool(tool))
+      ...[...createFsTools({ projectRoot: paths.projectRoot }), createBashTool(bashOptions)].map(
+        (tool) => hooks.wrapTool(tool),
+      ),
+      ...webTools,
+    ]
     let mcpTools = new Map(mcp.tools.map((tool) => [tool, hooks.wrapTool(tool)]))
     const tools = new ToolRegistry([...baseTools, ...mcpTools.values()])
     // Subagents get the base and MCP tools, which leaves out the task tool itself and the memory tool.
@@ -246,6 +248,40 @@ export async function createApp(options: AppOptions): Promise<App> {
             maxToolResultChars: config.limits.maxToolResultChars,
             sessions,
             createContext: newContext,
+            worktrees: {
+              projectRoot: paths.projectRoot,
+              // Beside the harness home, not in it: the home is hidden from commands and closed to writes.
+              dir: join(`${paths.home}-worktrees`, basename(paths.projectStateDir)),
+              home: paths.home,
+              env,
+              hiddenEnv: [config.provider.apiKeyEnv],
+              // The same tools, rules and sandbox as the main agent, with the worktree as the project.
+              scope: async (root, gitDir) => ({
+                tools: new ToolRegistry([
+                  ...[
+                    ...createFsTools({ projectRoot: root }),
+                    createBashTool({
+                      ...bashOptions,
+                      projectRoot: root,
+                      sandbox: {
+                        ...config.sandbox,
+                        readableRoots: [...config.sandbox.readableRoots, gitDir],
+                      },
+                    }),
+                  ].map((tool) => hooks.wrapTool(tool)),
+                  ...webTools,
+                  ...mcpTools.values(),
+                ]),
+                permissions: await createPermissionEngine({
+                  config: config.permissions,
+                  projectRoot: root,
+                  home: paths.home,
+                  rememberedRulesFile: join(paths.projectStateDir, 'permissions.yaml'),
+                  writableRoots: config.sandbox.writableRoots,
+                }),
+                createContext: () => createContextLoader({ projectRoot: root, home: paths.home }),
+              }),
+            },
           }),
         ),
       )

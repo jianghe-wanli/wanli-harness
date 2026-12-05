@@ -25,6 +25,12 @@ import {
   type ScriptedStep,
 } from '../testing/fakes.ts'
 import { createTaskTool, type TaskToolOptions } from './index.ts'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach } from 'vitest'
+import { removeTempDir } from '../testing/temp.ts'
 
 class MemoryStore implements SessionStore {
   readonly created: MemorySession[] = []
@@ -98,6 +104,7 @@ function harness(
     compactor?: Compactor
     context?: () => ContextLoader
     approver?: Approver
+    worktrees?: TaskToolOptions['worktrees']
   } = {},
 ): Harness {
   const llm = new ScriptedLLM(steps)
@@ -123,6 +130,7 @@ function harness(
       contexts.push(context)
       return context
     },
+    ...(overrides.worktrees !== undefined ? { worktrees: overrides.worktrees } : {}),
   })
   const ctx: ToolContext = {
     cwd: '/work/project',
@@ -151,7 +159,7 @@ describe('task tool arguments', () => {
   const { tool } = harness([])
 
   it('defaults to the general agent', () => {
-    expect(tool.parse(TASK)).toEqual({ ...TASK, agent: 'general' })
+    expect(tool.parse(TASK)).toEqual({ ...TASK, agent: 'general', worktree: false })
     expect(tool.parse({ ...TASK, agent: 'explore' })).toMatchObject({ agent: 'explore' })
   })
 
@@ -1015,5 +1023,225 @@ describe('the explore agent', () => {
     const h = harness([])
     expect(h.tool.concurrent?.(h.tool.parse({ ...TASK, agent: 'explore' }))).toBe(true)
     expect(h.tool.concurrent?.(h.tool.parse(TASK))).toBe(false)
+  })
+})
+
+describe('a subagent in a git worktree', () => {
+  let base: string
+  let project: string
+  const scoped: { root: string; gitDir: string }[] = []
+
+  const git = (args: string[]): string =>
+    execFileSync('git', args, {
+      cwd: project,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        TEMP: process.env.TEMP,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_AUTHOR_NAME: 't',
+        GIT_AUTHOR_EMAIL: 't@localhost',
+        GIT_COMMITTER_NAME: 't',
+        GIT_COMMITTER_EMAIL: 't@localhost',
+      },
+    })
+
+  beforeEach(() => {
+    base = mkdtempSync(join(tmpdir(), 'wanli-task-worktree-'))
+    project = join(base, 'project')
+    mkdirSync(join(project, 'src'), { recursive: true })
+    mkdirSync(join(base, 'home'))
+    git(['init', '-q', '-b', 'main'])
+    writeFileSync(join(project, 'src', 'a.txt'), 'a\n')
+    git(['add', '-A'])
+    git(['commit', '-q', '-m', 'first'])
+    scoped.length = 0
+  })
+
+  afterEach(() => {
+    removeTempDir(base)
+  })
+
+  /** A `write` tool that creates `made.txt` in the directory it is run in. */
+  const writer = (): ReturnType<typeof fakeTool> =>
+    fakeTool('write', {
+      async execute(ctx) {
+        writeFileSync(join(ctx.cwd, 'made.txt'), 'made\n')
+        return { content: 'written' }
+      },
+    })
+
+  function isolated(
+    steps: ScriptedStep[],
+    options: {
+      projectRoot?: string
+      scopeTools?: Tool[]
+      scope?: NonNullable<TaskToolOptions['worktrees']>['scope']
+      maxToolResultChars?: number
+    } = {},
+  ): Harness & { scopePermissions: StaticPermissions; scopeContexts: ContextLoader[] } {
+    const scopePermissions = new StaticPermissions('allow')
+    const scopeContexts: ContextLoader[] = []
+    const made = harness(steps, {
+      ...(options.maxToolResultChars !== undefined
+        ? { maxToolResultChars: options.maxToolResultChars }
+        : {}),
+      worktrees: {
+        projectRoot: options.projectRoot ?? project,
+        dir: join(base, 'worktrees'),
+        home: join(base, 'home'),
+        env: { ...process.env },
+        scope:
+          options.scope ??
+          ((root, gitDir) => {
+            scoped.push({ root, gitDir })
+            return {
+              tools: new ToolRegistry(options.scopeTools ?? [writer(), fakeTool('task')]),
+              permissions: scopePermissions,
+              createContext() {
+                const context = { ...noContext }
+                scopeContexts.push(context)
+                return context
+              },
+            }
+          }),
+      },
+    })
+    return {
+      ...made,
+      scopePermissions,
+      scopeContexts,
+      run: (args, extra = {}) =>
+        made.tool.execute(made.tool.parse(args), { ...made.ctx, cwd: project, ...extra }),
+    }
+  }
+
+  const WORK = { ...TASK, worktree: true }
+
+  it('offers the argument only when worktrees are available', () => {
+    const plain = harness([]).tool
+    expect(JSON.stringify(plain.spec.parameters)).not.toContain('worktree')
+    expect(plain.spec.description).not.toContain('worktree')
+    expect(() => plain.parse(WORK)).toThrow(ToolInputError)
+
+    const { tool } = isolated([])
+    expect(JSON.stringify(tool.spec.parameters)).toContain('worktree')
+    expect(tool.spec.description).toContain('`worktree: true`')
+    expect(tool.parse(WORK)).toMatchObject({ agent: 'general', worktree: true })
+    expect(() => tool.parse({ ...WORK, agent: 'explore' })).toThrow(/only applies/)
+    expect(() => tool.parse({ ...TASK, worktree: 'yes' })).toThrow(ToolInputError)
+    expect(tool.concurrent?.(tool.parse(WORK))).toBe(false)
+  })
+
+  it('runs the subagent with the tools, permissions and context of the worktree', async () => {
+    const h = isolated([{ toolCalls: [call('write')] }, { text: 'The file is made.' }])
+
+    const result = await h.run(WORK, { cwd: join(project, 'src') })
+
+    expect(result.isError).toBeUndefined()
+    expect(scoped).toHaveLength(1)
+    const root = scoped[0]?.root as string
+    expect(root.startsWith(join(base, 'worktrees'))).toBe(true)
+    expect(scoped[0]?.gitDir).toBe(join(project, '.git'))
+    expect(toolNames(h.llm)).toEqual(['write'])
+    expect(h.store.created[0]?.meta.cwd).toBe(join(root, 'src'))
+    expect(h.scopeContexts).toHaveLength(1)
+    expect(h.contexts).toHaveLength(0)
+    expect(h.permissions.evaluated).toEqual([])
+    expect(String(h.llm.requests[0]?.messages[0]?.content)).toContain(
+      `You work in a git worktree at ${root}`,
+    )
+  })
+
+  it('returns the report with the branch and leaves the workspace unchanged', async () => {
+    const h = isolated([{ toolCalls: [call('write')] }, { text: 'The file is made.' }])
+
+    const result = await h.run(WORK)
+
+    const branch = /`(wanli\/task-[0-9a-f]{8})`/.exec(result.content)?.[1] as string
+    expect(result.content.startsWith('The file is made.')).toBe(true)
+    expect(result.content).toContain('Nothing was changed in the workspace')
+    expect(result.content).toContain('made.txt')
+    expect(result.content).toContain(`git show --format= --binary ${branch} | git apply`)
+    expect(existsSync(join(project, 'made.txt'))).toBe(false)
+    expect(git(['status', '--porcelain'])).toBe('')
+    expect(git(['show', '--stat', '--format=', branch])).toContain('made.txt')
+    expect(readdirSync(join(base, 'worktrees'))).toEqual([])
+  })
+
+  it('says so when the subagent changed nothing', async () => {
+    const h = isolated([{ text: 'Nothing to do.' }])
+    const result = await h.run(WORK)
+    expect(result.content).toContain('left no file changes')
+    expect(git(['branch', '--list']).trim()).toBe('* main')
+  })
+
+  it('keeps the note about the branch when the report is too long', async () => {
+    const h = isolated([{ toolCalls: [call('write')] }, { text: 'x'.repeat(20_000) }], {
+      maxToolResultChars: 6_000,
+    })
+    const result = await h.run(WORK)
+    expect(result.content.length).toBeLessThanOrEqual(6_000)
+    expect(result.content).toMatch(/git branch -D wanli\/task-[0-9a-f]{8}/)
+  })
+
+  it('keeps what a subagent that stopped early had changed', async () => {
+    const h = isolated([{ toolCalls: [call('write')] }, { error: new Error('boom') }])
+    const result = await h.run(WORK)
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain('did not finish')
+    expect(result.content).toMatch(/on the branch `wanli\/task-/)
+    expect(existsSync(join(project, 'made.txt'))).toBe(false)
+  })
+
+  it('does not start the subagent when the project is not a git repository', async () => {
+    const plain = join(base, 'plain')
+    mkdirSync(plain)
+    const h = isolated([{ text: 'never' }], { projectRoot: plain })
+
+    const result = await h.run(WORK, { cwd: plain })
+
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain('was not started')
+    expect(result.content).toContain('not a git repository')
+    expect(result.content).toContain('without `worktree`')
+    expect(h.store.created).toHaveLength(0)
+    expect(h.llm.requests).toHaveLength(0)
+    expect(scoped).toHaveLength(0)
+  })
+
+  it('does not start the subagent when its tools cannot be scoped to the worktree', async () => {
+    const h = isolated([{ text: 'never' }], {
+      scope: () => {
+        throw new Error('no sandbox for the worktree')
+      },
+    })
+
+    const result = await h.run(WORK)
+
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain('no sandbox for the worktree')
+    expect(h.store.created).toHaveLength(0)
+    expect(h.llm.requests).toHaveLength(0)
+    expect(readdirSync(join(base, 'worktrees'))).toEqual([])
+    expect(git(['worktree', 'list']).trim().split('\n')).toHaveLength(1)
+  })
+
+  it('does not make a worktree when the turn was already stopped', async () => {
+    const h = isolated([{ text: 'never' }])
+    const controller = new AbortController()
+    controller.abort()
+    const result = await h.run(WORK, { signal: controller.signal })
+    expect(result.isError).toBe(true)
+    expect(existsSync(join(base, 'worktrees'))).toBe(false)
+  })
+
+  it('leaves a call without the argument in the workspace', async () => {
+    const h = isolated([{ toolCalls: [call('write')] }, { text: 'done' }])
+    const result = await h.run(TASK)
+    expect(result.content).toBe('done')
+    expect(scoped).toHaveLength(0)
+    expect(h.store.created[0]?.meta.cwd).toBe(project)
   })
 })

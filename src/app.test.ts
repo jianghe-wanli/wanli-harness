@@ -21,7 +21,7 @@ beforeEach(async () => {
   project = join(root, 'project')
   await mkdir(join(root, 'home'), { recursive: true })
   await mkdir(project)
-  execFileSync('git', ['init', '-q', project])
+  execFileSync('git', ['init', '-q', '-b', 'main', project])
   env = { WANLI_HOME: join(root, 'home'), PATH: process.env.PATH }
 })
 
@@ -611,6 +611,142 @@ describe('long-term memory', () => {
     expect(String(llm.requests[1]?.messages[0]?.content)).not.toContain('PROJECT-NOTE')
     expect(JSON.stringify(llm.requests[2]?.messages)).toContain('Unknown tool \\"memory\\"')
     expect(readFileSync(join(projectMemoryDir(), 'MEMORY.md'), 'utf8')).toBe('- PROJECT-NOTE\n')
+    await session.close()
+    await app.close()
+  })
+})
+
+describe('a subagent in a git worktree', () => {
+  const git = (args: string[]): string =>
+    execFileSync('git', args, {
+      cwd: project,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        TEMP: process.env.TEMP,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_AUTHOR_NAME: 't',
+        GIT_AUTHOR_EMAIL: 't@localhost',
+        GIT_COMMITTER_NAME: 't',
+        GIT_COMMITTER_EMAIL: 't@localhost',
+      },
+    })
+
+  const commit = async (): Promise<void> => {
+    await writeFile(join(project, 'a.txt'), 'before\n')
+    git(['add', '-A'])
+    git(['commit', '-q', '-m', 'first'])
+  }
+
+  const task = (prompt: string): ScriptedStep => ({
+    toolCalls: [
+      {
+        id: 't1',
+        name: 'task',
+        arguments: JSON.stringify({ description: 'change a file', prompt, worktree: true }),
+      },
+    ],
+  })
+
+  const toolResults = (llm: ScriptedLLM, request: number): string[] =>
+    (llm.requests[request]?.messages ?? [])
+      .filter((message) => message.role === 'tool')
+      .map((message) => String(message.content))
+
+  it('keeps file tools in the worktree and hands the changes back as a branch', async () => {
+    await commit()
+    const llm = new ScriptedLLM([
+      task('change a.txt'),
+      {
+        toolCalls: [
+          {
+            id: 'c1',
+            name: 'write',
+            arguments: JSON.stringify({ path: 'new.txt', content: 'from the subagent\n' }),
+          },
+          {
+            id: 'c2',
+            name: 'write',
+            arguments: JSON.stringify({ path: join(project, 'leak.txt'), content: 'leak\n' }),
+          },
+        ],
+      },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    // In `yolo` a write inside the project needs no approval; the workspace is outside the subagent's project.
+    const [made, leaked] = toolResults(llm, 2)
+    expect(made).not.toMatch(/denied/i)
+    expect(leaked).toMatch(/denied/i)
+    expect(existsSync(join(project, 'new.txt'))).toBe(false)
+    expect(existsSync(join(project, 'leak.txt'))).toBe(false)
+    expect(git(['status', '--porcelain'])).toBe('')
+
+    const result = toolResults(llm, 3)[0] as string
+    const branch = /`(wanli\/task-[0-9a-f]{8})`/.exec(result)?.[1] as string
+    expect(result).toContain('child done')
+    expect(git(['show', '--stat', '--format=', branch])).toContain('new.txt')
+    expect(String(llm.requests[1]?.messages[0]?.content)).toContain(join(root, 'home-worktrees'))
+    expect(git(['worktree', 'list']).trim().split('\n')).toHaveLength(1)
+    await session.close()
+    await app.close()
+  })
+
+  it('refuses when the project is not a git repository', async () => {
+    await rm(join(project, '.git'), { recursive: true })
+    const llm = new ScriptedLLM([task('change a.txt'), { text: 'done' }])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    expect(toolResults(llm, 1)[0]).toContain('was not started')
+    expect(llm.requests).toHaveLength(2)
+    await session.close()
+    await app.close()
+  })
+
+  it('confines sandboxed commands to the worktree', async (test) => {
+    await commit()
+    const bash = (id: string, command: string) => ({
+      id,
+      name: 'bash',
+      arguments: JSON.stringify({ command }),
+    })
+    const llm = new ScriptedLLM([
+      task('run commands'),
+      { toolCalls: [bash('c1', 'echo inside > made.txt && git status --short')] },
+      { toolCalls: [bash('c2', `echo leak > '${join(project, 'leak.txt')}'`)] },
+      { toolCalls: [bash('c3', 'git add -A && git commit -q -m x')] },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({
+      ...options([]),
+      overrides: { permissions: { mode: 'yolo' }, sandbox: { mode: 'workspace-write' } },
+      llm,
+    })
+    if (!(await app.sandboxStatus()).active) {
+      await app.close()
+      test.skip()
+      return
+    }
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    expect(toolResults(llm, 2)[0]).toContain('made.txt')
+    // The project's git directory can be read but not written: the subagent cannot commit.
+    expect(toolResults(llm, 4)[2]).toContain('Exit code: 128')
+    expect(existsSync(join(project, 'leak.txt'))).toBe(false)
+    expect(existsSync(join(project, 'made.txt'))).toBe(false)
+    expect(git(['log', '--format=%s', 'main']).trim()).toBe('first')
+    const result = toolResults(llm, 5)[0] as string
+    const branch = /`(wanli\/task-[0-9a-f]{8})`/.exec(result)?.[1] as string
+    expect(git(['show', '--stat', '--format=', branch])).toContain('made.txt')
     await session.close()
     await app.close()
   })
