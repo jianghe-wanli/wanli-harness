@@ -106,3 +106,55 @@ test('the snapshot taken after a plan was approved has a label', () => {
     '会话开始时的工作区',
   ])
 })
+
+const ROOTED = { ...INFO, projectRoot: '/work/shop' } as ServerInfo
+const todoCall = (id: string, todos: unknown): SessionEventBody => ({
+  type: 'message',
+  message: {
+    role: 'assistant',
+    content: '',
+    toolCalls: [{ id, name: 'todo', arguments: JSON.stringify({ todos }) }],
+  },
+})
+const todoResult = (id: string, isError = false): SessionEventBody => ({
+  type: 'message',
+  message: { role: 'tool', toolCallId: id, name: 'todo', content: 'ok', isError },
+})
+
+test('the todo list is the one of the last call that succeeded', () => {
+  const list = [
+    { content: 'look', status: 'completed' },
+    { content: '<img src=x>', status: 'in_progress' },
+  ]
+  const events = log([
+    [0, user('go')],
+    [1, todoCall('a', list)],
+    [1, todoResult('a')],
+    [2, todoCall('b', [{ content: 'refused', status: 'pending' }])],
+    [2, todoResult('b', true)],
+    [3, todoCall('c', [{ content: 'bad', status: 'unknown' }])],
+    [3, todoResult('c')],
+  ])
+  const view = buildView(ROOTED, events, IDLE)
+  expect(view.todos).toEqual(list)
+  const rows = view.turns[0]?.items.flatMap((i) => (i.kind === 'tools' ? i.rows : []))
+  expect(rows?.[0]).toMatchObject({ label: '更新待办', summary: '1/2 完成', state: 'done' })
+  expect(rows?.[1]).toMatchObject({ state: 'error' })
+  expect(buildView(ROOTED, log([[0, user('go')]]), IDLE).todos).toEqual([])
+})
+
+test('the todo list repeated after a compaction starts no turn', () => {
+  const note = '[Todo list after compaction] Older history was summarised.'
+  const events = log([
+    [0, user('go')],
+    [1, todoCall('a', [{ content: 'look', status: 'pending' }])],
+    [1, todoResult('a')],
+    [2, { type: 'compaction', summary: 's', firstKeptSeq: 3, tokensBefore: 9 }],
+    [2, user(note)],
+    [3, assistant('done')],
+    [4, user(note)],
+  ])
+  const view = buildView(ROOTED, events, IDLE)
+  expect(view.turns.map((t) => t.user)).toEqual(['go', note])
+  expect(view.todos).toHaveLength(1)
+})

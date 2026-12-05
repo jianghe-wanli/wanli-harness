@@ -1,8 +1,10 @@
+import { todosOfCall } from '../app.ts'
 import type { AgentEvent, ToolCall, ToolResult, TurnEndReason } from '../core/types.ts'
 import { summarizeRequest } from './approval.ts'
 import { createMarkdownStream } from './markdown.ts'
 import type { Printer } from './printer.ts'
 import { formatDuration, oneLine, sanitize, type Style } from './style.ts'
+import { todoLines } from './todos.ts'
 
 const ARGUMENT_MAX_CHARS = 100
 
@@ -337,6 +339,10 @@ export function createRenderer(options: RendererOptions): Renderer {
         }
         subagentSteps.delete(`1:${event.call.id}`)
         out.line(toolLine(event.call, event.result, event.durationMs, style))
+        if (showText && event.result.isError !== true) {
+          const todos = todosOfCall(event.call)
+          if (todos !== undefined) for (const line of todoLines(todos, style)) out.line(line)
+        }
         return
       case 'permission': {
         clearPlaceholder()

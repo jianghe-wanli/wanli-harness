@@ -6,6 +6,7 @@ export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
   'new',
   'resume',
   'compact',
+  'todos',
   'undo',
   'plan',
   'go',
