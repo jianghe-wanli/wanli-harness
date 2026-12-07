@@ -175,8 +175,9 @@ describe.each(modes)('file access that is %s', (mode) => {
     await expect(readVerified(join(box.project, 'nope/a'), 10)).rejects.toMatchObject({
       code: 'ENOENT',
     })
+    // Windows has always said of a path through a file that it does not exist.
     await expect(readVerified(join(box.project, 'f/a'), 10)).rejects.toMatchObject({
-      code: 'ENOTDIR',
+      code: posix ? 'ENOTDIR' : 'ENOENT',
     })
     await expect(writeFileAtomic(join(box.project, 'f/a'), Buffer.from('x'))).rejects.toMatchObject(
       { code: 'ENOTDIR' },
