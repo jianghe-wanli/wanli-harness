@@ -19,6 +19,7 @@ import type {
   AgentEvent,
   ApprovalAnswer,
   ApprovalOrigin,
+  BackgroundCommandStatus,
   McpServerStatus,
   PermissionRequest,
   PermissionVerdict,
@@ -106,6 +107,8 @@ export interface ServerInfo {
   permissionMode: PermissionMode
   sandbox: SandboxInfo
   mcp: McpServerStatus[]
+  /** The background commands the model started, running and recently ended, oldest first. */
+  background: BackgroundCommandStatus[]
   /** All zero means unknown: show token counts, no cost. */
   pricing: PricingConfig
   /** True when turns are checkpointed and `session/undo` can work. */
@@ -215,10 +218,20 @@ export interface ClientMethods {
   }
   /** `App.compact`. */
   'session/compact': { params: Record<string, never>; result: { compacted: boolean } }
-  /** Sandbox, MCP and warnings as they are now. */
+  /** Sandbox, MCP, background commands and warnings as they are now. */
   'status/get': {
     params: Record<string, never>
-    result: Pick<ServerInfo, 'sandbox' | 'mcp' | 'warnings'>
+    result: Pick<ServerInfo, 'sandbox' | 'mcp' | 'background' | 'warnings'>
+  }
+  /**
+   * Asked for by the user: stops background command `id` and everything it
+   * started. May be sent while a turn runs; needs no open session. `stopped`
+   * is false when there is no such command or it has already ended. The model
+   * is told the user stopped it the next time it reads the command's output.
+   */
+  'background/stop': {
+    params: { id: string }
+    result: { stopped: boolean } & Pick<ServerInfo, 'background'>
   }
   /**
    * Asked for by the user: reconnects the MCP servers that are not connected
@@ -311,6 +324,8 @@ export interface ServerNotifications {
    */
   'session/appended': { events: SessionEvent[] }
   'approval/cancelled': { id: number }
+  /** A background command started or ended: the whole list as it is now. */
+  'background/changed': Pick<ServerInfo, 'background'>
   /** The `question/ask` request with this id no longer needs an answer: the turn was aborted. */
   'question/cancelled': { id: number }
 }

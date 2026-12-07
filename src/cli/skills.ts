@@ -14,6 +14,7 @@ export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
   'fork',
   'status',
   'mcp',
+  'jobs',
   'memory',
   'export',
   'exit',

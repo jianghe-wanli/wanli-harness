@@ -807,6 +807,15 @@ export class AcpAgent {
     this.#closing = true
     for (const active of this.#sessions.values()) active.turn?.controller.abort()
     for (const settle of [...this.#pending.values()]) settle(undefined)
+    // Not after the wait below: whoever asked for the shutdown may kill this process before it is over.
+    const stopping = Promise.allSettled(
+      [...this.#sessions.values()].flatMap(({ app }) =>
+        app
+          .background()
+          .filter((each) => each.state === 'running')
+          .map((each) => app.stopBackground(each.id)),
+      ),
+    )
 
     // Requests in flight end on their own once aborted; start-up cannot be aborted and is waited for.
     let timer: NodeJS.Timeout | undefined
@@ -822,6 +831,7 @@ export class AcpAgent {
     }
     clearTimeout(timer)
 
+    await stopping
     for (const active of [...this.#sessions.values()]) await this.#release(active, false)
     if (this.#listApp !== undefined) await this.#listApp.catch(() => undefined)
     for (const app of [...this.#looseApps]) await this.#closeApp(app)

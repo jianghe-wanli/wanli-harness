@@ -886,6 +886,22 @@ export class Store {
     }
   }
 
+  /** Stops one background command of the open session, on the user's click. */
+  async stopBackground(id: string): Promise<void> {
+    const live = this.current()
+    if (!live || live.state.closed) return
+    try {
+      const result = await this.api.request(live.connectionId, 'background/stop', { id })
+      this.dispatch(live.summary.meta.id, {
+        type: 'status',
+        status: { background: result.background },
+      })
+      if (!result.stopped) this.toast('这个后台命令已经结束。')
+    } catch (error) {
+      this.toast(`停止后台命令失败：${messageOf(error)}`)
+    }
+  }
+
   dismissError(): void {
     const live = this.current()
     if (live) this.dispatch(live.summary.meta.id, { type: 'error', message: undefined })
