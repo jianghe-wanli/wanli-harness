@@ -124,6 +124,10 @@ src/testing/      测试用内存替身
 - 相对路径按 `ctx.cwd` 解析，支持 `~`。`permissions()` 返回的路径必须是绝对路径，并解析已存在部分的符号链接（防止经符号链接逃出项目被权限引擎漏判）。
 - 输出自行截断并说明如何取得剩余内容；错误信息告诉模型下一步怎么做。
 - 写入要原子（临时文件 + rename），保留文件权限位、换行风格（CRLF）和 BOM。
+- 检查和打开之间不留空子（#123）：`execute` 解析出真实路径并确认已获授权之后，路径上任何一段都可能被换成符号链接。`read`、`write`、`edit` 和 `grep` 的内置搜索都经 `handle.ts` 访问文件，发现被换就拒绝（“now leads to a different file…”），什么都不读不写。
+  - Linux（`anchored`）：用 `O_PATH | O_DIRECTORY | O_NOFOLLOW` 打开父目录，`readlink('/proc/self/fd/<fd>')` 必须等于已授权的真实目录（这说的是句柄本身，换路径骗不了它）；之后的 `lstat`、打开（`O_NOFOLLOW | O_NONBLOCK`）、建临时文件、`rename`、`unlink` 都走 `/proc/self/fd/<fd>/<名字>`，内容从文件句柄读。缺失的父目录逐级创建，每一级都相对上一级的句柄 `mkdir` 再打开。这条路上竞态是关死的。
+  - Windows、macOS、没有 procfs 的 Linux（`checked`）：Node 没有相对句柄的调用，Windows 上也没有 `O_NOFOLLOW`，只能缩小窗口：使用前和 `rename` 前重新确认目录仍解析为自身；读时先 `lstat` 拒绝链接，打开后要求句柄的身份（`fstat` 的 `dev`／`ino`）与 `lstat(path)` 一致，再从句柄读；写时对刚建好的空临时文件做同样的确认后才写内容，`rename` 后目标的身份必须是临时文件的身份，否则报错说明内容可能落在别处（无法撤销）。窗口没有消除。
+  - 不在此列：硬链接（身份相同）；`rg` 和 `git` 子进程自己打开文件；`glob`／`grep` 遍历目录时的列目录和读 `.gitignore`（只涉及文件名，结果仍逐个按路径过权限引擎）；`permissions()` 里为预览和“未读”提示做的读取（内容只有在哈希与本会话读过的内容一致时才会出现在预览里）。
 
 各工具：
 
@@ -397,7 +401,7 @@ src/testing/      测试用内存替身
 
 - `src/core/paths.ts` 是各模块共用的路径原语。`pathProblem` 说明一个外来路径为什么必须拒绝；`pathKey`、`samePath`、`isPathUnder` 用于比较和做 map 的键（win32 上不分大小写、统一成 `/`）；`realpathExisting` 在 win32 上得到磁盘上的大小写并解开 8.3 短名（链接的处理见下）。POSIX 上这些函数不改变路径。
 - win32 上在工具边界和权限边界都拒绝：NUL、ADS、以点或空格结尾的路径段、设备命名空间（`\\.\`、`\\?\`、`\??\`）、保留设备名、盘符相对路径（`C:foo`）、没有盘符的根路径、一切 UNC／远程路径（`\\\\host\\share`、`//host/share`、`\\\\?\\UNC\\…`、`\\\\host@SSL\\…`）。访问 UNC 路径会让 Windows 向对方主机发起 SMB/WebDAV 连接并送出用户的 NTLM 凭据，所以权限引擎的路径函数对这类路径只做字面判断，绝不调用文件系统（`isNetworkPath`）；项目本身在 UNC 路径上时启动即拒绝，提示映射盘符或拷到本地。硬底线按 `/` 分隔、不分大小写匹配，`.GIT\config`、`GIT~1\config`、`C:\…\.git\config` 都命中。
-- 链接（#69）：win32 上 `realpathExisting` 不把整条路径交给系统去解析，而是逐段 `lstat`／`readlink` 自己跟随符号链接、junction 和挂载点，全部确认落在本地之后才调用 `realpathSync.native` 取磁盘上的大小写和长名。链接目标是网络路径时抛 `NetworkPathError`（`code: 'network_path'`，`target` 是它通向的共享路径，只当文本用）：文件工具在申请权限之前就拒绝，权限引擎在任何模式下 `deny`，都不会打开它。内核自己在审批之外读的文件同样处理（`leadsToNetwork`）：`AGENTS.md`、`SKILL.md` 跳过并给出警告，`.wanli/config.yaml` 报 `config_invalid`，遍历目录时不读这样的 `.gitignore`，找项目根时只看 `.git` 这一项本身。系统报告成网络路径而又对不上盘符的结果（比如没有盘符的卷）一律拒绝。检查和打开之间链接被换掉的竞态没有消除；ripgrep 和 git 自己读 `.gitignore` 等文件时不经过这层检查。
+- 链接（#69）：win32 上 `realpathExisting` 不把整条路径交给系统去解析，而是逐段 `lstat`／`readlink` 自己跟随符号链接、junction 和挂载点，全部确认落在本地之后才调用 `realpathSync.native` 取磁盘上的大小写和长名。链接目标是网络路径时抛 `NetworkPathError`（`code: 'network_path'`，`target` 是它通向的共享路径，只当文本用）：文件工具在申请权限之前就拒绝，权限引擎在任何模式下 `deny`，都不会打开它。内核自己在审批之外读的文件同样处理（`leadsToNetwork`）：`AGENTS.md`、`SKILL.md` 跳过并给出警告，`.wanli/config.yaml` 报 `config_invalid`，遍历目录时不读这样的 `.gitignore`，找项目根时只看 `.git` 这一项本身。系统报告成网络路径而又对不上盘符的结果（比如没有盘符的卷）一律拒绝。检查和打开之间链接被换掉的竞态在 win32 上只是缩小了（见 tools/fs，#123）：系统在打开时仍会跟随刚换上的链接，可能因此连到网络路径；ripgrep 和 git 自己读 `.gitignore` 等文件时不经过这层检查。
 - 映射的网络盘（`net use Z: \\host\share`）当作本地盘符对待：盘符是用户自己映射的，连接和凭据在映射时已经给出。`realpathSync.native` 会把 `Z:\dir` 报成 `\\host\share\dir`，`realpathExisting` 把它换回 `Z:\dir`，所以 `pathProblem` 里“映射一个盘符”的建议成立，项目也可以放在映射盘上。直接写 `\\host\share\…` 仍然拒绝。项目状态目录的 key 例外：它用 `volumePath`（系统对这个目录的叫法，映射盘上就是共享路径，只当文本用），所以盘符改映射到另一个共享时，原来记住的许可和检查点不会跟过去。
 - 文件身份：`pathKey` 对 win32 路径一律折叠大小写，而 NTFS 目录可以单独设成区分大小写（`fsutil file setCaseSensitiveInfo`，或由 WSL 创建），这时 `Notes.txt` 和 `notes.txt` 是两个文件。`fileIdentity` 取卷序列号加文件 ID（`stat` 的 `dev`／`ino`），`fileKey` 对存在的文件用它、对还不存在的文件退回 `pathKey`，`sameFile` 在两条路径 key 相同但都存在且身份不同时判为不同。`ReadTracker` 用 `fileKey`（每次调用现算：原子写会换文件 ID），记住的回答和 `stillAuthorised` 用 `sameFile`。`withPathLock`、会话 `cwd`、项目 key、上下文文件去重仍用 `pathKey`：它们折叠过头只会多串行化或多去重一次，不会放行什么。硬链接共用一个身份；ReFS 的 128 位文件 ID 被 Node 截成 64 位，理论上可能相撞，这时只是退回到与 `pathKey` 相同的判断。POSIX 上这些函数不碰文件系统，行为不变。
 - 原生 Windows 默认没有沙箱后端：bash 工具拒绝执行（fail closed），不退化成无沙箱，请在 WSL2 里运行。用户可以另行开启 MXC 原生后端（见「tools/bash（原生 Windows：MXC 后端）」）。hooks 需要 POSIX shell，在原生 Windows 上同样不可用。
