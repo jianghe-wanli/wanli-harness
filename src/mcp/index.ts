@@ -11,7 +11,7 @@ import { McpError, oneLine } from './errors.ts'
 import { HttpTransport } from './http.ts'
 import { RpcClient, type Transport } from './jsonrpc.ts'
 import { createRedactor, expandValues, urlSecrets, type Redactor } from './secrets.ts'
-import { StdioTransport, type ServerLaunch } from './stdio.ts'
+import { NOT_STARTED, StdioTransport, type ServerLaunch } from './stdio.ts'
 import {
   MAX_RESULT_CHARS,
   MAX_TOOLS_PER_SERVER,
@@ -96,6 +96,8 @@ const STDIN_GRACE_MS = 300
 const DEFAULT_KILL_GRACE_MS = 2000
 const MAX_TIMEOUT_MS = 2 ** 31 - 1
 const DEFAULT_RECONNECT_DELAY_MS = 1000
+/** A server that goes within this long of connecting may never have got what it needs to run. */
+const EARLY_DISCONNECT_MS = 30_000
 const MAX_RECONNECT_DELAY_FACTOR = 60
 
 interface Server {
@@ -263,6 +265,7 @@ interface Connection {
   rpc: RpcClient
   /** Whether the server said it offers tools; one that did not is never asked for them. */
   hasTools: boolean
+  connectedAt: number
 }
 
 interface Offered {
@@ -331,16 +334,41 @@ class ServerLink implements Server {
     }
     if (this.#connection === undefined) {
       const error = this.#connectError ?? 'not connected'
-      return { name, state: 'failed', tools, error: `${error}${this.#retryHint()}`, ...confinement }
+      const hint = this.#connectError === undefined ? '' : this.#networkHint(error)
+      return {
+        name,
+        state: 'failed',
+        tools,
+        error: `${error}${this.#retryHint()}${hint}`,
+        ...confinement,
+      }
     }
     const log = this.#connection.transport.diagnostics?.() ?? ''
     const detail = `disconnected: ${dropped}${log === '' ? '' : `; the server logged: ${log}`}`
     let error = `${this.#redact(detail)}${this.#retryHint()}`
     if (this.#connectError !== undefined) error += `; reconnecting failed: ${this.#connectError}`
+    const early =
+      (this.#connection.rpc.closedAt ?? 0) - this.#connection.connectedAt < EARLY_DISCONNECT_MS
+    if (early || this.#connectError !== undefined) {
+      error += this.#networkHint(this.#connectError ?? '')
+    }
     return { name, state: 'failed', tools, error, ...confinement }
   }
 
   /** Empty for a server that never connected and offers nothing to call: only the user can retry it. */
+  /**
+   * What to try when a server without network did not start or did not last. A guess, said as
+   * one: the harness cannot see why a server gave up.
+   */
+  #networkHint(reason: string): string {
+    const { command, sandbox } = this.#config
+    if (command === undefined || !isSandboxed(this.#config)) return ''
+    if (sandbox?.network === true || (sandbox?.allowedDomains.length ?? 0) > 0) return ''
+    if (reason.includes(NOT_STARTED)) return ''
+    const key = `mcp.servers.${this.#name}.sandbox`
+    return `. Hint: this server runs without network. If it needs the network (npx -y downloads packages, for example), set ${key}.network: true or ${key}.allowedDomains: [registry.npmjs.org] in the user config`
+  }
+
   #retryHint(): string {
     if (this.#closing !== undefined || this.#connecting !== undefined) return ''
     if (this.#offered.size === 0) return ''
@@ -397,7 +425,7 @@ class ServerLink implements Server {
         await transport.close().catch(() => undefined)
         return
       }
-      this.#connection = { transport, rpc, hasTools }
+      this.#connection = { transport, rpc, hasTools, connectedAt: Date.now() }
       this.#connectError = undefined
       this.#failures = 0
       this.#nextAttemptAt = 0

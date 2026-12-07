@@ -7,6 +7,9 @@ import { McpError, oneLine } from './errors.ts'
 import type { JsonRpcMessage, Transport } from './jsonrpc.ts'
 
 /** A server somebody else started, confined, and that is spoken to over its stdin and stdout. */
+/** How the reason of a server the sandbox refused begins. */
+export const NOT_STARTED = 'the server was not started'
+
 export interface ServerProcess {
   stdin: Writable
   stdout: Readable
@@ -107,7 +110,7 @@ export class StdioTransport implements Transport {
     if (options.launch !== undefined) {
       const launch = await options.launch()
       if (!launch.ok) {
-        this.#fail(`the server was not started: ${launch.reason}`)
+        this.#fail(`${NOT_STARTED}: ${launch.reason}`)
         return
       }
       if ('process' in launch) {

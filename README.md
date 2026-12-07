@@ -109,6 +109,39 @@ mcp:
       url: https://example.com/mcp
 ```
 
+### MCP 服务器在沙箱里运行
+
+stdio MCP 服务器和 bash 命令用同一个沙箱：项目只读，只能写自己的数据目录（`$WANLI_MCP_DATA`），默认断网。沙箱用不了时服务器不启动，不会退回到不受限制地运行；全局的 `sandbox.mode: off` 也不会放开 MCP 服务器，只有在用户配置里给某个服务器写 `sandbox.enabled: false` 才会。
+
+**升级须知：** 以前 MCP 服务器不受限制地运行。现在默认断网，用 `npx -y …`（要从 npm 下载包）或其他需要联网的方式启动的服务器会启动失败，直到你在 `~/.wanli/config.yaml` 里给它网络：
+
+```yaml
+mcp:
+  servers:
+    files:
+      command: npx
+      args: ['-y', '@modelcontextprotocol/server-everything']
+      sandbox:
+        allowedDomains: [registry.npmjs.org] # 或者 network: true 放开整个网络
+```
+
+断网的服务器启动失败、或连接后很快断开时，`/mcp`、桌面端和启动警告里的错误信息会附上这条提示。它只是提示：harness 无法确定服务器失败的真正原因。需要写项目或读写别的目录时，用 `projectWritable`、`writableRoots`、`readableRoots`。
+
+**Windows 原生沙箱（`sandbox.windows: mxc`）下的 Node 服务器：** 进程容器只能直接启动 `.exe`/`.com`，`npx.cmd` 这样的脚本会被拒绝；容器里也不允许查看盘符根目录，而 Node 解析脚本的真实路径时要这么做。所以把 `node.exe` 写成命令，脚本路径写在参数里，并加上两个参数（harness 不会替你加）：
+
+```yaml
+mcp:
+  servers:
+    files:
+      command: 'C:\Program Files\nodejs\node.exe'
+      args:
+        - --preserve-symlinks
+        - --preserve-symlinks-main
+        - 'C:\tools\my-mcp-server\index.js' # 放在项目之外时，再用 readableRoots 列出它所在的目录
+      sandbox:
+        readableRoots: ['C:\tools\my-mcp-server']
+```
+
 ### 让沙箱里的命令访问指定的网站
 
 沙箱默认断网。要让命令（`npm install`、`pip install`、`curl` 等）访问某些网站而不放开整个网络，在 `~/.wanli/config.yaml` 里列出允许的域名：

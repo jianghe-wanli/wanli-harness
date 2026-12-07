@@ -319,6 +319,7 @@ src/testing/      测试用内存替身
   - 默认（`sandbox` 不写）：项目只读，可写的只有服务器自己的数据目录 `<home>/mcp/<server>/`（跨重连和会话保留，路径在环境变量 `WANLI_MCP_DATA` 里）和私有 `/tmp`，没有网络，家目录里的凭据路径和 bash 沙箱一样被遮住。
   - `sandbox.projectWritable: true` 让项目可写（`.wanli`、git 钩子和配置仍只读）；`writableRoots`、`readableRoots` 是绝对路径；`network: true` 给完整网络；`network` 为 false 且 `allowedDomains` 非空时走和 bash 相同的过滤代理。
   - fail closed：没有注入 `launch`、平台没有后端、探测失败、名单代理起不来（bash 命令此时退回断网，服务器则不启动）、启动器抛错，服务器都记为 `failed` 并给出原因，不会不受限启动。唯一不受限的路径是用户级配置里该服务器的 `sandbox.enabled: false`；全局 `sandbox.mode: off` 不算。
+  - 断网（没有 `network`，也没有 `allowedDomains`）的服务器启动失败、或连接后 30 秒内断开时，`status()` 的 `error` 末尾附一条提示：怎样在用户配置里给它网络。只是提示，harness 不知道失败的真正原因；沙箱拒绝启动时不附。
   - 后端：bubblewrap 返回包装后的命令，由传输层自己 `spawn`，进程结束后调用 `release()` 关掉代理；MXC 用后端的 `serve()` 直接在进程容器里启动并交回标准流（只能启动 `.exe`/`.com`）；Node 解析脚本真实路径时要 `lstat` 盘符根目录，容器里不允许，所以 Node 写的服务器要带 `--preserve-symlinks --preserve-symlinks-main`）。
   - 每次重连都重新经过 `launch`，所以沙箱每次都重新套上；关闭时不等待还没建好的沙箱，建好后启动的东西立即被结束。
   - 状态：`McpServerStatus.sandbox` 为 `sandboxed` 或 `unconfined`（HTTP 服务器没有这一项），CLI 的 `/mcp` 和桌面端显示它；不受限的服务器在 `warnings` 里有一条。
