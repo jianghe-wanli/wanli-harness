@@ -385,7 +385,7 @@ export class BackgroundCommands {
 
   // The harness going away without `close` (a crash, `process.exit`, a closed terminal) must not
   // leave the groups behind. Node runs no `exit` listener for a signal nobody handles, so the
-  // signals that end a process are watched too and passed on when nobody else handles them.
+  // signals that end a process are watched too, unless somebody else handles them.
   #watchExit(): void {
     const needed = this.#running().length > 0
     if (needed && this.#exitHook === undefined) {
@@ -400,8 +400,9 @@ export class BackgroundCommands {
         }
       }
       const onSignal = (signal: NodeJS.Signals): void => {
-        killAll()
+        // Somebody else shuts the harness down on this signal and closes the commands with their grace period.
         if (process.listenerCount(signal) > 1) return
+        killAll()
         process.removeListener(signal, onSignal)
         process.kill(process.pid, signal)
       }
