@@ -266,8 +266,10 @@ export function bashTool(
     ...(powershell ? { shell: 'powershell' as const } : {}),
     ...(inBackground ? { background: true as const } : {}),
   })
-  // The native Windows sandbox runs commands with a time limit it cannot do without.
-  const offersBackground = background !== undefined && !powershell
+  // The native Windows sandbox runs commands with a time limit it cannot do without, and Windows
+  // has no process group to signal: a background command could outlive its stop there.
+  const offersBackground =
+    background !== undefined && !powershell && (options.platform ?? process.platform) !== 'win32'
 
   return defineTool<BashArgs>({
     spec: {

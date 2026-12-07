@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
@@ -24,6 +25,17 @@ const workspaceWrite: SandboxConfig = {
 }
 
 const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
+
+const windows = process.platform === 'win32'
+
+describe('background commands on native Windows', () => {
+  it('are not offered: nothing there stops a command with everything it started', () => {
+    const made = createBashTools(baseOptions(tempDir(), { platform: 'win32' }))
+    const [bash] = made.tools as [Tool]
+    expect(Object.keys(bash.spec.parameters.properties as object)).not.toContain('background')
+    expect(() => bash.parse({ command: 'sleep 9', background: true })).toThrow(/not available/)
+  })
+})
 
 const open: BashTools[] = []
 afterEach(async () => {
@@ -58,7 +70,7 @@ async function start(bash: Tool, context: ToolContext, command: string): Promise
   return id as string
 }
 
-describe('background commands: arguments and permissions', () => {
+describe.skipIf(windows)('background commands: arguments and permissions', () => {
   it('offers background on bash and adds bash_output and bash_stop', () => {
     const { made, bash } = setup()
     expect(made.tools.map((tool) => tool.spec.name)).toEqual(['bash', 'bash_output', 'bash_stop'])
@@ -105,7 +117,7 @@ describe('background commands: arguments and permissions', () => {
   })
 })
 
-describe('background commands: running, reading and stopping', () => {
+describe.skipIf(windows)('background commands: running, reading and stopping', () => {
   it('returns at once, then hands out the output incrementally', async () => {
     const { bash, output, root, made } = setup()
     const context = ctx(root)
@@ -225,7 +237,7 @@ describe('background commands: running, reading and stopping', () => {
   })
 })
 
-describe('background commands: bounds', () => {
+describe.skipIf(windows)('background commands: bounds', () => {
   it('refuses to start more than the limit and says which are running', async () => {
     const { bash, stop, root } = setup({}, { maxRunning: 2 })
     const context = ctx(root)
@@ -288,6 +300,37 @@ describe('background commands: bounds', () => {
     expect(readFileSync(join(spill, file as string)).length).toBe(100)
   })
 
+  it('says on a read that the saved output stopped at its limit', async () => {
+    const { bash, output, root } = setup({}, { maxLogBytes: 100 })
+    const context = ctx(root)
+    const id = await start(
+      bash,
+      context,
+      'head -c 5000 /dev/zero | tr "\\0" c; sleep 0.3; echo end',
+    )
+    let text = ''
+    for (let i = 0; i < 20 && !text.includes('exited'); i++) {
+      text = (await call(output, context, { id, wait_ms: 2_000 })).content
+    }
+    expect(text).toContain('stopped at its size limit')
+  })
+
+  it('keeps the command that ended last, not the one that started last', async () => {
+    const { bash, output, root, made } = setup({}, { maxEnded: 1 })
+    const context = ctx(root)
+    const ended = async (id: string): Promise<void> => {
+      while (made.background.status().find((each) => each.id === id)?.state === 'running') {
+        await sleep(20)
+      }
+    }
+    const slow = await start(bash, context, 'sleep 0.5; echo slow')
+    const quick = await start(bash, context, 'echo quick')
+    await ended(quick)
+    await ended(slow)
+    expect(made.background.status().map((each) => each.id)).toEqual([slow])
+    expect((await call(output, context, { id: slow })).content).toContain('slow')
+  })
+
   it('forgets the oldest ended commands over the limit', async () => {
     const { bash, output, root, made } = setup({}, { maxEnded: 2 })
     const context = ctx(root)
@@ -302,7 +345,7 @@ describe('background commands: bounds', () => {
   })
 })
 
-describe('background commands: ending with the turn and the session', () => {
+describe.skipIf(windows)('background commands: ending with the turn and the session', () => {
   it('the user stopping one is told to the model', async () => {
     const { bash, output, root, made } = setup()
     const context = ctx(root)
@@ -332,6 +375,48 @@ describe('background commands: ending with the turn and the session', () => {
     ])
   })
 
+  it('starts nothing when the turn is interrupted while the command is prepared', async () => {
+    const { bash, root, made } = setup()
+    const controller = new AbortController()
+    controller.abort()
+    const marker = join(root, 'ran')
+    const result = await call(bash, ctx(root, 'session-a', controller.signal), {
+      command: `touch '${marker}'; sleep 30`,
+      background: true,
+    })
+    expect(result.isError).toBe(true)
+    await sleep(200)
+    expect(existsSync(marker)).toBe(false)
+    expect(made.background.status().filter((each) => each.state === 'running')).toEqual([])
+  })
+
+  it('a harness ended by SIGTERM takes its background commands with it', async () => {
+    const root = tempDir()
+    const ticks = join(root, 'ticks')
+    const script = `
+        import { BackgroundCommands } from ${JSON.stringify(join(import.meta.dirname, 'background.ts'))}
+        const commands = new BackgroundCommands({})
+        await commands.start({
+          sessionId: 's', command: 'x', file: 'bash',
+          args: ['-c', ${JSON.stringify(`${ticker(ticks)} sleep 30`)}],
+          cwd: ${JSON.stringify(root)}, env: { PATH: process.env.PATH }, killGraceMs: 100,
+          logFile: ${JSON.stringify(join(root, 'log'))},
+        })
+        console.log('started')
+      `
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    await new Promise<void>((resolve) => child.stdout.once('data', () => resolve()))
+    await sleep(200)
+    const exited = new Promise<NodeJS.Signals | null>((resolve) =>
+      child.once('exit', (_code, signal) => resolve(signal)),
+    )
+    child.kill('SIGTERM')
+    expect(await exited).toBe('SIGTERM')
+    expect(await hasStopped(ticks)).toBe(true)
+  })
+
   it('close stops everything and nothing can be started afterwards', async () => {
     const { bash, root, made } = setup()
     const context = ctx(root)
@@ -359,7 +444,7 @@ describe('background commands: ending with the turn and the session', () => {
   })
 })
 
-describe('background commands: sandbox', () => {
+describe.skipIf(windows)('background commands: sandbox', () => {
   it('refuses without the sandbox, exactly like a foreground command', async () => {
     const { bash, root, made } = setup({
       sandbox: workspaceWrite,

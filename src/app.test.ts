@@ -616,7 +616,7 @@ describe('long-term memory', () => {
   })
 })
 
-describe('background commands', () => {
+describe.skipIf(process.platform === 'win32')('background commands', () => {
   const bash = (id: string, name: string, args: unknown): ScriptedStep => ({
     toolCalls: [{ id, name, arguments: JSON.stringify(args) }],
   })
@@ -719,6 +719,34 @@ describe('background commands', () => {
     await session.close()
     await app.close()
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'interrupting a later turn while its hook runs stops it too',
+    async () => {
+      await writeFile(
+        join(root, 'home', 'config.yaml'),
+        JSON.stringify({ hooks: { UserPromptSubmit: [{ command: 'sleep 0.3' }] } }),
+      )
+      const ticks = join(project, 'ticks')
+      const app = await createApp(
+        options([
+          bash('b1', 'bash', { command: ticking(ticks), background: true }),
+          { text: 'started' },
+          { text: 'never asked' },
+        ]),
+      )
+      const session = await app.newSession()
+      await app.run(session, 'go')
+      await waitFor(() => size(ticks) > 0)
+      const controller = new AbortController()
+      setTimeout(() => controller.abort(), 100)
+      await app.run(session, 'again', { signal: controller.signal }).catch(() => undefined)
+      expect(app.background()).toMatchObject([{ id: 'bg-1', state: 'stopped', stoppedBy: 'abort' }])
+      expect(await stoppedTicking(ticks)).toBe(true)
+      await session.close()
+      await app.close()
+    },
+  )
 
   it('a finished turn leaves it running, and closing the app stops it', async () => {
     const ticks = join(project, 'ticks')
