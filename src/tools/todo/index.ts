@@ -148,15 +148,21 @@ export function todosOfCall(call: ToolCall): TodoItem[] | undefined {
   }
 }
 
-/** A rule that denies every call of the tool; the tool asks for no permission, so it is withheld instead. */
+/**
+ * True when the rules deny every call of the tool. It asks for no permission, so there is no
+ * request for a rule to deny: the tool is withheld instead. As in the permission engine the
+ * last matching rule wins, and a rule of the project file only tightens.
+ */
 export function todoDenied(rules: readonly PermissionRule[]): boolean {
-  return rules.some(
-    (rule) =>
-      rule.action === 'deny' &&
-      rule.tool === TODO_TOOL_NAME &&
-      rule.kind === undefined &&
-      rule.match.trim() === '**',
-  )
+  let denied = false
+  for (const rule of rules) {
+    if (rule.tool !== TODO_TOOL_NAME || rule.kind !== undefined || rule.match.trim() !== '**') {
+      continue
+    }
+    if (rule.action === 'deny') denied = true
+    else if (rule.fromProject !== true) denied = false
+  }
+  return denied
 }
 
 export interface TodoState {

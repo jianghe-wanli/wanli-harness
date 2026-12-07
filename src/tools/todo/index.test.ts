@@ -88,6 +88,12 @@ describe('todo items', () => {
     expect(todoDenied([{ action: 'deny', tool: 'bash', match: '**' }])).toBe(false)
     expect(todoDenied([{ action: 'ask', tool: 'todo', match: '**' }])).toBe(false)
     expect(todoDenied([{ action: 'deny', kind: 'exec', tool: 'todo', match: '**' }])).toBe(false)
+    // The last matching rule wins, as in the permission engine; a project rule only tightens.
+    const deny = { action: 'deny', tool: 'todo', match: '**' } as const
+    const allow = { action: 'allow', tool: 'todo', match: '**' } as const
+    expect(todoDenied([deny, allow])).toBe(false)
+    expect(todoDenied([allow, deny])).toBe(true)
+    expect(todoDenied([deny, { ...allow, fromProject: true }])).toBe(true)
   })
 })
 
