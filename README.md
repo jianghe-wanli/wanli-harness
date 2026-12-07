@@ -299,6 +299,23 @@ stdout 只能为空或一个 JSON 对象，出现上表以外的键算输出不�
 
 MCP 工具每次调用默认要你批准，可以按“服务器 + 工具”记住；只读模式下拒绝。模型可以用 `task` 工具把一个子任务交给子 agent，在独立的会话里完成后只把结论交回来，权限和沙箱与主对话相同。
 
+自定义子 agent 类型：在 `~/.wanli/agents/<名字>.md`（用户级）或项目的 `.wanli/agents/<名字>.md`（项目级）里写一个定义，模型就可以用 `task` 的 `agent: "<名字>"` 派这种子 agent。启动时读取，改了要重启。
+
+```markdown
+---
+description: 审查一处改动里的 bug，改完代码后使用。
+tools: [read, grep, glob] # 可选；不写就是 general 子 agent 的全部工具
+model: some-small-model # 可选；同一个服务商下的另一个模型，不写就用当前模型
+---
+
+你负责审查代码改动。只报告 bug，最严重的放在前面。
+```
+
+- 正文是这种子 agent 的系统提示；`description` 告诉主 agent 什么时候用它；`name` 可以省略，默认是文件名（小写字母、数字、`-`、`_`）。
+- `tools` 只能从子 agent 本来就有的工具里选（文件工具、不带后台的 `bash`、网页工具、MCP 工具的完整名字），不能给它 `task`、`memory`、`ask_user`、`todo`。权限、审批、钩子和沙箱跟其他子 agent 一样，定义改不了。
+- 工具全在 `read`、`grep`、`glob` 之内的类型是只读的，和 `explore` 一样可以并行；其余类型和 `general` 一样，可以带 `worktree: true`。
+- 项目里的定义是仓库内容，不可信：它不能顶替 `general`、`explore` 或你在用户级定义的同名类型，也不能换服务商地址和密钥（可以指定模型名，和项目配置里的 `provider.model` 一样）。无效的定义会被跳过并给出警告。
+
 ## 开发
 
 ```sh

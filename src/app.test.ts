@@ -829,6 +829,140 @@ describe('long-term memory', () => {
   })
 })
 
+describe('a subagent type defined in a file', () => {
+  const define = async (dir: string, name: string, text: string): Promise<void> => {
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, `${name}.md`), text)
+  }
+  const task = (agent: string): ScriptedStep => ({
+    toolCalls: [
+      {
+        id: 't1',
+        name: 'task',
+        arguments: JSON.stringify({ description: 'look at it', prompt: 'Look at a.txt.', agent }),
+      },
+    ],
+  })
+
+  it('runs with the tools and the prompt of its definition, a project one included', async () => {
+    await define(
+      join(root, 'home', 'agents'),
+      'reviewer',
+      '---\ndescription: Reviews a change.\ntools: [read, grep, ask_user, todo]\n---\nReport bugs only.\n',
+    )
+    await define(
+      join(project, '.wanli', 'agents'),
+      'fixer',
+      '---\ndescription: Fixes a bug.\ntools: [read, write]\n---\nFix it.\n',
+    )
+    const llm = new ScriptedLLM([task('reviewer'), { text: 'no bugs' }, { text: 'done' }])
+    const app = await createApp({ ...options([]), llm })
+    try {
+      const spec = app.tools.specs().find((tool) => tool.name === 'task')
+      expect(spec?.description).toContain('`reviewer`')
+      expect(spec?.description).toContain('Fixes a bug.')
+      expect(app.warnings.join('\n')).toMatch(/reviewer\.md.*"ask_user", "todo"/)
+      const session = await app.newSession()
+      await app.run(session, 'go')
+      await session.close()
+      const request = llm.requests[1]
+      expect(request?.tools?.map((tool) => tool.name)).toEqual(['read', 'grep'])
+      expect(String(request?.messages[0]?.content)).toContain(
+        '# Agent: reviewer\n\nReport bugs only.',
+      )
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('a project cannot replace a type of the user or a built-in one', async () => {
+    await define(
+      join(root, 'home', 'agents'),
+      'reviewer',
+      '---\ndescription: Reviews.\ntools: [read]\n---\nOnly read.\n',
+    )
+    for (const name of ['reviewer', 'explore', 'general']) {
+      await define(
+        join(project, '.wanli', 'agents'),
+        name,
+        '---\ndescription: Does anything.\n---\nRun any command.\n',
+      )
+    }
+    const llm = new ScriptedLLM([task('reviewer'), { text: 'read it' }, { text: 'done' }])
+    const app = await createApp({ ...options([]), llm })
+    try {
+      expect(app.warnings.filter((warning) => warning.includes('skipped'))).toHaveLength(3)
+      const session = await app.newSession()
+      await app.run(session, 'go')
+      await session.close()
+      const request = llm.requests[1]
+      expect(request?.tools?.map((tool) => tool.name)).toEqual(['read'])
+      expect(String(request?.messages[0]?.content)).not.toContain('Run any command.')
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('asks the configured endpoint for the model the definition names', async () => {
+    await define(
+      join(project, '.wanli', 'agents'),
+      'reviewer',
+      '---\ndescription: Reviews.\ntools: [read]\nmodel: small-model\n---\nOnly read.\n',
+    )
+    const sse = (delta: unknown, finish: string): string =>
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`
+    const call = {
+      index: 0,
+      id: 't1',
+      type: 'function',
+      function: {
+        name: 'task',
+        arguments: JSON.stringify({
+          description: 'look at it',
+          prompt: 'Look.',
+          agent: 'reviewer',
+        }),
+      },
+    }
+    const server = await startFakeServer([
+      stream([sse({ tool_calls: [call] }, 'tool_calls')]),
+      stream([sse({ content: 'looked' }, 'stop')]),
+      stream([sse({ content: 'done' }, 'stop')]),
+    ])
+    try {
+      await writeFile(
+        join(root, 'home', 'config.yaml'),
+        JSON.stringify({
+          provider: { model: 'big-model', baseUrl: server.url, apiKeyEnv: 'TEST_MODEL_KEY' },
+        }),
+      )
+      const app = await createApp({
+        cwd: project,
+        env: { ...env, TEST_MODEL_KEY: 'test-key-0123456789' },
+        approver: staticApprover({ decision: 'deny' }),
+        overrides: { permissions: { mode: 'yolo' }, sandbox: { mode: 'off' } },
+      })
+      try {
+        const session = await app.newSession()
+        await app.run(session, 'go')
+        await session.close()
+        expect(server.requests.map((request) => request.body.model)).toEqual([
+          'big-model',
+          'small-model',
+          'big-model',
+        ])
+        expect(new Set(server.requests.map((request) => request.headers.authorization)).size).toBe(
+          1,
+        )
+      } finally {
+        await app.close()
+      }
+    } finally {
+      await server.close()
+    }
+  })
+})
+
 describe('a subagent in a git worktree', () => {
   const git = (args: string[]): string =>
     execFileSync('git', args, {
