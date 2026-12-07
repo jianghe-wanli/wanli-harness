@@ -112,6 +112,8 @@ export function createTaskTool(options: TaskToolOptions): Tool {
   const approvals = createQueue()
   // The harness's own git commands for worktrees: one subagent's at a time, they take locks in the repository.
   const git = createQueue()
+  // The worktree runs in progress: an answer a person gives one of them is told to the others.
+  const running = new Set<WorktreeRun>()
   const readOnly = readOnlyEngine(options.deps.permissions)
 
   return defineTool<TaskArgs>({
@@ -248,8 +250,12 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     if (made === undefined) return stoppedFirst()
     const worktree = made
     let result: ToolResult
+    let here: WorktreeRun | undefined
     try {
       const scoped = await host.scope(worktree.root, worktree.gitDir)
+      here = { permissions: scoped.permissions, root: worktree.root }
+      running.add(here)
+      const others = (): WorktreeRun[] => [...running].filter((run) => run !== here)
       const scope: Scope = {
         tools: pickTools(scoped.tools, (name) => name !== TASK_TOOL_NAME),
         permissions: asInProject(
@@ -258,6 +264,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
           options.deps.permissions,
           worktree.root,
           host.projectRoot,
+          others,
         ),
         createContext: () => scoped.createContext(),
         cwd: worktree.cwdFor(ctx.cwd),
@@ -267,6 +274,8 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       result = await start(args, ctx, scope, limit)
     } catch (error) {
       result = refused(errorMessage(error))
+    } finally {
+      if (here !== undefined) running.delete(here)
     }
     let changes: WorktreeChanges
     try {
@@ -414,6 +423,12 @@ function worktreeNote(changes: WorktreeChanges, projectRoot: string): string {
   return `[${[...lines, ...changes.problems].join('\n')}]`
 }
 
+/** A worktree run in progress: the engine that has the worktree at `root` as its project. */
+interface WorktreeRun {
+  permissions: PermissionEngine
+  root: string
+}
+
 const STRICTNESS = { allow: 0, ask: 1, deny: 2 } as const
 
 /**
@@ -431,6 +446,7 @@ function asInProject(
   main: PermissionEngine,
   root: string,
   projectRoot: string,
+  others: () => WorktreeRun[] = () => [],
 ): PermissionEngine {
   // Tools may name the worktree by its real path: a short Windows name or a link is spelled out there.
   const roots = [...new Set([root, real(root)])]
@@ -467,6 +483,27 @@ function asInProject(
     }
     return undefined
   }
+  /** The same request made in the worktree at `other`. */
+  const inWorktree = (request: PermissionRequest, other: string): PermissionRequest => {
+    const moved = (path: string): string => {
+      const under = roots.find((spelling) => isPathUnder(path, spelling))
+      return under === undefined ? path : join(other, relative(under, path))
+    }
+    if (request.kind === 'read' || request.kind === 'write') {
+      return { ...request, path: moved(request.path) }
+    }
+    if (request.kind === 'exec') {
+      return {
+        ...request,
+        command: roots.reduce(
+          (command, spelling) => command.split(spelling).join(other),
+          request.command,
+        ),
+        cwd: moved(request.cwd),
+      }
+    }
+    return request
+  }
   return {
     evaluate(request, approved) {
       const verdict = scoped.evaluate(request, approved)
@@ -486,9 +523,18 @@ function asInProject(
         : verdict
     },
     async remember(request, decision, scope) {
-      await scoped.remember(request, decision, scope)
       const mirrored = inProject(request)
-      if (mirrored !== undefined) await asProject?.remember(mirrored, decision, scope)
+      // All begun before any is awaited: an engine takes an answer in at once and then writes its file,
+      // and a request that waited for this answer is judged again before the files are written.
+      await Promise.all([
+        scoped.remember(request, decision, scope),
+        mirrored !== undefined ? asProject?.remember(mirrored, decision, scope) : undefined,
+        // A run that started before this answer has an engine that does not know it and would ask again.
+        // Its worktree goes away with it, so the answer need not outlive it there.
+        ...others().map((other) =>
+          other.permissions.remember(inWorktree(request, other.root), decision, 'session'),
+        ),
+      ])
     },
   }
 }

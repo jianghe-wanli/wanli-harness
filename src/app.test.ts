@@ -971,6 +971,61 @@ describe('a subagent in a git worktree', () => {
     await app.close()
   })
 
+  it('asks once for a command that two of them run at the same time', async () => {
+    await commit()
+    let started = 0
+    let bothStarted = (): void => {}
+    const both = new Promise<void>((resolve) => {
+      bothStarted = resolve
+    })
+    const step: ScriptedStep = async (request) => {
+      const name = request.messages.find((message) => message.role === 'user')?.content
+      if (name !== 'one' && name !== 'two') return { text: 'done' }
+      if (request.messages.some((message) => message.role === 'tool')) {
+        return { text: `${name} done` }
+      }
+      started += 1
+      if (started === 2) bothStarted()
+      // Both have their worktree and permission engine before either asks.
+      await both
+      return {
+        toolCalls: [
+          {
+            id: `b-${name}`,
+            name: 'bash',
+            arguments: JSON.stringify({ command: 'touch made.txt' }),
+          },
+        ],
+      }
+    }
+    const llm = new ScriptedLLM([
+      {
+        toolCalls: ['one', 'two'].map((prompt) => ({
+          id: prompt,
+          name: 'task',
+          arguments: JSON.stringify({ description: prompt, prompt, worktree: true }),
+        })),
+      },
+      ...Array.from({ length: 5 }, () => step),
+    ])
+    const approver = staticApprover({ decision: 'allow', remember: 'project' })
+    const app = await createApp({
+      ...options([]),
+      overrides: { permissions: { mode: 'default' }, sandbox: { mode: 'off' } },
+      approver,
+      llm,
+    })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    expect(approver.asked).toMatchObject([{ kind: 'exec', command: 'touch made.txt' }])
+    const results = toolResults(llm, llm.requests.length - 1)
+    expect(results).toHaveLength(2)
+    for (const result of results) expect(result).toContain('made.txt')
+    await session.close()
+    await app.close()
+  })
+
   it('refuses when the project is not a git repository', async () => {
     await rm(join(project, '.git'), { recursive: true })
     const llm = new ScriptedLLM([task('change a.txt'), { text: 'done' }])
