@@ -42,6 +42,7 @@ export const HELP_TEXT = `Usage: wanli [options]
        echo <prompt> | wanli -p [options]
        wanli native-sandbox <notice|acknowledge|revoke|status>
        wanli pricing <show|set> [--json]
+       wanli export <session-id>
 
 Starts an interactive session, or runs one prompt headless with -p.
 
@@ -79,8 +80,11 @@ native sandbox (sandbox.windows: mxc in the user config) needs; see its --help.
 "wanli pricing" shows and sets the prices the cost display uses (user config
 only, per model if wanted); see its --help.
 
+"wanli export <session-id>" prints a session as Markdown on stdout; /export in
+an interactive session writes it to <WANLI_HOME>/exports/<session-id>.md.
+
 Interactive commands: /help /new /resume [id] /compact /undo /rewind [n] /fork [n]
-                      /plan [task] /go /status /mcp /memory /exit
+                      /plan [task] /go /status /mcp /memory /export /exit
 Ctrl-C interrupts the running turn; press it twice when idle to exit.
 
 Exit codes: 0 completed, 1 error, 2 usage error, 3 stopped at a limit (steps,

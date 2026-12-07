@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import type { ProviderConfig } from '../core/config.ts'
-import { estimateMessageTokens, estimateTextTokens, estimateTokens } from '../core/tokens.ts'
 import type {
   AssistantMessage,
   ChatDelta,
@@ -235,10 +234,41 @@ export class ResponseAssembler {
   }
 }
 
+const CHARS_PER_TOKEN = 4
+const MESSAGE_OVERHEAD_TOKENS = 4
+/** Han, kana, hangul, CJK punctuation and full-width forms: about one token each, not a quarter. */
+const CJK =
+  /[\u1100-\u11FF\u2E80-\u9FFF\uA960-\uA97F\uAC00-\uD7FF\uF900-\uFAFF\uFE10-\uFE1F\uFE30-\uFE4F\uFF00-\uFFEF\u{1AFF0}-\u{1B16F}\u{20000}-\u{3FFFF}]/gu
+
+/** Rough token count of `texts` taken together: one per CJK character, one per four other characters. */
+function estimateTextTokens(...texts: string[]): number {
+  let cjk = 0
+  let other = 0
+  for (const text of texts) {
+    let units = 0
+    for (const [char] of text.matchAll(CJK)) {
+      cjk += 1
+      units += char.length
+    }
+    other += text.length - units
+  }
+  return cjk + Math.ceil(other / CHARS_PER_TOKEN)
+}
+
+function estimateMessageTokens(message: Message): number {
+  const calls = message.role === 'assistant' ? (message.toolCalls ?? []) : []
+  return (
+    estimateTextTokens(message.content, ...calls.flatMap((call) => [call.name, call.arguments])) +
+    MESSAGE_OVERHEAD_TOKENS
+  )
+}
+
 function estimateUsage(request: ChatRequest, message: AssistantMessage): Usage {
   const tools = request.tools && request.tools.length > 0 ? JSON.stringify(request.tools) : ''
+  let inputTokens = estimateTextTokens(tools)
+  for (const each of request.messages) inputTokens += estimateMessageTokens(each)
   return {
-    inputTokens: estimateTokens(request.messages) + estimateTextTokens(tools),
+    inputTokens,
     outputTokens: estimateMessageTokens(message) + estimateTextTokens(message.reasoning ?? ''),
   }
 }

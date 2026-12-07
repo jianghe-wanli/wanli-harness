@@ -67,7 +67,7 @@ test('Pane, Conversation, UndoConfirmDialog and App render undo triggers and con
     store,
     createElement(UndoConfirmDialog, { confirm: store.state.undoConfirm! }),
   )
-  expect(singleHtml).toContain('会还原最近 <b>1</b> 个回合的文件改动')
+  expect(singleHtml).toContain('会撤销最近 <b>1</b> 个回合对文件做的改动')
   expect(singleHtml).toContain('回合 2 之前')
   expect(singleHtml).toContain('回退 1 个回合')
   store.cancelUndo()
@@ -79,7 +79,7 @@ test('Pane, Conversation, UndoConfirmDialog and App render undo triggers and con
   const multiHtml = render(store, createElement(App))
   expect(multiHtml).toContain('role="alertdialog"')
   expect(multiHtml).toContain('确认恢复工作区文件')
-  expect(multiHtml).toContain('会还原最近 <b>2</b> 个回合的文件改动')
+  expect(multiHtml).toContain('会撤销最近 <b>2</b> 个回合对文件做的改动')
   expect(multiHtml).toContain('回合 1 之前')
   expect(multiHtml).toContain('回退 2 个回合')
   expect(multiHtml).toContain('恢复只还原工作区文件，不回退对话记录')

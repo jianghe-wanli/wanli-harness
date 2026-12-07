@@ -2,6 +2,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { errorMessage } from '../../core/errors.ts'
 import { sameFile } from '../../core/paths.ts'
 import type { ToolContext, ToolResult } from '../../core/types.ts'
+import { MisplacedWriteError, MovedError } from './handle.ts'
 import { displayPath, resolveToolPath } from './paths.ts'
 import { freshnessError, type ReadTracker } from './state.ts'
 import { isBinary } from './text.ts'
@@ -157,6 +158,17 @@ export function describeFsError(error: unknown, shown: string): string {
     default:
       return `Cannot access ${shown}: ${errorMessage(error)}`
   }
+}
+
+/** The result for an error thrown while a file was read or written. */
+export function fsFailure(error: unknown, shown: string): ToolResult {
+  if (error instanceof MovedError) return movedTarget(shown)
+  if (error instanceof MisplacedWriteError) {
+    return fail(
+      `${shown} was replaced by a link while it was being written, so the new content may be in another location. Stop and tell the user.`,
+    )
+  }
+  return fail(describeFsError(error, shown))
 }
 
 export function throwIfAborted(signal: AbortSignal): void {
