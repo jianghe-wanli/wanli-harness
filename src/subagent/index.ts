@@ -110,6 +110,8 @@ export function createTaskTool(options: TaskToolOptions): Tool {
   const agents: AgentKind[] = exploreNames.length > 0 ? ['general', 'explore'] : ['general']
   const slots = createSlots(options.config.maxConcurrent)
   const approvals = createQueue()
+  // The harness's own git commands for worktrees: one subagent's at a time, they take locks in the repository.
+  const git = createQueue()
   const readOnly = readOnlyEngine(options.deps.permissions)
 
   return defineTool<TaskArgs>({
@@ -183,8 +185,9 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     // The task itself touches nothing; every tool call of the subagent is authorised on its own.
     permissions: () => [],
 
-    // Only the agent that cannot change anything; a writing subagent needs the workspace to itself.
-    concurrent: (args) => args.agent === 'explore' && slots.size > 1,
+    // Only a subagent that changes nothing in the workspace: one that cannot write, or one that writes
+    // in a worktree of its own. A subagent that writes in the workspace needs it to itself.
+    concurrent: (args) => (args.agent === 'explore' || args.worktree) && slots.size > 1,
 
     async execute(args, ctx) {
       let release: () => void
@@ -225,23 +228,25 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       isError: true,
     })
     if (host === undefined) return refused('worktrees are not available')
-    if (ctx.signal.aborted) {
-      return {
-        content: `The subagent was not started: ${stopExplanation('aborted', options.config, ctx.signal)}`,
-        isError: true,
-      }
-    }
+    const stoppedFirst = (): ToolResult => ({
+      content: `The subagent was not started: ${stopExplanation('aborted', options.config, ctx.signal)}`,
+      isError: true,
+    })
+    if (ctx.signal.aborted) return stoppedFirst()
     if (!isPathUnder(ctx.cwd, host.projectRoot)) {
       return refused(
         `the session works in ${ctx.cwd}, outside the project ${host.projectRoot} the worktree would be made from`,
       )
     }
-    let worktree: Worktree
+    let made: Worktree | undefined
     try {
-      worktree = await createWorktree(host)
+      // It may have waited for the git commands of other subagents, and been stopped meanwhile.
+      made = await git.run(async () => (ctx.signal.aborted ? undefined : createWorktree(host)))
     } catch (error) {
       return refused(errorMessage(error))
     }
+    if (made === undefined) return stoppedFirst()
+    const worktree = made
     let result: ToolResult
     try {
       const scoped = await host.scope(worktree.root, worktree.gitDir)
@@ -265,7 +270,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     }
     let changes: WorktreeChanges
     try {
-      changes = await worktree.finish(args.description)
+      changes = await git.run(() => worktree.finish(args.description))
     } catch (error) {
       result.content += `\n\n[The changes the subagent made in its worktree ${worktree.root} could not be recorded: ${clip(errorMessage(error), MAX_ERROR_CHARS)}. Nothing was changed in the workspace. Tell the user.]`
       result.isError = true

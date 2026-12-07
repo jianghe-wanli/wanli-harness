@@ -330,7 +330,7 @@ Gemini（`gemini.ts`）：
 - 参数：`description`（3–5 词，给人看）、`prompt`（完整任务说明，子 agent 看不到主对话）、`agent`（`general` 默认 | `explore`）。`general` 可用 `options.deps.tools` 里的全部工具；`explore` 只有 `read` `grep` `glob`。子 agent 永远拿不到 `task` 自己（不能再派子 agent）。
 - 每次调用：`sessions.create({ cwd: ctx.cwd, parentId: ctx.sessionId })` 建子会话；系统提示 = `createContext().systemPrompt(...)` 加一段子 agent 说明（它在为另一个 agent 干活、没有人会回答它的问题、最后一条消息就是交回的报告、报告里写结论和涉及的文件路径）；然后用 `runTurn` 跑一个回合，`limits` 用 `config.maxSteps`、`config.maxTurnTokens` 和 `options.maxToolResultChars`，信号用 `ctx.signal`。结束后 `close()` 子会话。
 - 权限、审批、沙箱与主 agent 相同（同一个权限引擎和 `Approver`）；`task` 自己的 `permissions()` 返回空数组，子 agent 的每个工具调用各自过权限。`explore` 的权限引擎另外拒绝一切不是 `read` 的请求，不管工具表里是什么。
-- 并行：一步里全是 `explore` 的 `task` 调用同时运行，最多 `config.maxConcurrent` 个（默认 4；小于 1 或不是有限数时按 1，即顺序执行），多出的按调用顺序排队。只要有一个 `general` 或别的工具调用，整步顺序执行：写文件的子 agent 在有工作树隔离之前不并行。子 agent 的审批请求排成一队，一次只问一个，并带上 `ApprovalOrigin`（所属 `task` 调用的 id）；排过队的请求轮到时重新判定，用户刚记住的回答能直接解决它就不再问。中止时运行中的子 agent 全部停止，等审批和等名额的直接结束，每个调用都有一条结果。
+- 并行：一步里的 `task` 调用全是 `explore` 或带 `worktree: true` 的 `general`（两种可以混在一起）时同时运行，合计最多 `config.maxConcurrent` 个（默认 4；小于 1 或不是有限数时按 1，即顺序执行），多出的按调用顺序排队。只要有一个在共享工作区里干活的 `general`（没有 `worktree`）或别的工具调用，整步顺序执行：直接写工作区的子 agent 要独占工作区。并行的工作树各自从调用开始时的工作区出发（并行的一步里没有谁写工作区），各回来一个分支，由主 agent 一个一个应用；改到同一处时后一个 `git apply` 会失败，由模型处理，工具说明里要求分给它们互不重叠的工作。harness 自己对项目仓库运行的 git（建快照和工作树、收集改动、删工作树）在各子 agent 之间排队，一次一个；等的时候被中止就不建工作树。工作树运行的 hooks 来自 `hooks.forProject(root)`，和主 agent 的 hooks 共用一个顺序，hook 进程仍然一次只跑一个。MCP 工具不受工作树隔离，并行的 `general` 子 agent 可能同时调用同一个服务器。子 agent 的审批请求排成一队，一次只问一个，并带上 `ApprovalOrigin`（所属 `task` 调用的 id）；排过队的请求轮到时重新判定，用户刚记住的回答能直接解决它就不再问。中止时运行中的子 agent 全部停止，等审批和等名额的直接结束，每个调用都有一条结果。
 - 工作树隔离：给了 `options.worktrees` 时，`task` 多一个布尔参数 `worktree`（只对 `general` 有效，默认 `false`，不给就和以前一样在共享工作区里干活）。`worktree: true` 时（`src/subagent/worktree.ts`）：
   - 位置：`options.worktrees.dir/<随机 id>`，`src/app.ts` 给的是 `<home>-worktrees/<项目键>`（默认 `~/.wanli-worktrees/...`）。不放在 harness home 里面：home 对沙箱里的命令是隐藏的，受 `harness-home` 底线保护，沙箱也拒绝 home 里面的可写目录。目录在项目或 home 里面时拒绝。
   - 起点是工作区现在的样子：已跟踪文件连同未提交的改动，加上没被忽略的未跟踪文件（用临时 index 在 `HEAD` 上做一个快照提交，再 `git worktree add --detach`；项目的 index、`HEAD`、分支都不动）。被忽略的文件（依赖、构建产物）不在工作树里，子 agent 的系统提示里说明了这一点。已暂存的内容决定什么算已跟踪：用 `git add -f` 暂存的被忽略文件也在工作树里。
@@ -547,7 +547,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - **`fetch` 发出去的网址本身可以带数据。** 批准一个主机就是允许模型向它发任意路径和查询串的 GET；按主机记住之后不再逐个网址确认。不要对你不信任的主机选「总是允许」。`fetch` 由 harness 进程直接发起，不经过 bash 沙箱，`sandbox.allowedDomains` 管不到它（它有自己的地址底线和按主机的权限）。返回的网页内容是不可信输入，标注只是提醒模型，挡不住提示注入。
 - **`/undo` 不回退对话，也管不到工作区之外。** bash 命令在项目外造成的改动、MCP 工具造成的外部影响都不会被撤销。
 - **子 agent 的工作树是最小实现。** 只有调用里写了 `worktree: true` 才用；工作树里没有被忽略的文件、子模块内容；进程被杀时留下的工作树（`~/.wanli-worktrees` 下）和不再需要的 `wanli/task-*` 分支要手动清理；没有自动应用、合并或冲突处理。
-- **只有只读子 agent 并行。** 一步里的多个 `explore` 调用同时运行；`general` 子 agent 仍然一次一个，在工作树里运行的也一样。子 agent 用的是同一份价格表，模型不同时费用标为近似值。
+- **在共享工作区里写的子 agent 不并行。** 一步里的 `explore` 调用和带 `worktree: true` 的 `general` 调用同时运行；不带 `worktree` 的 `general` 子 agent 仍然一次一个，并让整步顺序执行。并行得到的分支不自动合并，互相冲突时由主 agent 处理。子 agent 用的是同一份价格表，模型不同时费用标为近似值。
 - **文件工具的路径检查和打开文件之间仍有极短的空档。** 执行时会重新解析路径，和循环授权的请求（`ctx.granted`）比对，不一致且权限引擎不直接放行就拒绝；但比对之后、打开文件之前再把路径换成符号链接仍会被跟过去。只有能同时在项目里跑命令的一方才能利用，而 bash 默认在沙箱里。
 - **只执行结构化的工具调用。** 有的模型或网关把工具调用写进推理文本或正文，而不是 `tool_calls` 字段；这类内容不会被解析执行。回复既无文本也无工具调用时，循环提醒一次，仍为空则回合以 `empty` 结束（无界面模式退出码 1）。这样的模型不适合用来跑任务。
 - **读规则只管得到命令行上点名的文件。** `cat`、`head` 这类已知只读命令点名的文件会按读规则判定；通配符展开出来的文件、`grep -r` 之类递归读到的文件，以及 `python -c`、脚本等其他命令读什么都无法分析，只按命令规则判定。

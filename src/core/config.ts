@@ -136,7 +136,7 @@ export interface SubagentsConfig {
   maxSteps: number
   /** Input + output tokens per subagent run; 0 disables the budget. */
   maxTurnTokens: number
-  /** Read-only subagents of one step that may run at the same time; 1 runs them one after another. */
+  /** Subagents of one step that may run at the same time (read-only ones and ones in a worktree of their own); 1 runs them one after another. */
   maxConcurrent: number
 }
 

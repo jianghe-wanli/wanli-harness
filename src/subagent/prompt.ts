@@ -11,7 +11,7 @@ export const TASK_TOOL_NAME = 'task'
 export function taskDescription(input: {
   agents: readonly AgentKind[]
   exploreTools: readonly string[]
-  /** How many `explore` subagents of one step run at the same time. */
+  /** How many subagents of one step run at the same time. */
   maxConcurrent?: number
   /** Whether a `general` subagent can be given a git worktree of its own. */
   worktrees?: boolean
@@ -21,8 +21,9 @@ export function taskDescription(input: {
       ? '- `general` (default): has your other tools, so it can change files and run commands when you can.'
       : `- \`explore\`: can only use ${input.exploreTools.map((name) => `\`${name}\``).join(', ')}. Use it to find and read code when nothing has to change.`,
   )
+  const several = (input.maxConcurrent ?? 1) > 1
   const together =
-    input.agents.includes('explore') && (input.maxConcurrent ?? 1) > 1
+    input.agents.includes('explore') && several
       ? [
           '',
           `To run independent investigations at the same time, put several \`task\` calls with \`agent: "explore"\` in one reply and nothing else: up to ${input.maxConcurrent} run at once. With any other call in the same reply they run one after another.`,
@@ -33,6 +34,11 @@ export function taskDescription(input: {
       ? [
           '',
           'With `worktree: true` a `general` subagent works in a git worktree of its own instead of the workspace. It starts from the workspace as it is now, without ignored files such as installed dependencies and build output, so it may have to install or build before it can run anything. Its changes do not reach the workspace: the result names a branch that holds them and says how to apply it. Use it for changes you want to review before taking them. If no worktree can be made the call fails and nothing runs.',
+          ...(several
+            ? [
+                `\`task\` calls with \`worktree: true\` also run at the same time when the reply holds nothing but them and \`explore\` calls, up to ${input.maxConcurrent} at once together. Give them work that does not touch the same files: each returns a branch of its own, and you apply the branches one after another.`,
+              ]
+            : []),
         ]
       : []
   return [

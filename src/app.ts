@@ -272,12 +272,7 @@ export async function createApp(options: AppOptions): Promise<App> {
                 const writableRoots = config.sandbox.writableRoots.filter(
                   (dir) => !overlaps(dir, gitDir),
                 )
-                const scopedHooks = createHooks({
-                  config: config.hooks,
-                  env,
-                  hiddenEnv,
-                  projectRoot: root,
-                })
+                const scopedHooks = hooks.forProject(root)
                 return {
                   tools: new ToolRegistry([
                     ...[

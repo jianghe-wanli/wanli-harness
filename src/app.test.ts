@@ -818,6 +818,67 @@ describe('a subagent in a git worktree', () => {
     await app.close()
   })
 
+  it('runs two of them at the same time, each on a branch of its own', async () => {
+    await commit()
+    let working = 0
+    let most = 0
+    let bothStarted = (): void => {}
+    const both = new Promise<void>((resolve) => {
+      bothStarted = resolve
+    })
+    // Every request after the first: a subagent writes a file named after its task, then
+    // reports; the main agent, which has the results of both, ends the turn.
+    const step: ScriptedStep = async (request) => {
+      const name = request.messages.find((message) => message.role === 'user')?.content
+      if (name !== 'one' && name !== 'two') return { text: 'done' }
+      if (request.messages.some((message) => message.role === 'tool')) {
+        working -= 1
+        return { text: `${name} done` }
+      }
+      working += 1
+      most = Math.max(most, working)
+      // One after another would never get here twice.
+      if (working === 2) bothStarted()
+      await both
+      return {
+        toolCalls: [
+          {
+            id: `w-${name}`,
+            name: 'write',
+            arguments: JSON.stringify({ path: `${name}.txt`, content: `${name}\n` }),
+          },
+        ],
+      }
+    }
+    const llm = new ScriptedLLM([
+      {
+        toolCalls: ['one', 'two'].map((prompt) => ({
+          id: prompt,
+          name: 'task',
+          arguments: JSON.stringify({ description: prompt, prompt, worktree: true }),
+        })),
+      },
+      ...Array.from({ length: 5 }, () => step),
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    expect(most).toBe(2)
+    const results = toolResults(llm, llm.requests.length - 1)
+    expect(results).toHaveLength(2)
+    const [one, two] = results.map((result) => /`(wanli\/task-[0-9a-f]{8})`/.exec(result)?.[1]) as [
+      string,
+      string,
+    ]
+    expect(git(['show', '--name-only', '--format=', one]).trim()).toBe('one.txt')
+    expect(git(['show', '--name-only', '--format=', two]).trim()).toBe('two.txt')
+    expect(git(['status', '--porcelain'])).toBe('')
+    expect(git(['worktree', 'list']).trim().split('\n')).toHaveLength(1)
+    await session.close()
+    await app.close()
+  })
+
   it('refuses when the project is not a git repository', async () => {
     await rm(join(project, '.git'), { recursive: true })
     const llm = new ScriptedLLM([task('change a.txt'), { text: 'done' }])
