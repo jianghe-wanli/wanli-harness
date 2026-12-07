@@ -114,6 +114,7 @@ function setup(sdk: MxcSdk, acknowledged = true) {
     sandbox: Partial<McpSandboxConfig> = {},
     args: string[] = [],
     path?: string,
+    given: Record<string, string> = {},
   ) =>
     launch({
       name: 'files',
@@ -122,6 +123,7 @@ function setup(sdk: MxcSdk, acknowledged = true) {
       env: {
         LOCALAPPDATA: join(project, 'appdata'),
         ...(path !== undefined ? { PATH: path } : {}),
+        ...given,
       },
       cwd: project,
       sandbox: { ...defaultMcpSandbox(), ...sandbox },
@@ -209,6 +211,17 @@ describe('a server started in the native sandbox', () => {
     confined(await start('server', {}, [], `${first};${later}`)).kill()
 
     expect((sdk.servers[0] as MxcRequest).command).toBe(join(first, 'server.EXE'))
+  })
+
+  it('hands the server a variable the harness hides when its own env sets it', async () => {
+    const sdk = fakeSdk()
+    const { tools, start } = setup(sdk)
+
+    confined(
+      await start(join(tools, 'server.exe'), {}, [], undefined, { wanli_key: 'for this server' }),
+    ).kill()
+
+    expect((sdk.servers[0] as MxcRequest).environment.wanli_key).toBe('for this server')
   })
 
   it('says how the container ended when the server exits by itself', async () => {

@@ -113,6 +113,7 @@ export function createServerLauncher(options: ServerLauncherOptions): ServerLaun
         return refuse(`its data directory could not be created (${errorMessage(error)})`)
       }
 
+      const given = new Set(Object.keys(start.env).map((name) => name.toUpperCase()))
       const request: SandboxRequest = {
         layout: {
           sandbox: {
@@ -131,10 +132,15 @@ export function createServerLauncher(options: ServerLauncherOptions): ServerLaun
           privateDir: dataDir,
         },
         env: start.env,
-        hiddenEnv: options.hiddenEnv ?? [],
+        // What the user wrote into the server's own `env` is meant for it, also under a hidden name.
+        hiddenEnv: (options.hiddenEnv ?? []).filter((name) => !given.has(name.toUpperCase())),
       }
       // The check runs the harness's own programs, which the server's `PATH` need not hold.
-      const probe = await backend.probe({ ...request, env: hostEnv })
+      const probe = await backend.probe({
+        ...request,
+        env: hostEnv,
+        hiddenEnv: options.hiddenEnv ?? [],
+      })
       if (!probe.ok) return refuse(probe.reason)
       // A server asked to reach some hosts is not started with none: it would fail in ways nobody can read.
       if (probe.networkOff !== undefined) {
