@@ -7,6 +7,7 @@ import type { Session } from '../core/types.ts'
 import { createInteractiveApprover } from './approval.ts'
 import { EXIT_INTERRUPTED, EXIT_OK } from './headless.ts'
 import { LineReader } from './lines.ts'
+import { jobsCommand, jobsSummary } from './jobs.ts'
 import { mcpStatusLines } from './mcp.ts'
 import {
   modeAfterPlan,
@@ -54,6 +55,7 @@ const COMMANDS_HELP = [
   '/fork [n]      continue in a copy of this session, of all of it or of what came before turn n; files are not touched',
   '/status        model, directory, permission mode, sandbox, session, token use and cost',
   '/mcp           MCP servers: reconnect the failed ones, read the tool lists again, then show state and tools',
+  '/jobs          background commands the model started (/jobs stop <id> or /jobs stop all ends them)',
   '/memory        long-term memory: what is remembered (/memory show, add, edit, rm, clear change it)',
   '/<skill> [args] run a skill as a command: its SKILL.md becomes your message (Tab completes names)',
   '/exit          quit (also Ctrl-D, or Ctrl-C twice when idle)',
@@ -199,6 +201,16 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
       out.line(style.dim(`${used()} · ${steps} step(s)`))
     })
 
+  /** Closes an App the session no longer uses, and says so when that ends background commands. */
+  const retire = async (old: App | undefined): Promise<void> => {
+    if (old === undefined) return
+    const running = old.background().filter((job) => job.state === 'running').length
+    await closeQuietly('the previous app', () => old.close(), warn)
+    if (running > 0) {
+      out.line(style.dim(`stopped ${running} background command${running === 1 ? '' : 's'}`))
+    }
+  }
+
   // A new App gives the next session a clean permission engine, so "always
   // allow this session" answers do not leak from one session into another.
   const switchSession = async (
@@ -218,7 +230,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     session = picked
     // The old session is closed only now: had opening the next one failed, it would still be in use.
     await closeQuietly('the previous session', oldSession?.close.bind(oldSession), warn)
-    await closeQuietly('the previous app', oldApp?.close.bind(oldApp), warn)
+    await retire(oldApp)
     status = await probeSandbox(next)
   }
 
@@ -238,7 +250,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
       throw error
     }
     app = next
-    await closeQuietly('the previous app', () => current.close(), warn)
+    await retire(current)
     status = await probeSandbox(next)
     return next
   }
@@ -505,6 +517,8 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
       `  mode     ${app.config.permissions.mode}${plan === undefined ? '' : ` (plan mode; /go switches to ${modeAfterPlan(plan.back)})`}`,
     )
     out.line(`  sandbox  ${sandboxSummary(app, status)}`)
+    const jobs = jobsSummary(app.background())
+    if (jobs !== undefined) out.line(`  jobs     ${jobs}`)
     if (session === undefined) {
       out.line('  session  none yet (starts with your first message)')
       return
@@ -578,6 +592,9 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
           await app.reconnectMcp()
         }
         for (const line of mcpStatusLines(app, style)) out.line(line)
+        return false
+      case '/jobs':
+        await jobsCommand(arg, app, style, (text) => out.line(text))
         return false
       case '/memory':
         await memoryCommand(arg, {
