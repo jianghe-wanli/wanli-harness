@@ -54,6 +54,8 @@ export interface StartedHarness {
   decode(bytes: Buffer): string
   /** What the process runs under; absent on Linux. */
   engine?: SandboxEngine
+  /** The WSL distribution the process runs in; only on the WSL 2 path. */
+  distro?: string
 }
 
 export interface LauncherOptions {
@@ -82,6 +84,8 @@ export function nodeRunsMxc(version: string): boolean {
 /** How programs are run on the Linux side: directly, or through `wsl.exe` in a distribution. */
 interface Target {
   label: string
+  /** The WSL distribution this is; absent on Linux. */
+  distro?: string
   /** Runs `argv` with `input` on stdin. */
   exec(argv: readonly string[], input: string, timeoutMs: number): Promise<RunResult>
   spawn(argv: readonly string[], cwd: string, extraEnv: Record<string, string>): HarnessProcess
@@ -184,6 +188,7 @@ export class Launcher {
       process: target.spawn(argv, cwd, extraEnv),
       decode: target.decode,
       ...(this.#platform === 'win32' ? { engine: 'wsl2' as const } : {}),
+      ...(target.distro === undefined ? {} : { distro: target.distro }),
     }
   }
 
@@ -254,6 +259,7 @@ export class Launcher {
     let result: RunResult
     let decode: (bytes: Buffer) => string = (bytes) => bytes.toString('utf8')
     let engine: SandboxEngine | undefined
+    let distro: string | undefined
     if (settings.engine === 'native') {
       const native = await this.#prepareNative()
       engine = 'native'
@@ -265,6 +271,7 @@ export class Launcher {
     } else {
       const { target, node, entry } = await this.#prepare(settings.wslDistro)
       if (this.#platform === 'win32') engine = 'wsl2'
+      distro = target.distro
       decode = target.decode
       result = await target.exec([node, entry, ...args], input, 30_000)
     }
@@ -283,6 +290,7 @@ export class Launcher {
         pricing: checkPricing(fields.pricing),
         file: fields.file.slice(0, 1000),
         ...(engine === undefined ? {} : { engine }),
+        ...(distro === undefined ? {} : { distro }),
       }
     } catch {
       throw new DesktopError('pricing', `${failed}内核返回的单价格式不对。`)
@@ -449,6 +457,7 @@ export class Launcher {
     delete env[API_KEY_ENV]
     return {
       label: `WSL 发行版“${distro}”`,
+      distro,
       exec: (argv, input, timeoutMs) =>
         runner.run('wsl.exe', ['-d', distro, '--exec', ...argv], { env, input, timeoutMs }),
       spawn: (argv, cwd, extraEnv) =>

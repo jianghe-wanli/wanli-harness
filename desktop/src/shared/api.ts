@@ -83,6 +83,14 @@ export interface PricingState {
   file: string
   /** The engine whose user configuration this is; absent on Linux. */
   engine?: SandboxEngine
+  /** The WSL distribution whose user configuration this is; only on the WSL 2 path. */
+  distro?: string
+}
+
+/** Which user configuration prices are saved to: the one they were read from. */
+export interface PricingHome {
+  engine?: SandboxEngine
+  distro?: string
 }
 
 /** A running harness process serving one session. */
@@ -91,6 +99,8 @@ export interface Connection {
   projectId: string
   /** What the process was started under; absent on Linux, where there is no choice. */
   engine?: SandboxEngine
+  /** The WSL distribution the process runs in; only on the WSL 2 path. */
+  distro?: string
   info: ServerInfo
   session: SessionSummary
   events: SessionEvent[]
@@ -152,7 +162,7 @@ export interface DesktopApi {
    * of the file. Rejects with a message fit for display; then nothing was written. Open
    * connections keep the prices they started with in `Connection.info`.
    */
-  setPricing(pricing: PricingConfig): Promise<PricingState>
+  setPricing(pricing: PricingConfig, home: PricingHome): Promise<PricingState>
 
   listProjects(): Promise<Project[]>
   /** Shows the folder picker. Resolves `undefined` when dismissed. */

@@ -126,6 +126,7 @@ describe('Launcher on Windows (injected wsl.exe)', () => {
       file: '/home/me/.wanli/config.yaml',
       pricing: PRICES,
       engine: 'wsl2',
+      distro: 'Ubuntu-22.04',
     })
     const set = runner.calls.at(-1)
     expect(set?.args).toEqual([

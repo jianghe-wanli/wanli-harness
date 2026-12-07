@@ -49,6 +49,8 @@ export interface Live {
   state: SessionState
   /** What the process of this connection runs under; absent on Linux. */
   engine?: SandboxEngine
+  /** The WSL distribution it runs in; only on the WSL 2 path. */
+  distro?: string
 }
 
 export interface UndoConfirm {
@@ -296,6 +298,7 @@ export class Store {
       summary: connection.session,
       state: openSession(connection),
       ...(connection.engine !== undefined ? { engine: connection.engine } : {}),
+      ...(connection.distro !== undefined ? { distro: connection.distro } : {}),
     }
     const id = connection.session.meta.id
     this.byConnection.set(connection.id, id)
@@ -1102,22 +1105,29 @@ export class Store {
 
   /** Saves the prices to the user configuration and prices what open sessions used with them. */
   async savePricing(pricing: PricingConfig): Promise<boolean> {
+    const loaded = this.state.pricing
+    if (loaded === undefined || 'error' in loaded) return false
     let saved: PricingState
     try {
-      saved = await this.api.setPricing(pricing)
+      saved = await this.api.setPricing(pricing, {
+        ...(loaded.engine === undefined ? {} : { engine: loaded.engine }),
+        ...(loaded.distro === undefined ? {} : { distro: loaded.distro }),
+      })
     } catch (error) {
       this.toast(`保存失败：${messageOf(error)}`)
       return false
     }
     if (this.state.pricingOpen) this.set({ pricing: saved })
-    // WSL 2 and native Windows have a user configuration each: only the sessions of this one change.
+    // Native Windows and every WSL distribution have a user configuration each: only the sessions of this one change.
+    const mine = (live: Live): boolean =>
+      live.engine === saved.engine && live.distro === saved.distro
     for (const live of Object.values(this.state.live)) {
-      if (live.engine !== saved.engine) continue
+      if (!mine(live)) continue
       this.dispatch(live.summary.meta.id, { type: 'pricing', pricing: saved.pricing })
     }
     const lastInfo = { ...this.state.lastInfo }
     for (const live of Object.values(this.state.live)) {
-      if (live.engine === saved.engine) lastInfo[live.projectId] = live.state.info
+      if (mine(live)) lastInfo[live.projectId] = live.state.info
     }
     this.set({ lastInfo })
     return true

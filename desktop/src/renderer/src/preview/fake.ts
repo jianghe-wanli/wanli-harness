@@ -84,6 +84,8 @@ export interface FakeOptions {
   pricing?: PricingConfig
   /** Makes saving prices fail with this message. */
   pricingFails?: string
+  /** The WSL distribution the prices are said to belong to; connections of this fake name none. */
+  pricingDistro?: string
   /** Makes every memory request fail, as a kernel without them does. */
   memoryFailure?: string
 }
@@ -192,6 +194,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       file: native ? 'C:\\Users\\me\\.wanli\\config.yaml' : '/home/me/.wanli/config.yaml',
       // Connections of this fake always carry an engine, so the prices do too.
       engine: settings.sandboxEngine,
+      ...(options.pricingDistro === undefined ? {} : { distro: options.pricingDistro }),
     }
   }
   const nativeState = (): NativeSandboxState =>
@@ -645,8 +648,8 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       settings = { ...settings, hasApiKey: key !== '' }
     },
     getPricing: async () => pricingState(),
-    setPricing: async (next) => {
-      calls.push({ method: 'setPricing', params: next })
+    setPricing: async (next, home) => {
+      calls.push({ method: 'setPricing', params: [next, home] })
       if (options.pricingFails !== undefined) throw new Error(options.pricingFails)
       pricing = structuredClone(next)
       return pricingState()

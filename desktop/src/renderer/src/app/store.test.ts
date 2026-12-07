@@ -808,10 +808,23 @@ test('retrying a failed MCP server reconnects it in place: the session stays ope
 })
 
 test('saved prices are read back and price what open sessions already used', async () => {
-  const { store, control } = await open()
+  let t = T0
+  const { api, control } = createFake({
+    now: () => t,
+    projects: PROJECTS,
+    sessions: seed('finished', T0),
+    script: scriptFor,
+    pace: 0,
+    elapse: (ms) => (t += ms),
+  })
+  const store = new Store(api, () => t)
+  await store.init()
+  await store.openSession('s-format')
   const before = view(store).usage
   expect(before.currency).toBe('USD')
-  const model = store.current()?.state.info.provider.model ?? ''
+  expect(before.input).toBeGreaterThan(0)
+  // The model the seeded requests were logged with.
+  const model = 'gemini-3.8-flash'
 
   await store.openPricing()
   expect(store.state.pricing).toMatchObject({ pricing: { currency: 'USD' } })
@@ -822,8 +835,22 @@ test('saved prices are read back and price what open sessions already used', asy
     outputPerMillion: 0,
   }
   expect(await store.savePricing(pricing)).toBe(true)
-  expect(control.calls.at(-1)).toEqual({ method: 'setPricing', params: pricing })
+  expect(control.calls.at(-1)).toEqual({
+    method: 'setPricing',
+    params: [pricing, { engine: 'wsl2' }],
+  })
   // All zero: the price is unknown, so no cost is shown.
+  expect(view(store).usage.cost).toBeUndefined()
+
+  // Only a model nobody used has a price: what was used is still of unknown cost, not free.
+  expect(
+    await store.savePricing({
+      ...pricing,
+      models: {
+        'unused-model': { inputPerMillion: 1, cachedInputPerMillion: 0, outputPerMillion: 1 },
+      },
+    }),
+  ).toBe(true)
   expect(view(store).usage.cost).toBeUndefined()
 
   const perModel = {
@@ -854,6 +881,7 @@ test('prices that cannot be saved leave the cost display as it was', async () =>
   await store.init()
   await store.openSession('s-discount')
   const before = view(store).usage.cost
+  await store.openPricing()
   const ok = await store.savePricing({
     currency: 'CNY',
     inputPerMillion: 9,
@@ -863,4 +891,34 @@ test('prices that cannot be saved leave the cost display as it was', async () =>
   expect(ok).toBe(false)
   expect(store.state.toast).toContain('原来的配置没有改动')
   expect(view(store).usage.cost).toBe(before)
+})
+
+test('prices of another WSL distribution do not price the sessions of this one', async () => {
+  let t = T0
+  const fake = createFake({
+    now: () => t,
+    projects: PROJECTS,
+    sessions: seed('approval', T0),
+    script: scriptFor,
+    pace: 0,
+    elapse: (ms) => (t += ms),
+    pricingDistro: 'Debian',
+  })
+  const store = new Store(fake.api, () => t)
+  await store.init()
+  await store.openSession('s-discount')
+  const before = view(store).usage
+  await store.openPricing()
+  const pricing = {
+    currency: 'CNY',
+    inputPerMillion: 9,
+    cachedInputPerMillion: 9,
+    outputPerMillion: 9,
+  }
+  expect(await store.savePricing(pricing)).toBe(true)
+  expect(fake.control.calls.at(-1)).toEqual({
+    method: 'setPricing',
+    params: [pricing, { engine: 'wsl2', distro: 'Debian' }],
+  })
+  expect(view(store).usage).toEqual(before)
 })

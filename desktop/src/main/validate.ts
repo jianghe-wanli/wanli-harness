@@ -1,7 +1,7 @@
 import type { ClientMethod, ClientMethods } from '../../../src/core/protocol.ts'
 import type { PermissionMode, PricingConfig } from '../../../src/core/config.ts'
 import type { ApprovalAnswer } from '../../../src/core/types.ts'
-import type { MemoryMethod, SandboxEngine, SettingsPatch } from '../shared/api.ts'
+import type { MemoryMethod, PricingHome, SandboxEngine, SettingsPatch } from '../shared/api.ts'
 import { checkPricing, PricingProblem } from '../shared/pricing.ts'
 import { DesktopError } from './errors.ts'
 import { isDistroName } from './wsl.ts'
@@ -318,6 +318,21 @@ function hasControl(text: string): boolean {
 }
 
 /** Prices as the renderer sent them: only known fields, numbers in range, names without control characters. */
+/** Where prices were read from, as the renderer hands it back: nothing but an engine and a distribution name. */
+export function checkPricingHome(value: unknown): PricingHome {
+  const raw = record(value, 'pricing home')
+  const home: PricingHome = {}
+  if (raw.engine !== undefined) {
+    if (!isSandboxEngine(raw.engine)) throw invalid('pricing home')
+    home.engine = raw.engine
+  }
+  if (raw.distro !== undefined) {
+    if (typeof raw.distro !== 'string' || !isDistroName(raw.distro)) throw invalid('pricing home')
+    home.distro = raw.distro
+  }
+  return home
+}
+
 export function checkPricingArg(value: unknown): PricingConfig {
   try {
     return checkPricing(value)

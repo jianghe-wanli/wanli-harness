@@ -11,7 +11,7 @@ import { API_METHODS } from './channels.ts'
 import type { ApiMethod, CallOutcome } from './channels.ts'
 import type { ConnectionManager } from './connections.ts'
 import { DesktopError } from './errors.ts'
-import { checkId, checkPricingArg, checkWindowAction } from './validate.ts'
+import { checkId, checkPricingArg, checkPricingHome, checkWindowAction } from './validate.ts'
 
 export interface ApiHostOptions {
   launcher: {
@@ -114,12 +114,13 @@ export function createApiHost(
       const { wslDistro, sandboxEngine } = store.settings()
       return options.launcher.pricing({ wslDistro, engine: sandboxEngine })
     },
-    setPricing: ([pricing]) => {
-      const { wslDistro, sandboxEngine } = store.settings()
-      // Checked here because the page is not trusted; the kernel checks again before it writes.
+    setPricing: ([pricing, where]) => {
+      const next = checkPricingArg(pricing)
+      const home = checkPricingHome(where)
+      // Saved where the editor read them, whatever the settings say by now.
       return options.launcher.pricing(
-        { wslDistro, engine: sandboxEngine },
-        checkPricingArg(pricing),
+        { wslDistro: home.distro ?? store.settings().wslDistro, engine: home.engine },
+        next,
       )
     },
     listProjects: () => store.projects(),
