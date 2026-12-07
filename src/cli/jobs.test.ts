@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BackgroundCommandStatus, PermissionRequest } from '../core/types.ts'
 import { describeRequest, summarizeRequest } from './approval.ts'
+import { BUILTIN_COMMANDS } from './skills.ts'
 import { createStyle } from './style.ts'
 import { cli } from './testkit.test.ts'
 
@@ -77,6 +78,12 @@ describe('/jobs', () => {
     const t = cli({ background: jobs() })
     expect(await t.run([], '/new\n/exit\n')).toBe(0)
     expect(t.out()).toContain('stopped 2 background commands\n')
+  })
+})
+
+describe('/jobs and skills', () => {
+  it('is a command of the CLI itself: a skill of that name never replaces it', () => {
+    expect(BUILTIN_COMMANDS.has('jobs')).toBe(true)
   })
 })
 
