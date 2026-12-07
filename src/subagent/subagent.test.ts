@@ -1079,6 +1079,8 @@ describe('a subagent in a git worktree', () => {
       scopeTools?: Tool[]
       scope?: NonNullable<TaskToolOptions['worktrees']>['scope']
       maxToolResultChars?: number
+      permissions?: StaticPermissions
+      approver?: Approver
     } = {},
   ): Harness & { scopePermissions: StaticPermissions; scopeContexts: ContextLoader[] } {
     const scopePermissions = new StaticPermissions('allow')
@@ -1087,6 +1089,8 @@ describe('a subagent in a git worktree', () => {
       ...(options.maxToolResultChars !== undefined
         ? { maxToolResultChars: options.maxToolResultChars }
         : {}),
+      ...(options.permissions !== undefined ? { permissions: options.permissions } : {}),
+      ...(options.approver !== undefined ? { approver: options.approver } : {}),
       worktrees: {
         projectRoot: options.projectRoot ?? project,
         dir: join(base, 'worktrees'),
@@ -1185,6 +1189,50 @@ describe('a subagent in a git worktree', () => {
     expect(result.content).toContain('outside the project')
     expect(h.llm.requests).toHaveLength(0)
     expect(existsSync(join(base, 'worktrees'))).toBe(false)
+  })
+
+  it('does not ask again for what a person answered for the worktree', async () => {
+    const asking = new StaticPermissions('ask')
+    const asked: unknown[] = []
+    const answered = new Set<string>()
+    const h = isolated(
+      [{ toolCalls: [call('bash')] }, { toolCalls: [call('bash')] }, { text: 'Ran twice.' }],
+      {
+        permissions: asking,
+        approver: {
+          async ask(request) {
+            asked.push(request)
+            return { decision: 'allow', remember: 'session' }
+          },
+        },
+        scope: () => ({
+          tools: new ToolRegistry([
+            fakeTool('bash', {
+              requests: (ctx) => [
+                { kind: 'exec', tool: 'bash', command: 'npm test', cwd: ctx.cwd },
+              ],
+            }),
+          ]),
+          permissions: {
+            evaluate: (request) =>
+              request.kind === 'exec' && answered.has(request.command)
+                ? { decision: 'allow', reason: 'remembered', answered: true }
+                : { decision: 'ask', reason: 'default' },
+            async remember(request) {
+              if (request.kind === 'exec') answered.add(request.command)
+            },
+          },
+          createContext: () => ({ ...noContext }),
+        }),
+      },
+    )
+
+    const result = await h.run(WORK)
+
+    expect(result.content).toContain('Ran twice.')
+    expect(asked).toHaveLength(1)
+    expect(asking.evaluated.every((request) => request.kind === 'exec')).toBe(true)
+    expect(asking.remembered).toEqual([])
   })
 
   it('says so when the subagent changed nothing', async () => {

@@ -17,7 +17,7 @@ import type {
   ToolResult,
   ToolSpec,
 } from '../core/types.ts'
-import { isPathUnder } from '../core/paths.ts'
+import { isPathUnder, realpathExisting } from '../core/paths.ts'
 import { createWorktree, type Worktree, type WorktreeChanges } from './worktree.ts'
 import {
   EXPLORE_TOOLS,
@@ -417,19 +417,25 @@ function asInProject(
   root: string,
   projectRoot: string,
 ): PermissionEngine {
-  const original = (path: string): string =>
-    isPathUnder(path, root) ? join(projectRoot, relative(root, path)) : path
+  // Tools may name the worktree by its real path: a short Windows name or a link is spelled out there.
+  const roots = [...new Set([root, real(root)])]
+  const original = (path: string): string | undefined => {
+    const under = roots.find((spelling) => isPathUnder(path, spelling))
+    return under === undefined ? undefined : join(projectRoot, relative(under, path))
+  }
   const inProject = (request: PermissionRequest): PermissionRequest | undefined => {
     if (request.kind === 'read' || request.kind === 'write') {
-      return isPathUnder(request.path, root)
-        ? { ...request, path: original(request.path) }
-        : undefined
+      const path = original(request.path)
+      return path === undefined ? undefined : { ...request, path }
     }
     if (request.kind === 'exec') {
       return {
         ...request,
-        command: request.command.split(root).join(projectRoot),
-        cwd: original(request.cwd),
+        command: roots.reduce(
+          (command, spelling) => command.split(spelling).join(projectRoot),
+          request.command,
+        ),
+        cwd: original(request.cwd) ?? request.cwd,
       }
     }
     return undefined
@@ -443,9 +449,19 @@ function asInProject(
         mirrored,
         approved?.map((given) => inProject(given) ?? given),
       )
+      // A person's remembered answer for the worktree settles what the project engine would only ask about.
+      if (there.decision === 'ask' && verdict.answered === true) return verdict
       return STRICTNESS[there.decision] > STRICTNESS[verdict.decision] ? there : verdict
     },
     remember: (request, decision, scope) => scoped.remember(request, decision, scope),
+  }
+}
+
+function real(path: string): string {
+  try {
+    return realpathExisting(path)
+  } catch {
+    return path
   }
 }
 

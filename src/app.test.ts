@@ -1,7 +1,7 @@
 import { removeTempDir } from './testing/temp.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -710,33 +710,41 @@ describe('a subagent in a git worktree', () => {
     await app.close()
   })
 
-  it('applies a rule that names a file of the project to its copy in the worktree', async () => {
-    await commit()
-    await writeFile(
-      join(root, 'home', 'config.yaml'),
-      JSON.stringify({
-        permissions: {
-          rules: [
-            { action: 'deny', kind: 'read', match: join(realpathSync.native(project), 'a.txt') },
-          ],
-        },
-      }),
-    )
-    const llm = new ScriptedLLM([
-      task('read a.txt'),
-      { toolCalls: [{ id: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt' }) }] },
-      { text: 'child done' },
-      { text: 'done' },
-    ])
-    const app = await createApp({ ...options([]), llm })
-    const session = await app.newSession()
-    await app.run(session, 'delegate')
+  it.each(['plain', 'linked'])(
+    'applies a rule that names a file of the project to its copy in the worktree (%s directory)',
+    async (kind) => {
+      if (kind === 'linked') {
+        if (process.platform === 'win32') return
+        await mkdir(join(root, 'elsewhere'))
+        await symlink(join(root, 'elsewhere'), join(root, 'home-worktrees'))
+      }
+      await commit()
+      await writeFile(
+        join(root, 'home', 'config.yaml'),
+        JSON.stringify({
+          permissions: {
+            rules: [
+              { action: 'deny', kind: 'read', match: join(realpathSync.native(project), 'a.txt') },
+            ],
+          },
+        }),
+      )
+      const llm = new ScriptedLLM([
+        task('read a.txt'),
+        { toolCalls: [{ id: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt' }) }] },
+        { text: 'child done' },
+        { text: 'done' },
+      ])
+      const app = await createApp({ ...options([]), llm })
+      const session = await app.newSession()
+      await app.run(session, 'delegate')
 
-    expect(toolResults(llm, 2)[0]).toMatch(/denied/i)
-    expect(toolResults(llm, 2)[0]).not.toContain('before')
-    await session.close()
-    await app.close()
-  })
+      expect(toolResults(llm, 2)[0]).toMatch(/denied/i)
+      expect(toolResults(llm, 2)[0]).not.toContain('before')
+      await session.close()
+      await app.close()
+    },
+  )
 
   it.skipIf(process.platform === 'win32')(
     'tells hooks that the worktree is the project',
