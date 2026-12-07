@@ -4,7 +4,7 @@ import type { ServerInfo } from '../../../../../src/core/protocol.ts'
 import type { PermissionRequest } from '../../../../../src/core/types.ts'
 import { DOCK_MODES, type Live } from '../app/store.ts'
 import type { SandboxEngine } from '../../../shared/api.ts'
-import { engineText, networkText, relativePath } from '../state/format.ts'
+import { engineText, formatAge, networkText, relativePath } from '../state/format.ts'
 import type { Approval, PendingQuestion } from '../state/view.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { memoryAsk, SCOPE_NAME, type MemoryAsk } from '../state/memory.ts'
@@ -895,6 +895,7 @@ export function Home() {
           正在启动…
         </div>
       )}
+      <RecentSessions projectId={project.id} />
       <div className="keys">
         <span>
           <kbd>Ctrl N</kbd>新会话
@@ -908,6 +909,47 @@ export function Home() {
         <span>
           <kbd>Ctrl Z</kbd>撤销上一回合的改动
         </span>
+      </div>
+    </div>
+  )
+}
+
+function RecentSessions(props: { projectId: string }) {
+  const store = useStore()
+  const app = useApp()
+  const items = (app.sessions[props.projectId] ?? []).filter((s) => s.title !== '').slice(0, 3)
+  if (items.length === 0) return null
+  return (
+    <div className="home-recents" aria-label="最近会话">
+      <div className="home-rec-h">最近会话</div>
+      <div className="home-rec-grid">
+        {items.map((session) => {
+          const live = app.live[session.meta.id]
+          const waiting =
+            live?.state.view.approval !== undefined || live?.state.view.question !== undefined
+          const running = live?.state.view.running === true
+          return (
+            <button
+              type="button"
+              key={session.meta.id}
+              className="home-rec"
+              onClick={() => void store.openSession(session.meta.id)}
+            >
+              <span className="home-rec-t">{session.title}</span>
+              <span className="home-rec-m">
+                {waiting ? (
+                  <span className="tag-a">
+                    <i className="dot a" />
+                    待处理
+                  </span>
+                ) : running ? (
+                  <i className="spin" />
+                ) : null}
+                <span>{formatAge(session.updatedAt, app.now)}</span>
+              </span>
+            </button>
+          )
+        })}
       </div>
     </div>
   )

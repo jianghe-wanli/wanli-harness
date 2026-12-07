@@ -149,111 +149,133 @@ export function SettingsDialog() {
           </button>
         </div>
         <div className="dlg-b">
-          <label className="fld">
-            <span>接口地址</span>
-            <input
-              type="url"
-              value={baseUrl}
-              spellCheck={false}
-              placeholder="https://…/v1"
-              onChange={(e) => setBaseUrl(e.target.value)}
-            />
-            {!urlOk && (
-              <small style={{ color: 'var(--red)' }}>需要以 http:// 或 https:// 开头的地址。</small>
-            )}
-            {urlPlain && (
-              <small style={{ color: 'var(--amber)' }}>
-                这个地址不加密，密钥和对话内容会以明文在网络上传输。
-              </small>
-            )}
-          </label>
-          <label className="fld">
-            <span>模型</span>
-            <input
-              type="text"
-              value={model}
-              spellCheck={false}
-              onChange={(e) => setModel(e.target.value)}
-            />
-          </label>
-          <label className="fld">
-            <span>密钥</span>
-            <div className="hrow">
+          <div className="set-sec">
+            <div className="set-sec-t">模型与连接</div>
+            <label className="fld">
+              <span>接口地址</span>
               <input
-                type="password"
-                value={key}
-                autoComplete="off"
-                disabled={removeKey}
-                placeholder={settings?.hasApiKey ? '已保存；输入新密钥会替换它' : '还没有保存密钥'}
-                onChange={(e) => setKey(e.target.value)}
+                type="url"
+                value={baseUrl}
+                spellCheck={false}
+                placeholder="https://…/v1"
+                onChange={(e) => setBaseUrl(e.target.value)}
               />
-              {settings?.hasApiKey && (
-                <button
-                  type="button"
-                  className={removeKey ? 'btn danger' : 'btn'}
-                  onClick={() => setRemoveKey(!removeKey)}
-                >
-                  {removeKey ? '保存时删除' : '删除'}
-                </button>
+              {!urlOk && (
+                <small style={{ color: 'var(--red)' }}>
+                  需要以 http:// 或 https:// 开头的地址。
+                </small>
               )}
-            </div>
-            <small>密钥由系统加密保存，只交给主进程；界面读不到已保存的密钥。</small>
-          </label>
-          <div className="fld">
-            <span>主题</span>
-            <div className="seg">
+              {urlPlain && (
+                <small style={{ color: 'var(--amber)' }}>
+                  这个地址不加密，密钥和对话内容会以明文在网络上传输。
+                </small>
+              )}
+            </label>
+            <label className="fld">
+              <span>模型</span>
+              <input
+                type="text"
+                value={model}
+                spellCheck={false}
+                onChange={(e) => setModel(e.target.value)}
+              />
+            </label>
+            <label className="fld">
+              <span>密钥</span>
+              <div className="hrow">
+                <input
+                  type="password"
+                  value={key}
+                  autoComplete="off"
+                  disabled={removeKey}
+                  placeholder={
+                    settings?.hasApiKey ? '已保存；输入新密钥会替换它' : '还没有保存密钥'
+                  }
+                  onChange={(e) => setKey(e.target.value)}
+                />
+                {settings?.hasApiKey && (
+                  <button
+                    type="button"
+                    className={removeKey ? 'btn danger' : 'btn'}
+                    onClick={() => setRemoveKey(!removeKey)}
+                  >
+                    {removeKey ? '保存时删除' : '删除'}
+                  </button>
+                )}
+              </div>
+              <small>密钥由系统加密保存，只交给主进程；界面读不到已保存的密钥。</small>
+            </label>
+          </div>
+          <div className="set-sec">
+            <div className="set-sec-t">外观主题</div>
+            <div className="theme-cards" role="radiogroup" aria-label="主题">
               {(['system', 'light', 'dark'] as const).map((t) => (
                 <button
                   type="button"
                   key={t}
-                  className={theme === t ? 'on' : ''}
+                  role="radio"
+                  aria-checked={theme === t}
+                  className={theme === t ? `theme-card t-${t} on` : `theme-card t-${t}`}
                   onClick={() => setTheme(t)}
                 >
-                  <Icon
-                    name={t === 'system' ? 'monitor' : t === 'light' ? 'sun' : 'moon'}
-                    size="s"
-                  />
-                  {t === 'system' ? '跟随系统' : t === 'light' ? '浅色' : '深色'}
+                  <span className="theme-prev" aria-hidden="true">
+                    <i className="tp-s" />
+                    <i className="tp-m">
+                      <b />
+                      <b />
+                    </i>
+                  </span>
+                  <span className="theme-lbl">
+                    <Icon
+                      name={t === 'system' ? 'monitor' : t === 'light' ? 'sun' : 'moon'}
+                      size="s"
+                    />
+                    {t === 'system' ? '跟随系统' : t === 'light' ? '浅色' : '深色'}
+                    {theme === t && <Icon name="check" size="xs" className="theme-ck" />}
+                  </span>
                 </button>
               ))}
             </div>
           </div>
-          <label className="fld">
-            <span>新会话的权限模式</span>
-            <select
-              value={mode}
-              onChange={(e) => setMode(MODES.find((m) => m === e.target.value) ?? 'default')}
-            >
-              {MODES.map((m) => (
-                <option key={m} value={m}>
-                  {MODE_TEXT[m].name}
-                </option>
-              ))}
-            </select>
-            <small>{MODE_TEXT[mode].about}</small>
-          </label>
-          <div className="fld">
-            <span>模型单价</span>
-            <button type="button" className="btn" onClick={() => void store.openPricing()}>
-              查看和修改单价…
-            </button>
-            <small>
-              用量里的费用按这些单价计算。单价保存在内核的用户配置里，项目里的配置改不了它。
-            </small>
-          </div>
-          {windows && <EngineField />}
-          {windows && (
+          <div className="set-sec">
+            <div className="set-sec-t">权限与运行环境</div>
             <label className="fld">
-              <span>WSL 发行版</span>
-              <input
-                type="text"
-                value={distro}
-                spellCheck={false}
-                placeholder="默认发行版"
-                onChange={(e) => setDistro(e.target.value)}
-              />
+              <span>新会话的权限模式</span>
+              <select
+                value={mode}
+                onChange={(e) => setMode(MODES.find((m) => m === e.target.value) ?? 'default')}
+              >
+                {MODES.map((m) => (
+                  <option key={m} value={m}>
+                    {MODE_TEXT[m].name}
+                  </option>
+                ))}
+              </select>
+              <small>{MODE_TEXT[mode].about}</small>
             </label>
-          )}
+            <div className="fld">
+              <span>模型单价</span>
+              <button type="button" className="btn" onClick={() => void store.openPricing()}>
+                查看和修改单价…
+              </button>
+              <small>
+                用量里的费用按这些单价计算。单价保存在内核的用户配置里，项目里的配置改不了它。
+              </small>
+            </div>
+            {windows && <EngineField />}
+            {windows && (
+              <label className="fld">
+                <span>WSL 发行版</span>
+                <input
+                  type="text"
+                  value={distro}
+                  spellCheck={false}
+                  placeholder="默认发行版"
+                  onChange={(e) => setDistro(e.target.value)}
+                />
+              </label>
+            )}
+          </div>
         </div>
         <div className="dlg-f">
           <button type="button" className="btn g" onClick={close}>
