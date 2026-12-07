@@ -84,6 +84,11 @@ function report(command: BackgroundCommand, maxChars: number): ToolResult {
   if (read.omitted > 0) {
     notes.push(`Output truncated: head and tail of the new output shown.${where}`)
   }
+  if (log.capped && log.file !== undefined) {
+    notes.push(
+      `The saved output in ${log.file} stopped at its size limit; output after that exists only in bash_output results.`,
+    )
+  }
   notes.push(`${command.id}: ${describeState(command)}`)
   let failed = false
   if (!command.running) {
