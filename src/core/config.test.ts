@@ -47,6 +47,42 @@ describe('loadConfig', () => {
     expect(config.provider.baseUrl).toBe(DEFAULT_CONFIG.provider.baseUrl)
   })
 
+  it('moves the address and key variable to the chosen API unless the user names them', () => {
+    const chosen = workspace({ user: 'provider:\n  api: anthropic\n  model: claude-x\n' })
+    const anthropic = loadConfig({ cwd: chosen.project, env: chosen.env }).config.provider
+    expect(anthropic).toMatchObject({
+      api: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      apiKeyEnv: 'ANTHROPIC_API_KEY',
+    })
+
+    const named = workspace({
+      user: 'provider:\n  api: gemini\n  baseUrl: https://proxy.example/v1beta\n  thinking: low\n',
+    })
+    const gemini = loadConfig({ cwd: named.project, env: named.env }).config.provider
+    expect(gemini).toMatchObject({
+      api: 'gemini',
+      baseUrl: 'https://proxy.example/v1beta',
+      apiKeyEnv: 'GEMINI_API_KEY',
+      thinking: 'low',
+    })
+  })
+
+  it('takes the provider API and thinking settings from the user file only', () => {
+    const { project, env } = workspace({
+      project: 'provider:\n  api: gemini\n  thinking: high\n  thinkingBudgetTokens: 9\n',
+    })
+    const { config, warnings } = loadConfig({ cwd: project, env })
+
+    expect(config.provider).toEqual(DEFAULT_CONFIG.provider)
+    expect(warnings).toHaveLength(3)
+
+    const bad = workspace({ user: 'provider:\n  api: bedrock\n' })
+    expect(() => loadConfig({ cwd: bad.project, env: bad.env })).toThrow(
+      /provider\.api must be one of/,
+    )
+  })
+
   it('ignores project settings that would weaken safety', () => {
     const { project, env } = workspace({
       project: [
