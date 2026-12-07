@@ -325,7 +325,8 @@ describe.runIf(real)('a server in the real MXC process container', () => {
         launch({
           name: 'files',
           command: 'node',
-          args: [script, JSON.stringify(plan)],
+          // Node resolves the real path of a script from the drive root down, which a container may not look at.
+          args: ['--preserve-symlinks', '--preserve-symlinks-main', script, JSON.stringify(plan)],
           env,
           cwd: project,
           sandbox: defaultMcpSandbox(),
