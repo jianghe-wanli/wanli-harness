@@ -356,7 +356,6 @@ class ServerLink implements Server {
     return { name, state: 'failed', tools, error, ...hint, ...confinement }
   }
 
-  /** Empty for a server that never connected and offers nothing to call: only the user can retry it. */
   /**
    * What to try when a server without network did not start or did not last. A guess, said as
    * one: the harness cannot see why a server gave up.
@@ -371,6 +370,7 @@ class ServerLink implements Server {
     return { hint }
   }
 
+  /** Empty for a server that never connected and offers nothing to call: only the user can retry it. */
   #retryHint(): string {
     if (this.#closing !== undefined || this.#connecting !== undefined) return ''
     if (this.#offered.size === 0) return ''

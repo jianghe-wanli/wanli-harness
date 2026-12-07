@@ -6,10 +6,10 @@ import { errorMessage } from '../core/errors.ts'
 import { McpError, oneLine } from './errors.ts'
 import type { JsonRpcMessage, Transport } from './jsonrpc.ts'
 
-/** A server somebody else started, confined, and that is spoken to over its stdin and stdout. */
 /** How the reason of a server the sandbox refused begins. */
 export const NOT_STARTED = 'the server was not started'
 
+/** A server somebody else started, confined, and that is spoken to over its stdin and stdout. */
 export interface ServerProcess {
   stdin: Writable
   stdout: Readable
