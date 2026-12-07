@@ -39,6 +39,8 @@ provider:
 
 不写 `baseUrl` 和 `apiKeyEnv` 时，`anthropic` 用官方地址和 `ANTHROPIC_API_KEY`，`gemini` 用官方地址和 `GEMINI_API_KEY`。
 
+`apiKeyEnv` 指定的变量，以及 `DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 这三个内置变量（不管当前用哪种接口），都不会传给 bash 命令、MCP 服务和钩子，模型发起的命令读不到密钥。代价是你在 harness 里运行的脚本也读不到这几个变量；MCP 服务需要时在它的 `env` 配置里显式写出。
+
 ```sh
 export MY_API_KEY=...
 cd 你的项目

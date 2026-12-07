@@ -111,6 +111,7 @@ src/testing/      测试用内存替身
 - 重试：网络错误、408、429、5xx，指数退避加抖动，遵守 `Retry-After`，最多 `maxRetries` 次。只在尚未发出任何增量时重试；已发出增量后中断则抛 `ProviderError`（`retryable: true`）。
 - 上下文溢出（错误码或错误信息可识别时）抛 `ContextOverflowError`；其他失败抛 `ProviderError`，带 HTTP 状态码，错误信息里不得包含 API key。
 - API key 从 `env[config.apiKeyEnv]` 读取；缺失时在第一次 `chat()` 抛 `HarnessError('missing_api_key')`，说明要设置哪个环境变量。
+- 组装根把四个变量名作为 `hiddenEnv` 交给 bash 工具、MCP stdio 服务和钩子：`config.provider.apiKeyEnv`，加上三种接口的内置变量 `DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`，不管当前用的是哪种接口。换了接口之后，环境里留着的另一家的密钥同样进不了模型发起的命令。代价：在 harness 里运行的用户自己的脚本、MCP 服务和钩子也读不到这几个变量；需要其中某个密钥的 MCP 服务在它的 `env` 配置里显式给出，脚本则从别的变量名或文件取。
 - `requestTimeoutMs` 与调用方的 `signal` 合并；中止后立即 reject。
 - `finishReason` 归一到 `stop | tool_calls | length | content_filter`。
 - 测试：注入 `fetch`，用构造的 SSE 流覆盖分片边界、工具调用拼接、重试、溢出、中止。不访问真实网络。

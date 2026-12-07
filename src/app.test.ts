@@ -330,6 +330,77 @@ describe('MCP servers', () => {
     )
   }
 
+  it('hides the key variables of every built-in provider and the configured one from bash and MCP servers', async () => {
+    await writeFile(
+      join(root, 'home', 'config.yaml'),
+      JSON.stringify({
+        provider: { api: 'anthropic', apiKeyEnv: 'MY_MODEL_KEY' },
+        mcp: {
+          servers: {
+            fake: {
+              command: process.execPath,
+              args: [FAKE_MCP_SERVER, JSON.stringify({ pages: page('env') })],
+            },
+          },
+        },
+      }),
+    )
+    const names = [
+      'DEEPSEEK_API_KEY',
+      'ANTHROPIC_API_KEY',
+      'GEMINI_API_KEY',
+      'MY_MODEL_KEY',
+      'OTHER',
+    ]
+    for (const name of names) env[name] = `value-of-${name}`
+    const app = await createApp(
+      options([
+        {
+          toolCalls: [
+            ...names.map((name) => ({
+              id: `mcp-${name}`,
+              name: 'mcp__fake__env',
+              arguments: JSON.stringify({ name }),
+            })),
+            // The Windows shell is PowerShell; the variable syntax below is for bash.
+            ...(process.platform === 'win32'
+              ? []
+              : [
+                  {
+                    id: 'bash',
+                    name: 'bash',
+                    arguments: JSON.stringify({
+                      command: names.map((name) => `echo "${name}=[$${name}]"`).join('; '),
+                    }),
+                  },
+                ]),
+          ],
+        },
+        { text: 'done' },
+      ]),
+    )
+    const session = await app.newSession()
+    await app.run(session, 'show the environment')
+
+    const results = session
+      .messages()
+      .filter((message) => message.role === 'tool')
+      .map((message) => String(message.content))
+    expect(results.slice(0, 5)).toEqual([
+      '(unset)',
+      '(unset)',
+      '(unset)',
+      '(unset)',
+      'value-of-OTHER',
+    ])
+    if (process.platform !== 'win32') {
+      for (const name of names.slice(0, 4)) expect(results[5]).toContain(`${name}=[]`)
+      expect(results[5]).toContain('OTHER=[value-of-OTHER]')
+    }
+    await session.close()
+    await app.close()
+  })
+
   it('keeps the tools, the warnings and the session log in step with a server that comes back changed', async () => {
     await configure({ pagesByStart: [page('crash', 'cwd'), page('crash', 'echo')] })
     const app = await createApp(
