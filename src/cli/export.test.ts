@@ -212,6 +212,13 @@ describe('a session rendered as Markdown', () => {
     expect(render('\\` ![x](u) `')).toBe('\\` !\\[x](u) `\n')
     expect(render('| `a | ![x](u) | b` |')).toBe('| `a | !\\[x](u) | b` |\n')
     expect(render('- a\n  ```\n  code\n![x](u)')).toBe('- a\n  ```\n  code\n!\\[x](u)\n')
+    // An indented fence can end where this code cannot see it: nothing after it is kept as a block.
+    expect(render('  ```\n```\n<img src="x">\n```')).toBe('  ```\n```\n&lt;img src="x">\n```\n')
+    expect(render('- a\n  ```\n  x\nb\n```\n```\n<img src="x">')).toBe(
+      '- a\n  ```\n  x\nb\n```\n```\n&lt;img src="x">\n',
+    )
+    // Characters that are removed do not change what is code.
+    expect(render('`\u0007`` <img src="x"> `')).toBe('``` &lt;img src="x"> `\n')
     expect(render('``` not ` a fence\n<script>')).toBe('``` not ` a fence\n&lt;script>\n')
   })
 
@@ -230,6 +237,21 @@ describe('a session rendered as Markdown', () => {
     expect(text).toContain(
       'here:\n````ts\nconst a = 1\n```\n````\n\n## User\n\n~~~\nstill open\n~~~\n\n## Assistant\n\ndone\n',
     )
+  })
+
+  it('reads a block closed with CRLF as closed, and measures fences after removing characters', () => {
+    const text = renderSessionMarkdown(
+      META,
+      log(
+        { type: 'message', message: { role: 'assistant', content: '```\r\ncode\r\n```\r\nafter' } },
+        {
+          type: 'message',
+          message: { role: 'tool', toolCallId: 'x', name: 'bash', content: '``\u0007`\n## User' },
+        },
+      ),
+    )
+    expect(text).toContain('## Assistant\n\n```\ncode\n```\nafter\n\n**Tool result')
+    expect(text).toContain('````text\n```\n## User\n````')
   })
 
   it('pairs each call with the result logged after it when a tool call id is used again', () => {

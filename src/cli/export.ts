@@ -32,7 +32,9 @@ const MAX_RESULT_CHARS = 20_000
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 
 /** A fenced block no run of backticks inside `text` can close. */
-function fenced(text: string, language: string): string {
+function fenced(raw: string, language: string): string {
+  // Before the fence is measured: a removed character can join two runs of backticks.
+  const text = sanitize(raw)
   let longest = 0
   for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length)
   const fence = '`'.repeat(Math.max(3, longest + 1))
@@ -104,13 +106,20 @@ function inertLine(line: string, open: boolean): { text: string; open: boolean }
  * Message text as it goes into the export. It stays Markdown, but images and
  * HTML outside code are made inert, and a fenced block the text leaves open
  * is closed so that it cannot take in what follows. Only fences that start at
- * the left margin count as code; an indented one is treated as text.
+ * the left margin count as code. After a fence indented by one to three
+ * spaces, which may or may not sit in a list item, a viewer and this code can
+ * disagree on where blocks end, so the rest of the text is all treated as text.
  */
 function messageText(text: string): string {
   const lines: string[] = []
   let fence: { char: string; length: number } | undefined
   let open = false
-  for (const line of text.trim().split('\n')) {
+  let unsure = false
+  // Leading spaces of the first line stay: they decide whether it opens a block.
+  const body = sanitize(text)
+    .replace(/^(?:[ \t]*\n)+/, '')
+    .trimEnd()
+  for (const line of body.split('\n')) {
     if (fence !== undefined) {
       lines.push(line)
       const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1]
@@ -119,7 +128,8 @@ function messageText(text: string): string {
       }
       continue
     }
-    const opening = /^(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line)
+    unsure ||= /^ {1,3}(?:`{3}|~{3})/.test(line)
+    const opening = unsure ? null : /^(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line)
     const marker = opening?.[1] ?? opening?.[2]
     if (marker !== undefined) {
       fence = { char: marker.charAt(0), length: marker.length }
