@@ -806,3 +806,61 @@ test('retrying a failed MCP server reconnects it in place: the session stays ope
     { method: 'mcp/reconnect', params: { server: 'remote' } },
   ])
 })
+
+test('saved prices are read back and price what open sessions already used', async () => {
+  const { store, control } = await open()
+  const before = view(store).usage
+  expect(before.currency).toBe('USD')
+  const model = store.current()?.state.info.provider.model ?? ''
+
+  await store.openPricing()
+  expect(store.state.pricing).toMatchObject({ pricing: { currency: 'USD' } })
+  const pricing = {
+    currency: 'CNY',
+    inputPerMillion: 0,
+    cachedInputPerMillion: 0,
+    outputPerMillion: 0,
+  }
+  expect(await store.savePricing(pricing)).toBe(true)
+  expect(control.calls.at(-1)).toEqual({ method: 'setPricing', params: pricing })
+  // All zero: the price is unknown, so no cost is shown.
+  expect(view(store).usage.cost).toBeUndefined()
+
+  const perModel = {
+    ...pricing,
+    models: {
+      [model]: { inputPerMillion: 1_000_000, cachedInputPerMillion: 0, outputPerMillion: 0 },
+    },
+  }
+  expect(await store.savePricing(perModel)).toBe(true)
+  const after = view(store).usage
+  expect(after.currency).toBe('CNY')
+  expect(after.cost).toBeCloseTo(after.input - after.cached)
+  expect(store.state.lastInfo[store.current()?.projectId ?? '']?.pricing).toEqual(perModel)
+})
+
+test('prices that cannot be saved leave the cost display as it was', async () => {
+  let t = T0
+  const fake = createFake({
+    now: () => t,
+    projects: PROJECTS,
+    sessions: seed('approval', T0),
+    script: scriptFor,
+    pace: 0,
+    elapse: (ms) => (t += ms),
+    pricingFails: '没能保存单价，原来的配置没有改动。',
+  })
+  const store = new Store(fake.api, () => t)
+  await store.init()
+  await store.openSession('s-discount')
+  const before = view(store).usage.cost
+  const ok = await store.savePricing({
+    currency: 'CNY',
+    inputPerMillion: 9,
+    cachedInputPerMillion: 9,
+    outputPerMillion: 9,
+  })
+  expect(ok).toBe(false)
+  expect(store.state.toast).toContain('原来的配置没有改动')
+  expect(view(store).usage.cost).toBe(before)
+})

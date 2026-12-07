@@ -364,19 +364,36 @@ function groupHeader(rows: ToolRow[]): string | undefined {
   return parts.join('，')
 }
 
-export function usageCost(usage: Usage, pricing: ServerInfo['pricing']): number {
+type Pricing = ServerInfo['pricing']
+
+/** The prices of `model`: its own entry, else the default list. As `priceOf` of the kernel. */
+function priceOf(
+  pricing: Pricing,
+  model: string | undefined,
+): Omit<Pricing, 'currency' | 'models'> {
+  const models = pricing.models
+  if (model !== undefined && models !== undefined && Object.hasOwn(models, model)) {
+    return models[model] ?? pricing
+  }
+  return pricing
+}
+
+/** What a request of `model` cost; 0 when that model has no price. */
+export function usageCost(usage: Usage, pricing: Pricing, model?: string): number {
+  const price = priceOf(pricing, model)
   const cached = Math.min(usage.cachedInputTokens ?? 0, usage.inputTokens)
   return (
-    ((usage.inputTokens - cached) * pricing.inputPerMillion +
-      cached * pricing.cachedInputPerMillion +
-      usage.outputTokens * pricing.outputPerMillion) /
+    ((usage.inputTokens - cached) * price.inputPerMillion +
+      cached * price.cachedInputPerMillion +
+      usage.outputTokens * price.outputPerMillion) /
     1_000_000
   )
 }
 
-function hasPricing(pricing: ServerInfo['pricing']): boolean {
-  return (
-    pricing.inputPerMillion > 0 || pricing.cachedInputPerMillion > 0 || pricing.outputPerMillion > 0
+function hasPricing(pricing: Pricing): boolean {
+  return [pricing, ...Object.values(pricing.models ?? {})].some(
+    (price) =>
+      price.inputPerMillion > 0 || price.cachedInputPerMillion > 0 || price.outputPerMillion > 0,
   )
 }
 
@@ -646,7 +663,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
       case 'usage': {
         const u = event.usage
         const t = turns.at(-1)
-        const cost = priced ? usageCost(u, info.pricing) : 0
+        const cost = priced ? usageCost(u, info.pricing, event.model) : 0
         if (usage.cost !== undefined) usage.cost += cost
         if (t?.cost !== undefined) t.cost += cost
         if (event.source === 'subagent') {

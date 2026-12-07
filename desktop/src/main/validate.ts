@@ -1,7 +1,8 @@
 import type { ClientMethod, ClientMethods } from '../../../src/core/protocol.ts'
-import type { PermissionMode } from '../../../src/core/config.ts'
+import type { PermissionMode, PricingConfig } from '../../../src/core/config.ts'
 import type { ApprovalAnswer } from '../../../src/core/types.ts'
 import type { MemoryMethod, SandboxEngine, SettingsPatch } from '../shared/api.ts'
+import { checkPricing, PricingProblem } from '../shared/pricing.ts'
 import { DesktopError } from './errors.ts'
 import { isDistroName } from './wsl.ts'
 
@@ -314,4 +315,14 @@ export function checkWindowAction(value: unknown): 'minimize' | 'toggle-maximize
 function hasControl(text: string): boolean {
   // eslint-disable-next-line no-control-regex
   return /[\u0000-\u001f\u007f]/.test(text)
+}
+
+/** Prices as the renderer sent them: only known fields, numbers in range, names without control characters. */
+export function checkPricingArg(value: unknown): PricingConfig {
+  try {
+    return checkPricing(value)
+  } catch (error) {
+    if (error instanceof PricingProblem) throw new DesktopError('invalid_argument', error.message)
+    throw error
+  }
 }

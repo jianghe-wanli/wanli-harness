@@ -32,7 +32,7 @@ export interface UsageSummary {
   compaction: Usage
   /** Undefined when no price is configured. */
   cost: number | undefined
-  /** Models other than `model` that produced part of the usage. */
+  /** Models other than `model` that produced part of the usage and have no prices of their own. */
   otherModels: string[]
 }
 
@@ -59,12 +59,15 @@ export function summarizeUsage(
     total = addUsage(total, event.usage)
     if (event.source === 'subagent') subagent = addUsage(subagent, event.usage)
     if (event.source === 'compaction') compaction = addUsage(compaction, event.usage)
-    if (event.model !== model) otherModels.add(event.model)
+    // Without an entry of its own a model is priced with the default list, which may not fit it.
+    if (event.model !== model && !Object.hasOwn(pricing.models ?? {}, event.model)) {
+      otherModels.add(event.model)
+    }
     // Priced per request: the cached share is capped by each request's own input.
-    const price = costOf(event.usage, pricing)
+    const price = costOf(event.usage, pricing, event.model)
     if (price !== undefined) cost = (cost ?? 0) + price
   }
-  cost ??= costOf(total, pricing)
+  cost ??= costOf(total, pricing, model)
   return { total, subagent, compaction, cost, otherModels: [...otherModels] }
 }
 
@@ -88,7 +91,7 @@ export function usageText(summary: UsageSummary, pricing: PricingConfig): string
   let text = `${formatUsage(summary.total)}${usageDetail(summary)}`
   const cost = summary.cost === undefined ? undefined : formatCost(summary.cost, pricing)
   if (cost !== undefined) {
-    // One price list is configured; requests of another model are priced with it too.
+    // A model without prices of its own is priced with the default list.
     text += ` · cost ${summary.otherModels.length > 0 ? '~' : ''}${cost}`
   }
   return text

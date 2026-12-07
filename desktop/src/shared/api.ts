@@ -12,7 +12,7 @@ import type {
   ServerNotifications,
   SessionSummary,
 } from '../../../src/core/protocol.ts'
-import type { PermissionMode } from '../../../src/core/config.ts'
+import type { PermissionMode, PricingConfig } from '../../../src/core/config.ts'
 import type { SessionEvent } from '../../../src/core/types.ts'
 
 /** The protocol requests about long-term memory; sent with `DesktopApi.memory` only. */
@@ -75,6 +75,16 @@ export interface NativeSandboxState {
   notice: string
 }
 
+/** The prices of the kernel's user configuration, where harness processes run. */
+export interface PricingState {
+  /** Per million tokens; `models` holds the models priced on their own. All zero: no cost shown. */
+  pricing: PricingConfig
+  /** The file they are kept in, as a path where the kernel runs (inside WSL on the WSL 2 path). */
+  file: string
+  /** The engine whose user configuration this is; absent on Linux. */
+  engine?: SandboxEngine
+}
+
 /** A running harness process serving one session. */
 export interface Connection {
   id: string
@@ -130,6 +140,19 @@ export interface DesktopApi {
   acknowledgeNativeSandbox(): Promise<NativeSandboxState>
   /** Withdraws the acknowledgement and goes back to WSL 2. */
   revokeNativeSandbox(): Promise<NativeSandboxState>
+
+  /**
+   * Reads the prices the cost display uses, through the kernel's own `wanli pricing show`: the
+   * `pricing` section of the user configuration of the engine in the settings. A project's
+   * configuration never changes them.
+   */
+  getPricing(): Promise<PricingState>
+  /**
+   * Replaces those prices through `wanli pricing set`, which checks them again and keeps the rest
+   * of the file. Rejects with a message fit for display; then nothing was written. Open
+   * connections keep the prices they started with in `Connection.info`.
+   */
+  setPricing(pricing: PricingConfig): Promise<PricingState>
 
   listProjects(): Promise<Project[]>
   /** Shows the folder picker. Resolves `undefined` when dismissed. */

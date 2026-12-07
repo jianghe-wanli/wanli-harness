@@ -5,6 +5,7 @@ import { HELP_TEXT, UsageError, parseArgs, type ParsedArgs } from './args.ts'
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE, runHeadless } from './headless.ts'
 import { runInteractive } from './interactive.ts'
 import { runNativeSandbox } from './native.ts'
+import { runPricing } from './pricing.ts'
 import type { Runtime } from './runtime.ts'
 import { describeError, readVersion } from './startup.ts'
 import type { Env, TtyLike } from './style.ts'
@@ -57,6 +58,19 @@ export async function main(argv: string[], io: CliIO = {}): Promise<number> {
   if (argv[0] === 'native-sandbox') {
     try {
       return await runNativeSandbox(argv.slice(1), {
+        stdin: io.stdin ?? process.stdin,
+        stdout,
+        env: io.env ?? process.env,
+        cwd: io.cwd ?? process.cwd(),
+      })
+    } catch (error) {
+      return fail(error)
+    }
+  }
+
+  if (argv[0] === 'pricing') {
+    try {
+      return await runPricing(argv.slice(1), {
         stdin: io.stdin ?? process.stdin,
         stdout,
         env: io.env ?? process.env,

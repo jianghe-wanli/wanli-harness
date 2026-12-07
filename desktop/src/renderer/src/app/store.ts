@@ -4,12 +4,13 @@ import type {
   DesktopApi,
   EnvironmentStatus,
   NativeSandboxState,
+  PricingState,
   Project,
   SandboxEngine,
   Settings,
   SettingsPatch,
 } from '../../../shared/api.ts'
-import type { PermissionMode } from '../../../../../src/core/config.ts'
+import type { PermissionMode, PricingConfig } from '../../../../../src/core/config.ts'
 import type {
   MemoryScopeInfo,
   MemoryScopeName,
@@ -138,6 +139,10 @@ export interface AppState {
   /** The notice is on screen, waiting for the user to accept or decline it. */
   nativeNotice?: boolean
   nativeBusy?: boolean
+  /** The price dialog is open. */
+  pricingOpen?: boolean
+  /** The prices of the user configuration as last read, or why they could not be read. */
+  pricing?: PricingState | { error: string }
   searchOpen: boolean
   memory?: MemoryPanel
   undoConfirm?: UndoConfirm
@@ -1080,6 +1085,42 @@ export class Store {
     } catch (error) {
       this.patchMemory(panel, { busy: undefined, fileError: messageOf(error) })
     }
+  }
+
+  // ───────── prices ─────────
+
+  /** Opens the price dialog and reads the prices the kernel has now. */
+  async openPricing(): Promise<void> {
+    this.set({ pricingOpen: true, pricing: undefined })
+    try {
+      const pricing = await this.api.getPricing()
+      if (this.state.pricingOpen) this.set({ pricing })
+    } catch (error) {
+      if (this.state.pricingOpen) this.set({ pricing: { error: messageOf(error) } })
+    }
+  }
+
+  /** Saves the prices to the user configuration and prices what open sessions used with them. */
+  async savePricing(pricing: PricingConfig): Promise<boolean> {
+    let saved: PricingState
+    try {
+      saved = await this.api.setPricing(pricing)
+    } catch (error) {
+      this.toast(`保存失败：${messageOf(error)}`)
+      return false
+    }
+    if (this.state.pricingOpen) this.set({ pricing: saved })
+    // WSL 2 and native Windows have a user configuration each: only the sessions of this one change.
+    for (const live of Object.values(this.state.live)) {
+      if (live.engine !== saved.engine) continue
+      this.dispatch(live.summary.meta.id, { type: 'pricing', pricing: saved.pricing })
+    }
+    const lastInfo = { ...this.state.lastInfo }
+    for (const live of Object.values(this.state.live)) {
+      if (live.engine === saved.engine) lastInfo[live.projectId] = live.state.info
+    }
+    this.set({ lastInfo })
+    return true
   }
 
   // ───────── native Windows sandbox ─────────

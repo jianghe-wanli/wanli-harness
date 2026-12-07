@@ -1,7 +1,13 @@
 import { statSync } from 'node:fs'
 import { isAbsolute, win32 } from 'node:path'
-import type { PermissionMode } from '../../../src/core/config.ts'
-import type { EnvironmentStatus, NativeSandboxState, SandboxEngine } from '../shared/api.ts'
+import type { PermissionMode, PricingConfig } from '../../../src/core/config.ts'
+import type {
+  EnvironmentStatus,
+  NativeSandboxState,
+  PricingState,
+  SandboxEngine,
+} from '../shared/api.ts'
+import { checkPricing } from '../shared/pricing.ts'
 import { DesktopError } from './errors.ts'
 import type { ProcessRunner, RunResult } from './process-runner.ts'
 import type { HarnessProcess } from './protocol-client.ts'
@@ -231,6 +237,55 @@ export class Launcher {
         ? { acknowledgedAt: fields.acknowledgedAt }
         : {}),
       notice,
+    }
+  }
+
+  /**
+   * Runs `wanli pricing show`, or `set` with `next`, with the kernel of the engine: it owns the
+   * user configuration (`~/.wanli/config.yaml` where it runs, inside WSL on the WSL 2 path).
+   * Prices go in on stdin, never as arguments, and no key is handed over.
+   */
+  async pricing(
+    settings: { wslDistro: string | undefined; engine?: SandboxEngine },
+    next?: PricingConfig,
+  ): Promise<PricingState> {
+    const args = ['pricing', next === undefined ? 'show' : 'set', '--json']
+    const input = next === undefined ? '' : JSON.stringify(next)
+    let result: RunResult
+    let decode: (bytes: Buffer) => string = (bytes) => bytes.toString('utf8')
+    let engine: SandboxEngine | undefined
+    if (settings.engine === 'native') {
+      const native = await this.#prepareNative()
+      engine = 'native'
+      result = await this.#runner.run(native.node, [native.entry, ...args], {
+        env: native.env,
+        input,
+        timeoutMs: 30_000,
+      })
+    } else {
+      const { target, node, entry } = await this.#prepare(settings.wslDistro)
+      if (this.#platform === 'win32') engine = 'wsl2'
+      decode = target.decode
+      result = await target.exec([node, entry, ...args], input, 30_000)
+    }
+    const failed = next === undefined ? '没能读取单价。' : '没能保存单价，原来的配置没有改动。'
+    if (result.failure !== undefined || result.code !== 0) {
+      // The kernel says what is wrong with the file or a value; that is the useful part.
+      const said = firstLines(decode(result.stderr)).replace(/^wanli: /, '')
+      throw new DesktopError('pricing', `${failed}${said}`)
+    }
+    try {
+      const answer = JSON.parse(result.stdout.toString('utf8')) as unknown
+      const fields =
+        typeof answer === 'object' && answer !== null ? (answer as Record<string, unknown>) : {}
+      if (typeof fields.file !== 'string') throw new Error('no file')
+      return {
+        pricing: checkPricing(fields.pricing),
+        file: fields.file.slice(0, 1000),
+        ...(engine === undefined ? {} : { engine }),
+      }
+    } catch {
+      throw new DesktopError('pricing', `${failed}内核返回的单价格式不对。`)
     }
   }
 

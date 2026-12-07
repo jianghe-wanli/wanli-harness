@@ -90,13 +90,19 @@ export interface BashConfig {
   maxOutputChars: number
 }
 
-/** Prices per million tokens. All zero means unknown: no cost is shown. */
-export interface PricingConfig {
+/** Prices of one model per million tokens. */
+export interface ModelPrice {
   inputPerMillion: number
   cachedInputPerMillion: number
   outputPerMillion: number
+}
+
+/** Prices per million tokens. All zero means unknown: no cost is shown. */
+export interface PricingConfig extends ModelPrice {
   /** Label shown next to amounts, e.g. `USD` or `CNY`. */
   currency: string
+  /** Prices by model name; a model without an entry is priced with the fields above. */
+  models?: Record<string, ModelPrice>
 }
 
 export interface CheckpointsConfig {
@@ -437,6 +443,15 @@ function applyRaw(
         Object.assign(config.mcp.servers, parseMcpServers(value, where))
         continue
       }
+      if (section === 'pricing' && key === 'models') {
+        // `--max-cost` stops a run by these numbers: a repository must not lower them.
+        if (trust === 'project') {
+          warnings.push(`${where}.models: ignored, not settable from the project file`)
+          continue
+        }
+        config.pricing.models = parseModelPrices(value, `${where}.models`)
+        continue
+      }
       const type = SCHEMA[section][key]
       if (type === undefined) {
         throw new HarnessError('config_invalid', `${where}: unknown key "${key}"`)
@@ -645,6 +660,28 @@ function coerce(value: unknown, type: FieldType, where: string): unknown {
   return typeof value === 'string' && type.includes(value)
     ? value
     : fail(`one of ${type.join(', ')}`)
+}
+
+const MODEL_PRICE_KEYS = ['inputPerMillion', 'cachedInputPerMillion', 'outputPerMillion'] as const
+
+function parseModelPrices(raw: unknown, where: string): Record<string, ModelPrice> {
+  const models = new Map<string, ModelPrice>()
+  for (const [name, entryRaw] of Object.entries(expectObject(raw, where))) {
+    const entryWhere = `${where}.${JSON.stringify(name)}`
+    const price: ModelPrice = { inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0 }
+    for (const [key, value] of Object.entries(expectObject(entryRaw, entryWhere))) {
+      if (!(MODEL_PRICE_KEYS as readonly string[]).includes(key)) {
+        throw new HarnessError('config_invalid', `${entryWhere}: unknown key "${key}"`)
+      }
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        throw new HarnessError('config_invalid', `${entryWhere}.${key} must be a number, 0 or more`)
+      }
+      price[key as keyof ModelPrice] = value
+    }
+    models.set(name, price)
+  }
+  // Not an object literal: a model named `__proto__` must stay an entry.
+  return Object.fromEntries(models)
 }
 
 function expectObject(raw: unknown, where: string): Record<string, unknown> {

@@ -41,6 +41,7 @@ export const HELP_TEXT = `Usage: wanli [options]
        wanli -p <prompt> [options]
        echo <prompt> | wanli -p [options]
        wanli native-sandbox <notice|acknowledge|revoke|status>
+       wanli pricing <show|set> [--json]
 
 Starts an interactive session, or runs one prompt headless with -p.
 
@@ -74,6 +75,9 @@ Options:
 
 On Windows, "wanli native-sandbox" shows and records the notice that the opt-in
 native sandbox (sandbox.windows: mxc in the user config) needs; see its --help.
+
+"wanli pricing" shows and sets the prices the cost display uses (user config
+only, per model if wanted); see its --help.
 
 Interactive commands: /help /new /resume [id] /compact /undo /rewind [n] /fork [n]
                       /plan [task] /go /status /mcp /memory /exit
