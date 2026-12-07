@@ -209,14 +209,34 @@ export function SettingsDialog() {
           <div className="set-sec">
             <div className="set-sec-t">外观主题</div>
             <div className="theme-cards" role="radiogroup" aria-label="主题">
-              {(['system', 'light', 'dark'] as const).map((t) => (
+              {(['system', 'light', 'dark'] as const).map((t, index, all) => (
                 <button
                   type="button"
                   key={t}
                   role="radio"
                   aria-checked={theme === t}
+                  tabIndex={theme === t ? 0 : -1}
                   className={theme === t ? `theme-card t-${t} on` : `theme-card t-${t}`}
                   onClick={() => setTheme(t)}
+                  onKeyDown={(e) => {
+                    const step =
+                      e.key === 'ArrowRight' || e.key === 'ArrowDown'
+                        ? 1
+                        : e.key === 'ArrowLeft' || e.key === 'ArrowUp'
+                          ? -1
+                          : 0
+                    if (step === 0) return
+                    e.preventDefault()
+                    const nextIndex = (index + step + all.length) % all.length
+                    const nextTheme = all[nextIndex]
+                    if (nextTheme === undefined) return
+                    setTheme(nextTheme)
+                    const buttons =
+                      e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                        '[role="radio"]',
+                      )
+                    buttons?.[nextIndex]?.focus()
+                  }}
                 >
                   <span className="theme-prev" aria-hidden="true">
                     <i className="tp-s" />
