@@ -212,6 +212,8 @@ describe('createWorktree', () => {
     git(other, ['init', '-q'])
     const worktree = await createWorktree(host)
     put(worktree.root, 'added.txt', 'added\n')
+    // Git for Windows hides the file, and a hidden file cannot be overwritten in place.
+    rmSync(join(worktree.root, '.git'))
     writeFileSync(join(worktree.root, '.git'), `gitdir: ${join(other, '.git')}\n`)
 
     const changes = await worktree.finish('tamper')
