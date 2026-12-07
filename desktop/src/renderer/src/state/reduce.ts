@@ -45,7 +45,7 @@ export type Action =
   | { type: 'approval_answered'; requestId: number }
   | {
       type: 'status'
-      status: Pick<ServerInfo, 'mcp' | 'warnings'> & Partial<Pick<ServerInfo, 'sandbox'>>
+      status: Partial<Pick<ServerInfo, 'sandbox' | 'mcp' | 'background' | 'warnings'>>
     }
   | { type: 'error'; message: string | undefined }
   | { type: 'closed'; error?: string }
@@ -311,5 +311,7 @@ export function messageAction(message: ConnectionMessage, at: string): Action {
       return { type: 'appended', events: message.params.events }
     case 'approval/cancelled':
       return { type: 'approval_cancelled', id: message.params.id }
+    case 'background/changed':
+      return { type: 'status', status: { background: message.params.background } }
   }
 }

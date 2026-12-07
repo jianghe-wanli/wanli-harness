@@ -19,6 +19,7 @@ const INFO: ServerInfo = {
   permissionMode: 'default',
   sandbox: { active: true, backend: 'bubblewrap', mode: 'workspace-write', network: false },
   mcp: [],
+  background: [],
   pricing: { inputPerMillion: 1, cachedInputPerMillion: 0.1, outputPerMillion: 2, currency: 'USD' },
   checkpoints: true,
   warnings: [],

@@ -21,6 +21,7 @@ import type { StartInput, StartedHarness } from './launcher.ts'
 import { ProtocolClient, ProtocolRequestError } from './protocol-client.ts'
 import {
   checkApprovalAnswer,
+  checkBackground,
   checkConnectInput,
   checkMemoryRequest,
   checkId,
@@ -293,7 +294,13 @@ export class ConnectionManager {
       if (!isRecord(info) || info.protocolVersion !== VERSION) {
         throw new DesktopError('not_initialized', '内核的协议版本和桌面端不一致，请更新 Wanli。')
       }
-      return { client, info: info as unknown as ServerInfo, engine: started.engine }
+      // A list this interface cannot show is shown as none; the commands themselves are unaffected.
+      const background = checkBackground(info.background) ?? []
+      return {
+        client,
+        info: { ...(info as unknown as ServerInfo), background },
+        engine: started.engine,
+      }
     } catch (error) {
       await this.#discard(client)
       throw displayable(error)
@@ -329,6 +336,16 @@ export class ConnectionManager {
           method,
           params: { id: params.id },
         })
+      case 'background/changed': {
+        const background = checkBackground(params.background)
+        if (background === undefined) return
+        return this.#emit(entry, {
+          kind: 'notification',
+          connectionId,
+          method,
+          params: { background },
+        })
+      }
       default:
       // A notification of a newer protocol: nothing the renderer could do with it.
     }

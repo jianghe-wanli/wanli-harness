@@ -32,6 +32,9 @@ let nextRequestId = 1
 let turn
 const waiting = new Map()
 
+let background = []
+const changed = () => send({ method: 'background/changed', params: { background } })
+
 const info = () => ({
   protocolVersion: 1,
   version: '0.0.0-fake',
@@ -41,6 +44,7 @@ const info = () => ({
   permissionMode: option('--mode') ?? 'default',
   sandbox: { active: true, backend: 'fake', mode: 'workspace-write', network: false },
   mcp: [],
+  background,
   pricing: { inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0, currency: 'USD' },
   checkpoints: false,
   // Lets a test see what reached the process without ever echoing the key itself.
@@ -69,6 +73,21 @@ async function runTurn(input) {
   if (input === 'garbage') {
     process.stdout.write('this is not json\n')
     return new Promise(() => {})
+  }
+  if (input === 'serve') {
+    background = [
+      {
+        id: 'bg-1',
+        sessionId: session.meta.id,
+        command: 'npm run dev',
+        state: 'running',
+        startedAt: now(),
+      },
+    ]
+    changed()
+  }
+  if (input === 'bad background') {
+    send({ method: 'background/changed', params: { background: [{ id: '../x', state: 'odd' }] } })
   }
   send({ method: 'turn/event', params: { event: { type: 'text_delta', text: 'Hello' } } })
   if (input === 'ask' || input === 'hang') {
@@ -208,7 +227,16 @@ async function handle(method, params) {
     case 'session/compact':
       return { compacted: false }
     case 'status/get':
-      return { sandbox: info().sandbox, mcp: [], warnings: [] }
+      return { sandbox: info().sandbox, mcp: [], background, warnings: [] }
+    case 'background/stop': {
+      const found = background.find((job) => job.id === params?.id && job.state === 'running')
+      if (found === undefined) return { stopped: false, background }
+      background = background.map((job) =>
+        job === found ? { ...job, state: 'stopped', stoppedBy: 'user', endedAt: now() } : job,
+      )
+      changed()
+      return { stopped: true, background }
+    }
     case 'memory/list':
     case 'memory/read':
     case 'memory/write':

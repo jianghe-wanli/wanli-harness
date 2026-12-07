@@ -183,6 +183,42 @@ describe('ConnectionManager', () => {
     expect(() => manager.answer(connection.id, ask.requestId, { decision: 'allow' })).toThrow()
   })
 
+  it('relays background commands: the list on change, a stop asked for by the user', async () => {
+    const connection = await manager.connect({ projectId: PROJECT })
+    expect(connection.info.background).toEqual([])
+    await manager.request(connection.id, 'turn/run', { input: 'serve' })
+    const lists = () =>
+      messages.flatMap((message) =>
+        message.kind === 'notification' && message.method === 'background/changed'
+          ? [message.params.background.map((job) => [job.id, job.state])]
+          : [],
+      )
+    expect(lists()).toEqual([[['bg-1', 'running']]])
+    expect(await manager.request(connection.id, 'status/get', {})).toMatchObject({
+      background: [{ id: 'bg-1', command: 'npm run dev', state: 'running' }],
+    })
+
+    expect(await manager.request(connection.id, 'background/stop', { id: 'bg-1' })).toMatchObject({
+      stopped: true,
+      background: [{ id: 'bg-1', state: 'stopped', stoppedBy: 'user' }],
+    })
+    expect(lists()).toEqual([[['bg-1', 'running']], [['bg-1', 'stopped']]])
+    expect(await manager.request(connection.id, 'background/stop', { id: 'bg-1' })).toMatchObject({
+      stopped: false,
+    })
+    await expect(
+      manager.request(connection.id, 'background/stop', { id: '../x' }),
+    ).rejects.toThrow()
+  })
+
+  it('drops a background list it cannot check', async () => {
+    const connection = await manager.connect({ projectId: PROJECT })
+    await manager.request(connection.id, 'turn/run', { input: 'bad background' })
+    expect(
+      messages.some((m) => m.kind === 'notification' && m.method === 'background/changed'),
+    ).toBe(false)
+  })
+
   it('refuses requests the renderer may not send, and malformed ones', async () => {
     const connection = await manager.connect({ projectId: PROJECT })
     const bad: [unknown, unknown, unknown][] = [

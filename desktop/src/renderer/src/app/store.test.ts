@@ -806,3 +806,22 @@ test('retrying a failed MCP server reconnects it in place: the session stays ope
     { method: 'mcp/reconnect', params: { server: 'remote' } },
   ])
 })
+
+test('background commands show as they start, and the user can stop one', async () => {
+  const { store, control } = await open()
+  const jobs = () => store.current()?.state.info.background.map((job) => [job.id, job.state])
+  expect(jobs()).toEqual([])
+  const connection = store.current()?.connectionId ?? ''
+
+  const id = control.startBackground(connection, 'npm run dev')
+  expect(jobs()).toEqual([[id, 'running']])
+
+  await store.stopBackground(id)
+  expect(jobs()).toEqual([[id, 'stopped']])
+  expect(store.current()?.state.info.background[0]?.stoppedBy).toBe('user')
+  expect(store.current()?.connectionId).toBe(connection)
+
+  await store.stopBackground(id)
+  expect(store.state.toast).toContain('已经结束')
+  expect(control.calls.filter((call) => call.method === 'background/stop')).toHaveLength(2)
+})

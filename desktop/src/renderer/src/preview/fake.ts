@@ -21,6 +21,7 @@ import type {
 import type {
   AgentEvent,
   ApprovalAnswer,
+  BackgroundCommandStatus,
   PermissionRequest,
   PermissionVerdict,
   SessionEvent,
@@ -99,6 +100,8 @@ export interface FakeControl {
   /** Everything the interface asked for, for tests. */
   calls: { method: string; params: unknown }[]
   /** Changes a memory file the way the model or another window does, behind the interface's back. */
+  /** A background command the model started in the session of a connection. */
+  startBackground(connectionId: string, command: string): string
   writeMemory(file: FakeMemoryFile): void
   memoryFile(file: Omit<FakeMemoryFile, 'content'>): string | undefined
 }
@@ -115,6 +118,7 @@ interface Conn {
   engine: SandboxEngine
   /** The failed MCP server was reconnected. */
   mcpBack?: boolean
+  background: BackgroundCommandStatus[]
 }
 
 /** The kernel's notice as `wanli native-sandbox notice` prints it. */
@@ -244,6 +248,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
               error: 'connect ECONNREFUSED 127.0.0.1:8931',
             },
       ],
+      background: conn.background,
       pricing: {
         inputPerMillion: 0.25,
         cachedInputPerMillion: 0.025,
@@ -295,6 +300,15 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
     })
     flush(conn)
     return { files: [...files] }
+  }
+  const backgroundChanged = (conn: Conn): void => {
+    if (!conns.has(conn.id)) return
+    send({
+      kind: 'notification',
+      connectionId: conn.id,
+      method: 'background/changed',
+      params: { background: conn.background },
+    })
   }
   const emit = (conn: Conn, event: AgentEvent): void => {
     if (conns.has(conn.id)) {
@@ -689,6 +703,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
         asks: new Map(),
         unsent: [],
         engine: settings.sandboxEngine,
+        background: [],
       }
       conns.set(conn.id, conn)
       const connection: Connection = {
@@ -798,7 +813,24 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
           return { compacted: false }
         case 'status/get': {
           const info = infoOf(conn)
-          return { sandbox: info.sandbox, mcp: info.mcp, warnings: info.warnings }
+          return {
+            sandbox: info.sandbox,
+            mcp: info.mcp,
+            background: info.background,
+            warnings: info.warnings,
+          }
+        }
+        case 'background/stop': {
+          const id = (params as { id: string }).id
+          const found = conn.background.find((job) => job.id === id && job.state === 'running')
+          if (found === undefined) return { stopped: false, background: conn.background }
+          conn.background = conn.background.map((job) =>
+            job === found
+              ? { ...job, state: 'stopped' as const, stoppedBy: 'user' as const, endedAt: iso() }
+              : job,
+          )
+          backgroundChanged(conn)
+          return { stopped: true, background: conn.background }
         }
         case 'mcp/reconnect': {
           await sleep(600)
@@ -839,6 +871,17 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       },
       connections: () => [...conns.keys()],
       setPace: (ms) => (pace = ms),
+      startBackground: (connectionId, command) => {
+        const conn = conns.get(connectionId)
+        if (!conn) throw new Error(`no connection ${connectionId}`)
+        const id = `bg-${conn.background.length + 1}`
+        conn.background = [
+          ...conn.background,
+          { id, sessionId: conn.session.id, command, state: 'running', startedAt: iso() },
+        ]
+        backgroundChanged(conn)
+        return id
+      },
       calls,
       writeMemory: (file) => void putMemory(file),
       memoryFile: (file) =>
