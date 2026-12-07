@@ -952,7 +952,7 @@ function RecentSessions(props: { projectId: string }) {
     const running = live.state.view.running === true
     const existing = byId.get(id)
     const liveTs = Date.parse(live.summary.updatedAt) || 0
-    const sortTs = Math.max(existing?.sortTs ?? 0, liveTs, waiting || running ? app.now : 0)
+    const sortTs = Math.max(existing?.sortTs ?? 0, liveTs) || (waiting || running ? app.now : 0)
     const updatedAt =
       existing && existing.sortTs >= liveTs
         ? existing.updatedAt
