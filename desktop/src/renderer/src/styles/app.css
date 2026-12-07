@@ -1207,7 +1207,12 @@ html.mock .shade {
 
 /* Home */
 .home {
-  overflow: hidden;
+  overflow-y: auto;
+}
+.home .keys {
+  position: static;
+  margin-top: auto;
+  padding: 20px 0 18px;
 }
 .home h1 {
   white-space: nowrap;
@@ -2391,8 +2396,8 @@ button.mem-file:hover {
   .home-recents {
     margin-top: 14px;
   }
-  .keys {
-    bottom: 14px;
+  .home .keys {
+    padding: 12px 0 12px;
     gap: 12px;
   }
   .find {
