@@ -37,6 +37,22 @@ wanli -c             # 接着这个目录最近的会话继续
 
 默认模式下写文件和执行命令需要你批准（`-p` 下无人可问，这类请求会被拒绝，用 `--mode` 调整），bash 在沙箱里运行且不能联网（可以[只放行指定的域名](#让沙箱里的命令访问指定的网站)）；`wanli --help` 列出权限模式和其他选项。
 
+### 在编辑器里用（ACP）
+
+`wanli acp` 把 wanli 作为 [Agent Client Protocol](https://agentclientprotocol.com)（v1）的 agent 跑在标准输入输出上，Zed 等支持 ACP 的编辑器可以直接驱动它。以 Zed 为例，在 `settings.json` 里加：
+
+```json
+{
+  "agent_servers": {
+    "wanli": { "command": "wanli", "args": ["acp"] }
+  }
+}
+```
+
+- 支持：新建、列出、加载（回放历史）、恢复、关闭会话；提示词（文本、文件链接、内嵌的文本资源）；流式输出正文和思考；工具调用及结果（`edit` 带差异）；审批（允许一次 / 本会话始终允许 / 本项目始终允许 / 拒绝）；取消；把技能作为斜杠命令。
+- 参数同 `wanli serve`：`--model`、`--base-url`、`--api-key-env`、`--mode`、`--sandbox`、`--windows-sandbox`。权限模式、沙箱、项目配置的行为与 CLI 完全一样；审批没有得到明确的“允许”一律按拒绝处理。
+- 不做：编辑器传来的 MCP 服务器不会被启动（MCP 只取自用户级配置）；不使用编辑器的 `fs/*`、`terminal/*`；不支持图片和音频；不能在编辑器里切换权限模式或模型；ACP v2（预览）。
+
 ### 在 CI 里运行
 
 `wanli -p` 不需要终端。下面的选项只会收紧配置，不会放宽：
