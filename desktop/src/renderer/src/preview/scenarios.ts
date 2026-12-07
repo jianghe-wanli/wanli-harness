@@ -603,11 +603,36 @@ export function memoryTurn(): Step[] {
   ]
 }
 
+export function askTurn(): Step[] {
+  const ask = call('q-1', 'ask_user', {
+    question: '折扣要按哪种方式取整？',
+    options: ['四舍五入到分', '向下取整到分'],
+  })
+  return [
+    {
+      do: 'say',
+      text: '动手之前有一点需要你定。',
+      usage: u(1900, 30, 1500),
+      calls: [ask],
+      ms: 200,
+    },
+    {
+      do: 'tool',
+      call: ask,
+      result: '',
+      ms: 0,
+      asks: { question: '折扣要按哪种方式取整？', options: ['四舍五入到分', '向下取整到分'] },
+    },
+    { do: 'say', text: '好，按你选的方式来。', usage: u(2000, 20, 1900) },
+  ]
+}
+
 export function scriptFor(input: string, session: FakeSession): Step[] {
   if (input.startsWith('记住：')) return memoryTurn()
   if (splitPlanNote(input).mark === 'approved') return percentTurn()
   if (input.startsWith('测试挂了')) return discountTurn()
   if (input.includes('Python 文档')) return fetchTurn()
+  if (input.includes('问我')) return askTurn()
   if (session.id === 's-format' && input.includes('percent()')) return percentTurn()
   return demoTurn(input)
 }

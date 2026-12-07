@@ -79,6 +79,8 @@ const STOP_REASONS: Record<TurnEndReason, string> = {
 
 type RequestId = string | number
 
+const NO_QUESTIONS = 'the ACP client cannot show questions'
+
 export interface AcpAgentOptions {
   /** Directory of the process; sessions name their own. */
   cwd: string
@@ -546,6 +548,8 @@ export class AcpAgent {
     const app = await this.#options.createApp({
       cwd,
       approver: { ask },
+      // ACP has no request for a free-form question: `ask_user` fails at once, as in `-p`.
+      noQuestionerReason: NO_QUESTIONS,
       env,
       overrides,
       version: this.#options.version,

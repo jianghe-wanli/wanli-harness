@@ -1,4 +1,4 @@
-import { splitSkillCommand, type App, type Skill } from '../app.ts'
+import { currentTodos, splitSkillCommand, type App, type Skill } from '../app.ts'
 import type { PermissionMode } from '../core/config.ts'
 import { HarnessError } from '../core/errors.ts'
 import { samePath } from '../core/paths.ts'
@@ -42,6 +42,8 @@ import {
 } from './usage.ts'
 import { exportCommand } from './export.ts'
 import { memoryCommand } from './memory.ts'
+import { createInteractiveQuestioner } from './question.ts'
+import { todoLines } from './todos.ts'
 import { BUILTIN_COMMANDS, completeSlash, parseSlash, skillHelpLines } from './skills.ts'
 
 const COMMANDS_HELP = [
@@ -54,6 +56,7 @@ const COMMANDS_HELP = [
   '/go [note]     approve the plan: back to the mode before /plan, and the model carries it out',
   '/rewind [n]    list the turns, or go back to before turn n: files restored, conversation continued in a new session',
   '/fork [n]      continue in a copy of this session, of all of it or of what came before turn n; files are not touched',
+  '/todos         the todo list the model keeps for this session',
   '/status        model, directory, permission mode, sandbox, session, token use and cost',
   '/mcp           MCP servers: reconnect the failed ones, read the tool lists again, then show state and tools',
   '/jobs          background commands the model started (/jobs stop <id> or /jobs stop all ends them)',
@@ -120,6 +123,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     },
     columns: () => (runtime.stdout as { columns?: number }).columns,
   })
+  const questioner = createInteractiveQuestioner({ reader, out, style })
 
   let app: App | undefined
   let status: SandboxReport
@@ -134,6 +138,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         ? runtime
         : { ...runtime, options: { ...runtime.options, mode: modeOverride } },
       approver,
+      questioner,
     )
   const warn = (warning: string): void => out.line(style.yellow(`! ${warning}`))
 
@@ -145,6 +150,11 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
           `! this session was created in ${resumed.meta.cwd}; its tools keep running there`,
         ),
       )
+    }
+    const todos = currentTodos(resumed.events())?.todos ?? []
+    if (todos.some((item) => item.status !== 'completed')) {
+      out.line(style.dim('todo list:'))
+      for (const line of todoLines(todos, style)) out.line(line)
     }
   }
 
@@ -566,6 +576,12 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
       case '/status':
         showStatus(app)
         return false
+      case '/todos': {
+        const state = session === undefined ? undefined : currentTodos(session.events())
+        if (state === undefined) out.line('No todo list in this session yet.')
+        else for (const line of todoLines(state.todos, style)) out.line(line)
+        return false
+      }
       case '/new':
         await switchSession(async () => undefined)
         out.line(style.dim('new session: starts with your next message'))

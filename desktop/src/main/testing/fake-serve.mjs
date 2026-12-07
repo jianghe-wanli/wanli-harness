@@ -26,6 +26,7 @@ const usage = { inputTokens: 10, outputTokens: 5, cachedInputTokens: 0 }
 const now = () => new Date().toISOString()
 
 let initialized = false
+let answersQuestions = false
 let session
 let seq = 0
 let nextRequestId = 1
@@ -114,7 +115,33 @@ async function runTurn(input) {
       params: { event: { type: 'permission', request, verdict, answer } },
     })
   }
-  const text = `Hello, you said: ${input}`
+  let said = input
+  if (input === 'question') {
+    if (!answersQuestions) said = 'nobody to ask'
+    else {
+      const id = nextRequestId++
+      const reply = await new Promise((resolve) => {
+        waiting.set(id, resolve)
+        turn.cancel = () => {
+          waiting.delete(id)
+          send({ method: 'question/cancelled', params: { id } })
+          resolve(undefined)
+        }
+        send({
+          id,
+          method: 'question/ask',
+          params: { question: 'Which one?', options: ['a', 'b'], toolCallId: 'q1' },
+        })
+      })
+      turn.cancel = undefined
+      if (reply === undefined) {
+        send({ method: 'turn/event', params: { event: { type: 'turn_end', reason: 'aborted' } } })
+        return { reason: 'aborted', text: '', steps: 1, usage }
+      }
+      said = JSON.stringify(reply)
+    }
+  }
+  const text = `Hello, you said: ${said}`
   append({ type: 'message', message: { role: 'assistant', content: text } })
   send({ method: 'turn/event', params: { event: { type: 'turn_end', reason: 'done' } } })
   return { reason: 'done', text, steps: 1, usage }
@@ -187,6 +214,7 @@ async function handle(method, params) {
     if (params?.protocolVersion !== 1)
       throw { code: 'not_initialized', message: 'version mismatch' }
     initialized = true
+    answersQuestions = params?.capabilities?.questions === true
     return info()
   }
   if (!initialized) throw { code: 'not_initialized', message: 'initialize first' }

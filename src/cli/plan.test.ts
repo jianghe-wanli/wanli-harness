@@ -11,6 +11,7 @@ import {
   splitPlanNote,
   withPlanNote,
 } from './plan.ts'
+import { TODO_NOTE_HEAD } from '../app.ts'
 import { call, cli, type Cli } from './testkit.test.ts'
 
 function userMessages(t: Cli, index = 0): string[] {
@@ -166,6 +167,18 @@ describe('plan notes', () => {
     expect(planLogged([on])).toBe(true)
     expect(planProposed([on])).toBe(false)
     expect(planProposed([on, assistant('the plan')])).toBe(true)
+    // The todo list repeated after a compaction does not stand between the user and the plan.
+    const compaction: SessionEvent = {
+      type: 'compaction',
+      summary: 's',
+      firstKeptSeq: seq + 1,
+      tokensBefore: 1,
+      seq: ++seq,
+      ts: '2026-01-01T00:00:00.000Z',
+    }
+    const note = user(`${TODO_NOTE_HEAD} ...\n[ ] a`)
+    expect(planProposed([on, assistant('the plan'), compaction, note])).toBe(true)
+    expect(planProposed([on, assistant('the plan'), user(`${TODO_NOTE_HEAD} typed`)])).toBe(false)
     // A turn stopped while the model was still investigating left no plan the user was shown.
     const working: SessionEvent = {
       type: 'message',

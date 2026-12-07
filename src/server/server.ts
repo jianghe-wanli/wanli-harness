@@ -20,6 +20,9 @@ import type {
   Approver,
   PermissionRequest,
   PermissionVerdict,
+  Question,
+  QuestionAnswer,
+  Questioner,
   Session,
   SessionEvent,
   SessionMeta,
@@ -76,11 +79,19 @@ type Result<M extends keyof ClientMethods> = ClientMethods[M]['result']
 
 const DENY: ApprovalAnswer = { decision: 'deny' }
 
+const DECLINED: QuestionAnswer = { declined: true }
+const NO_QUESTIONS = 'the interface driving this session cannot show questions'
+const INTERFACE_GONE = 'the interface driving this session is gone'
+
 /** One `wanli serve` run: the protocol of `src/core/protocol.ts` over a pair of streams. */
 export class ProtocolServer {
   readonly #options: ProtocolServerOptions
   readonly #approver: Approver
   readonly #pending = new Map<number, (answer: ApprovalAnswer) => void>()
+  readonly #questioner: Questioner
+  readonly #questions = new Map<number, (answer: QuestionAnswer) => void>()
+  /** The interface said at `initialize` that it answers `question/ask`. */
+  #answersQuestions = false
   readonly #inflight = new Set<Promise<void>>()
   /** Problems this server found itself, shown next to the App's warnings. */
   readonly #warnings: string[] = []
@@ -100,6 +111,7 @@ export class ProtocolServer {
     this.#approver = {
       ask: (request, verdict, signal, origin) => this.#ask(request, verdict, signal, origin),
     }
+    this.#questioner = { ask: (question, signal) => this.#question(question, signal) }
   }
 
   /** Serves until the input ends or a signal arrives; resolves with the exit code after cleaning up. */
@@ -265,6 +277,11 @@ export class ProtocolServer {
         `This harness speaks protocol version ${PROTOCOL_VERSION}, the interface asked for ${protocolVersion}.`,
       )
     }
+    const { capabilities } = input
+    if (capabilities !== undefined && !isRecord(capabilities)) {
+      throw new ProtocolFailure('invalid_params', 'initialize: capabilities must be an object.')
+    }
+    this.#answersQuestions = capabilities?.questions === true
     if (this.#app === undefined) {
       if (this.#initializing) throw new ProtocolFailure('busy', 'initialize is already running.')
       const { cwd, env } = this.#options
@@ -279,6 +296,7 @@ export class ProtocolServer {
       const creating = this.#options.createApp({
         cwd,
         approver: this.#approver,
+        questioner: this.#questioner,
         env,
         overrides,
         version: this.#options.version,
@@ -644,7 +662,50 @@ export class ProtocolServer {
     })
   }
 
+  // ───────────────────────── Questions ─────────────────────────
+
+  /** Puts an `ask_user` question to the interface. An answer here is only text for the model: it approves nothing. */
+  #question(question: Question, signal: AbortSignal): Promise<QuestionAnswer> {
+    return new Promise<QuestionAnswer>((resolveAsk) => {
+      if (!this.#answersQuestions) return resolveAsk({ unavailable: NO_QUESTIONS })
+      if (this.#closing || this.#outputDead) return resolveAsk({ unavailable: INTERFACE_GONE })
+      if (signal.aborted) return resolveAsk(DECLINED)
+      const id = this.#nextRequestId
+      this.#nextRequestId += 1
+      const settle = (answer: QuestionAnswer): void => {
+        if (!this.#questions.delete(id)) return
+        signal.removeEventListener('abort', onAbort)
+        resolveAsk(answer)
+      }
+      const onAbort = (): void => {
+        this.#notify('question/cancelled', { id })
+        settle(DECLINED)
+      }
+      this.#questions.set(id, settle)
+      signal.addEventListener('abort', onAbort, { once: true })
+      this.#flushAppended()
+      this.#write({ id, method: 'question/ask', params: question })
+    })
+  }
+
+  #onQuestionAnswered(
+    id: number,
+    settle: (answer: QuestionAnswer) => void,
+    line: Record<string, unknown>,
+  ): void {
+    if (line.error !== undefined && line.error !== null) return settle(DECLINED)
+    const { result } = line
+    if (isRecord(result) && result.declined === true) return settle(DECLINED)
+    if (isRecord(result) && typeof result.answer === 'string') {
+      return settle({ answer: result.answer })
+    }
+    this.#options.log(`the answer to question ${id} is malformed; treated as declined`)
+    settle(DECLINED)
+  }
+
   #onResponse(id: number, line: Record<string, unknown>): void {
+    const answered = this.#questions.get(id)
+    if (answered !== undefined) return this.#onQuestionAnswered(id, answered, line)
     const settle = this.#pending.get(id)
     if (settle === undefined) {
       this.#options.log(`ignored a response to request ${id}, which is not waiting for one`)
@@ -723,6 +784,7 @@ export class ProtocolServer {
         .filter((each) => each.state === 'running')
         .map((each) => app?.stopBackground(each.id)),
     )
+    for (const settle of [...this.#questions.values()]) settle({ unavailable: INTERFACE_GONE })
 
     // Requests in flight end on their own once aborted; start-up cannot be aborted and is waited for.
     let timer: NodeJS.Timeout | undefined

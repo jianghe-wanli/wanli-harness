@@ -407,6 +407,16 @@ Gemini（`gemini.ts`）：
 - **不随 `/undo`、`/rewind` 回退**：记忆在工作区之外，不在快照里。
 - 测试只用临时目录：存储与预算、符号链接、快照与转义、工具、权限（`..`、非 `.md`、符号链接文件、目录被换成符号链接、规则与记住的回答）、组装后的端到端（日志可重建、审批、只读、子 agent）、`/memory`。
 
+### tools/todo
+
+`createTodoTool(): Tool`、`currentTodos(events)`、`keepTodosAcrossCompaction(compactor)`。
+
+- `todo` 工具：唯一的参数 `todos` 是**整份**列表（`{content, status}`，`status` 取 `pending`、`in_progress`、`completed`），每次调用整份替换；空数组清空。最多 50 项、每项 300 字符、最多一项 `in_progress`，不认识的字段和状态都拒绝，错误信息说明怎么改。
+- 没有权限请求：不读写文件、不执行命令、不联网，所以任何权限模式（含只读和计划模式）和无界面模式下都可用。只注册给主 agent，子 agent 没有。
+- **状态只在会话日志里**：工具自己不保存任何东西。当前列表就是日志里最后一次成功的 `todo` 调用的参数（`currentTodos`，纯函数），所以恢复、分叉、回退之后看到的列表与日志一致，也不需要新的事件类型或协议方法。
+- 压缩：`app.ts` 用 `keepTodosAcrossCompaction` 包住主 agent 的压缩器。压缩把设定列表的那次调用摘要掉、而列表里还有未完成项时，紧跟 `compaction` 事件追加一条以 `[Todo list after compaction]` 开头的 user 消息，原样带上列表。它是 harness 写的（同撤销说明、空回复提醒），不算一个用户回合：`/rewind`、`/fork`、`session/fork` 和桌面端的回合列表都跳过紧跟在 `compaction` 事件之后的这条消息。
+- 界面：交互式 CLI 在每次成功更新后把列表打印在工具行下面，`/todos` 随时查看，恢复会话时有未完成项也会显示；条目文字是模型输出，过滤控制字符后显示。桌面端从 `session/open` 和 `session/appended` 的事件里算出列表（`desktop/src/renderer/src/state/todos.ts` 是 `parseTodos` 的镜像，有测试保证两边一致），有未完成项时显示在输入框上方，按纯文本渲染。
+
 ### cli（第二轮）
 
 - **用量和费用**：每个回合结束后显示一行本回合的 token 用量（含子 agent 和压缩），配置了 `pricing` 时同时显示费用（`costOf`）；`/status` 显示会话累计用量和费用，上下文占用只按不带 `source` 的 `usage` 事件算。无界面模式的最终摘要写 stderr；`--json` 不改变既有事件格式。
@@ -442,6 +452,7 @@ Gemini（`gemini.ts`）：
 - `serve(argv, io)` 实现协议的全部方法；`argv` 接受 `--mode`、`--model`、`--sandbox`（含义与 CLI 相同），以及 `--base-url`、`--api-key-env`（覆盖 provider 的地址和密钥所在的环境变量名，供桌面端传入设置）和 `--windows-sandbox <wsl2|mxc>`（等同用户级配置的 `sandbox.windows`，桌面端在用户选了原生引擎时传入；`mxc` 仍然需要已记录的告知确认）（复用不了 `src/cli` 的代码，模块互不引用）。
 - stdout 只写协议行；日志和警告走 stderr 或 `ServerInfo.warnings`。一行一个 JSON，输入行大小设上限，坏行回 `invalid_message`，不退出。
 - `Approver` 把 `ask` 变成 `approval/ask` 请求并等回应（请求来自子 agent 时 `params.origin.toolCallId` 是所属的 `task` 调用）；回合中止时发 `approval/cancelled`，界面断开（stdin 结束）时按拒绝处理、中止回合、关闭会话和 MCP 后退出。
+- `Questioner`（`ask_user` 工具，`src/tools/ask/`）把问题变成 `question/ask` 请求并等回应，和审批分开登记：对问题的回应永远不会被当作审批，反过来也一样。只有在 `initialize` 里声明了 `capabilities.questions: true` 的界面才会收到；没声明时工具直接告诉模型没人可问（旧界面不会被一个不认识的请求卡住）。回应是 `{ answer }` 或 `{ declined: true }`，错误回应和格式不对的回应按不回答处理；回合中止时发 `question/cancelled`，界面断开时结束等待。回答是普通的 tool 消息，写在日志里（模型可见 ⟺ 已记录）。这些都是协议的增量，`PROTOCOL_VERSION` 不变。组装根只把工具给主 agent；`AppOptions.questioner` 缺省时（无界面模式）每次调用立刻以 `isError` 返回。
 - `session/appended`：每次循环事件之后以及每个请求回应之前，把会话里新追加的事件发出去，顺序和 `seq` 一致，不重不漏。
 - `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
 - `memory/list`、`memory/read`、`memory/write`、`memory/delete`（`src/server/memory.ts`）：界面替用户查看和修改长期记忆，等同于 CLI 的 `/memory`，是用户自己的动作，所以不经过模型的审批。只需要 `initialize`，不需要打开会话；参数只有 `scope`（`user`/`project`）和可选的 `topic`，没有路径，未知字段一律拒绝；读写全部交给 `MemoryStore`（主题名校验、预算、凭据检查、不跟随符号链接都在那里）。`memory/read` 带回内容的 SHA-256 作为 `revision`，写和删可以带 `ifRevision`，对不上就回 `memory_conflict`、不动文件。这些请求不往任何会话日志里写东西，也不改变已打开会话的系统提示：改动只对之后新开的会话生效，而新会话看到的记忆照旧记在它自己的系统消息里（模型可见 ⟺ 已记录不变）。

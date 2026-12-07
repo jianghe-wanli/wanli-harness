@@ -23,6 +23,7 @@ import type {
   McpServerStatus,
   PermissionRequest,
   PermissionVerdict,
+  Question,
   SessionEvent,
   SessionMeta,
   TurnResult,
@@ -161,11 +162,22 @@ export interface SessionSummary {
   updatedAt: string
 }
 
+/** Optional parts of the protocol an interface announces in `initialize`. */
+export interface ClientCapabilities {
+  /** The interface answers `question/ask`. Without it the `ask_user` tool tells the model nobody can be asked. */
+  questions?: boolean
+}
+
 /** Requests the interface sends. `params` and `result` are exactly these shapes. */
 export interface ClientMethods {
   /** Must be the first request. Fails with `not_initialized` when `protocolVersion` differs. */
   initialize: {
-    params: { protocolVersion: number; client: { name: string; version: string } }
+    params: {
+      protocolVersion: number
+      client: { name: string; version: string }
+      /** What the interface can do beyond the base protocol. Absent: nothing. */
+      capabilities?: ClientCapabilities
+    }
     result: ServerInfo
   }
   /** Sessions of this working directory, newest first, without subagent sessions. `all` lists every working directory. */
@@ -291,6 +303,14 @@ export interface ServerMethods {
     params: { request: PermissionRequest; verdict: PermissionVerdict; origin?: ApprovalOrigin }
     result: ApprovalAnswer
   }
+  /**
+   * The model asks the user a question (`ask_user`). Sent only to an interface
+   * that announced `capabilities.questions`. An error response counts as declined.
+   */
+  'question/ask': {
+    params: Question
+    result: { answer: string } | { declined: true }
+  }
 }
 
 /** Notifications the server sends. */
@@ -306,6 +326,8 @@ export interface ServerNotifications {
   'approval/cancelled': { id: number }
   /** A background command started or ended: the whole list as it is now. */
   'background/changed': Pick<ServerInfo, 'background'>
+  /** The `question/ask` request with this id no longer needs an answer: the turn was aborted. */
+  'question/cancelled': { id: number }
 }
 
 export type ClientMethod = keyof ClientMethods

@@ -320,6 +320,35 @@ describe('session/prompt', () => {
     await finish(client)
   })
 
+  it('ask_user fails at once: nothing is asked of the client and the model is told to go on', async () => {
+    const world = fakeWorld({
+      steps: [
+        {
+          toolCalls: [call('q1', 'ask_user', { question: 'Which db?', options: ['pg', 'sqlite'] })],
+        },
+        { text: 'assumed sqlite' },
+      ],
+    })
+    const client = connect(world)
+    const id = await client.start(tempDir())
+    const result = await client.request('session/prompt', { sessionId: id, prompt: text('go') })
+    expect(result).toEqual({ stopReason: 'end_turn' })
+    // No request of any kind went to the client while the call ran.
+    expect(
+      client.lines.filter((line) => line.method !== 'session/update' && 'method' in line),
+    ).toEqual([])
+    const tool = world.store.sessions[0]
+      ?.events()
+      .find((event) => event.type === 'message' && event.message.role === 'tool')
+    expect(tool).toMatchObject({ message: { toolCallId: 'q1', isError: true } })
+    const content = JSON.stringify(tool)
+    expect(content).toContain('No user is available to answer questions in this run')
+    expect(content).toContain('the ACP client cannot show questions')
+    expect(content).toContain('Do not ask again')
+    expect(world.appOptions[0]?.questioner).toBeUndefined()
+    await finish(client)
+  })
+
   it('makes one user message of text, links and embedded text resources', async () => {
     const world = fakeWorld({ steps: [{ text: 'ok' }] })
     const client = connect(world)

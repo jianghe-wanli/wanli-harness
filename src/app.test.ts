@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createApp, type AppOptions } from './app.ts'
+import { createApp, currentTodos, TODO_NOTE_HEAD, type AppOptions } from './app.ts'
 import { loadConfig } from './core/config.ts'
 import { startFakeServer, stream, type FakeServer } from './llm/testing.ts'
 import { ScriptedLLM, staticApprover, type ScriptedStep } from './testing/fakes.ts'
@@ -929,6 +929,106 @@ describe.skipIf(process.platform === 'win32')('background commands', () => {
     expect(JSON.stringify(llm.requests[2]?.messages)).toContain('not available here')
     expect(app.background()).toEqual([])
     await session.close()
+    await app.close()
+  })
+})
+
+describe('todo list', () => {
+  const todoCall = (id: string, todos: unknown): ScriptedStep => ({
+    toolCalls: [{ id, name: 'todo', arguments: JSON.stringify({ todos }) }],
+  })
+  const filler = (label: string): ScriptedStep => ({ text: `${label} `.padEnd(2000, '.') })
+
+  it('is kept in the log, needs no approval in read-only mode, and comes back on resume', async () => {
+    const approver = staticApprover({ decision: 'deny' })
+    const todos = [
+      { content: 'look', status: 'completed' },
+      { content: 'fix', status: 'in_progress' },
+    ]
+    const app = await createApp({
+      ...options([
+        todoCall('t1', todos),
+        todoCall('t2', [{ content: 'a', status: 'done' }]),
+        { text: 'ok' },
+      ]),
+      approver,
+      overrides: { permissions: { mode: 'read-only' }, sandbox: { mode: 'off' } },
+    })
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    expect(approver.asked).toEqual([])
+    const results = session.messages().filter((message) => message.role === 'tool')
+    expect(results[0]?.content).toContain('1 of 2 completed')
+    expect(results[1]).toMatchObject({ isError: true })
+    expect(results[1]?.content).toContain('must be one of: pending, in_progress, completed')
+    await app.close()
+
+    const again = await createApp(options([]))
+    const resumed = await again.sessions.open(session.meta.id)
+    expect(currentTodos(resumed.events())?.todos).toEqual(todos)
+    await again.close()
+  })
+
+  it('gives the list back to the model after a compaction summarised the call away', async () => {
+    const llm = new ScriptedLLM([
+      todoCall('t1', [
+        { content: 'first step', status: 'completed' },
+        { content: 'second step', status: 'in_progress' },
+      ]),
+      filler('one'),
+      filler('two'),
+      { text: 'SUMMARY' },
+      { text: 'three' },
+    ])
+    const app = await createApp({
+      ...options([]),
+      llm,
+      overrides: {
+        permissions: { mode: 'yolo' },
+        sandbox: { mode: 'off' },
+        compaction: { thresholdRatio: 0.8, keepRecentTokens: 100 },
+      },
+    })
+    const session = await app.newSession()
+    await app.run(session, 'start')
+    await app.run(session, 'more')
+    expect(await app.compact(session)).toBe(true)
+    const compacted = session.events().findIndex((event) => event.type === 'compaction')
+    expect(session.events()[compacted + 1]).toMatchObject({
+      message: { role: 'user', content: expect.stringContaining(TODO_NOTE_HEAD) },
+    })
+
+    await app.run(session, 'continue')
+    const sent = llm.requests.at(-1)?.messages ?? []
+    expect(sent).toEqual(session.messages().slice(0, sent.length))
+    expect(sent.some((message) => message.role === 'assistant' && message.toolCalls)).toBe(false)
+    expect(sent.map((message) => message.content).join('\n')).toContain(
+      '[x] first step\n[~] second step',
+    )
+    expect(currentTodos(session.events())?.todos).toHaveLength(2)
+    await app.close()
+  })
+
+  it('is not offered to subagents', async () => {
+    const llm = new ScriptedLLM([
+      {
+        toolCalls: [
+          {
+            id: 'k1',
+            name: 'task',
+            arguments: JSON.stringify({ description: 'd', prompt: 'p' }),
+          },
+        ],
+      },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    await app.run(await app.newSession(), 'go')
+    const names = (index: number): string[] =>
+      (llm.requests[index]?.tools ?? []).map((tool) => tool.name)
+    expect(names(0)).toContain('todo')
+    expect(names(1)).not.toContain('todo')
     await app.close()
   })
 })
