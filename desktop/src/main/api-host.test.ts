@@ -16,6 +16,11 @@ const SETTINGS: Settings = {
 }
 const NATIVE: NativeSandboxState = { available: true, acknowledged: false, notice: 'the notice' }
 
+const PRICING = {
+  file: '/home/me/.wanli/config.yaml',
+  pricing: { inputPerMillion: 1, cachedInputPerMillion: 0, outputPerMillion: 2, currency: 'USD' },
+}
+
 function setup() {
   const options = {
     launcher: {
@@ -25,6 +30,7 @@ function setup() {
         detail: 'ok',
       })),
       nativeSandbox: vi.fn(async (_command: string) => NATIVE),
+      pricing: vi.fn(async (_settings: unknown, _next?: unknown) => PRICING),
     },
     store: {
       settings: vi.fn(() => SETTINGS),
@@ -63,6 +69,8 @@ describe('createApiHost', () => {
       nativeSandbox: true,
       acknowledgeNativeSandbox: true,
       revokeNativeSandbox: true,
+      getPricing: true,
+      setPricing: true,
       listProjects: true,
       addProject: true,
       removeProject: true,
@@ -129,6 +137,66 @@ describe('createApiHost', () => {
     await host('revokeNativeSandbox', [])
     expect(options.store.update).toHaveBeenCalledWith({ sandboxEngine: 'wsl2' })
     expect(options.settingsChanged).toHaveBeenCalled()
+  })
+
+  it('reads and saves prices with the kernel of the engine in the settings', async () => {
+    const { options, host } = setup()
+    expect(await host('getPricing', [])).toEqual({ ok: true, value: PRICING })
+    expect(options.launcher.pricing).toHaveBeenLastCalledWith({
+      wslDistro: 'Ubuntu',
+      engine: 'wsl2',
+    })
+
+    const next = {
+      currency: 'CNY',
+      inputPerMillion: 2,
+      models: { big: { inputPerMillion: 4, outputPerMillion: 16 } },
+    }
+    // Saved where they were read, not where the settings point by now.
+    expect(await host('setPricing', [next, { engine: 'wsl2', distro: 'Debian' }])).toMatchObject({
+      ok: true,
+    })
+    expect(options.launcher.pricing).toHaveBeenLastCalledWith(
+      { wslDistro: 'Debian', engine: 'wsl2' },
+      {
+        currency: 'CNY',
+        inputPerMillion: 2,
+        cachedInputPerMillion: 0,
+        outputPerMillion: 0,
+        models: { big: { inputPerMillion: 4, cachedInputPerMillion: 0, outputPerMillion: 16 } },
+      },
+    )
+  })
+
+  it.each([
+    ['no prices', undefined],
+    ['a negative price', { currency: 'USD', inputPerMillion: -1 }],
+    ['a price that is text', { currency: 'USD', inputPerMillion: '1' }],
+    ['a price that is not finite', { currency: 'USD', outputPerMillion: Infinity }],
+    ['a price out of range', { currency: 'USD', outputPerMillion: 1e7 }],
+    ['an unknown field', { currency: 'USD', apiKey: 'x' }],
+    ['no currency', { inputPerMillion: 1 }],
+    ['a currency with spaces around it', { currency: ' USD' }],
+    ['a currency with a line break', { currency: 'US\nD' }],
+    ['an empty model name', { currency: 'USD', models: { '': {} } }],
+    ['a model name with a control character', { currency: 'USD', models: { 'a\u0000b': {} } }],
+    ['an unknown field of a model', { currency: 'USD', models: { m: { currency: 'EUR' } } }],
+    ['models that are a list', { currency: 'USD', models: [{}] }],
+  ])('refuses %s from the renderer before the kernel is asked', async (_name, pricing) => {
+    const { options, host } = setup()
+    expect(await host('setPricing', [pricing, {}])).toMatchObject({ ok: false })
+    expect(options.launcher.pricing).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['no home', undefined],
+    ['an unknown engine', { engine: 'docker' }],
+    ['a distribution that reads as an option', { engine: 'wsl2', distro: '--user' }],
+    ['a distribution that is not text', { distro: 1 }],
+  ])('refuses prices for %s', async (_name, home) => {
+    const { options, host } = setup()
+    expect(await host('setPricing', [{ currency: 'USD' }, home])).toMatchObject({ ok: false })
+    expect(options.launcher.pricing).not.toHaveBeenCalled()
   })
 
   it('checks the environment of the engine the user chose', async () => {

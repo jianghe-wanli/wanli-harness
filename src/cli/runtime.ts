@@ -126,7 +126,9 @@ function checkRestrictions(options: CliOptions, app: App): void {
     )
   }
   if (options.maxCost !== undefined) {
-    if (costOf({ inputTokens: 1, outputTokens: 1 }, app.config.pricing) === undefined) {
+    if (
+      costOf({ inputTokens: 1, outputTokens: 1 }, app.config.pricing, app.llm.model) === undefined
+    ) {
       throw new UsageError(
         '--max-cost needs prices to measure the cost: set pricing in the user config',
       )

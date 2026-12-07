@@ -98,7 +98,7 @@ export class ConnectionManager {
       questions: new Set(),
       held: [],
     }
-    const { client, info, engine } = await this.#start(projectId, mode, entry)
+    const { client, info, engine, distro } = await this.#start(projectId, mode, entry)
     entry.client = client
     try {
       const opened = await client.request(
@@ -112,7 +112,15 @@ export class ConnectionManager {
       this.#transient.delete(client)
       // After the reply carrying the id has been queued for the renderer.
       setImmediate(() => this.#release(entry))
-      return { id, projectId, ...(engine === undefined ? {} : { engine }), info, session, events }
+      return {
+        id,
+        projectId,
+        ...(engine === undefined ? {} : { engine }),
+        ...(distro === undefined ? {} : { distro }),
+        info,
+        session,
+        events,
+      }
     } catch (error) {
       await this.#discard(client)
       throw displayable(error)
@@ -238,7 +246,12 @@ export class ConnectionManager {
     projectId: string,
     mode: PermissionMode | undefined,
     entry: Entry | undefined,
-  ): Promise<{ client: ProtocolClient; info: ServerInfo; engine: SandboxEngine | undefined }> {
+  ): Promise<{
+    client: ProtocolClient
+    info: ServerInfo
+    engine: SandboxEngine | undefined
+    distro: string | undefined
+  }> {
     const { store, launcher } = this.#options
     const project = store.project(projectId)
     const settings = store.settings()
@@ -326,7 +339,12 @@ export class ConnectionManager {
       if (!isRecord(info) || info.protocolVersion !== VERSION) {
         throw new DesktopError('not_initialized', '内核的协议版本和桌面端不一致，请更新 Wanli。')
       }
-      return { client, info: info as unknown as ServerInfo, engine: started.engine }
+      return {
+        client,
+        info: info as unknown as ServerInfo,
+        engine: started.engine,
+        distro: started.distro,
+      }
     } catch (error) {
       await this.#discard(client)
       throw displayable(error)

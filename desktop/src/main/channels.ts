@@ -13,6 +13,8 @@ export const API_METHODS = [
   'nativeSandbox',
   'acknowledgeNativeSandbox',
   'revokeNativeSandbox',
+  'getPricing',
+  'setPricing',
   'listProjects',
   'addProject',
   'removeProject',

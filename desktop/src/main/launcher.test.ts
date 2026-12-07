@@ -106,7 +106,65 @@ const START: StartInput = {
   wslDistro: undefined,
 }
 
+const PRICES = {
+  currency: 'CNY',
+  inputPerMillion: 2,
+  cachedInputPerMillion: 0.2,
+  outputPerMillion: 3,
+  models: { big: { inputPerMillion: 4, cachedInputPerMillion: 0.4, outputPerMillion: 16 } },
+}
+
 describe('Launcher on Windows (injected wsl.exe)', () => {
+  it('reads and saves prices with the kernel inside the WSL distribution', async () => {
+    const answers = windowsAnswers()
+    const { runner, launcher } = windowsLauncher((call) =>
+      call.args.includes('pricing')
+        ? ok(JSON.stringify({ file: '/home/me/.wanli/config.yaml', pricing: PRICES }))
+        : answers(call),
+    )
+    expect(await launcher.pricing({ wslDistro: undefined }, PRICES)).toEqual({
+      file: '/home/me/.wanli/config.yaml',
+      pricing: PRICES,
+      engine: 'wsl2',
+      distro: 'Ubuntu-22.04',
+    })
+    const set = runner.calls.at(-1)
+    expect(set?.args).toEqual([
+      '-d',
+      'Ubuntu-22.04',
+      '--exec',
+      '/home/me/.wanli/desktop-runtime/0.3.1/node/bin/node',
+      '/home/me/.wanli/desktop-runtime/0.3.1/dist/bin.js',
+      'pricing',
+      'set',
+      '--json',
+    ])
+    expect(JSON.parse(set?.input ?? '')).toEqual(PRICES)
+    expect(runner.calls.some((call) => call.kind === 'spawn')).toBe(false)
+  })
+
+  it('says what the kernel said when prices cannot be saved, and trusts no malformed answer', async () => {
+    const answers = windowsAnswers()
+    const failing = windowsLauncher((call) =>
+      call.args.includes('pricing')
+        ? {
+            code: 1,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from('wanli: /home/me/.wanli/config.yaml: cannot parse YAML\n'),
+          }
+        : answers(call),
+    )
+    await expect(failing.launcher.pricing({ wslDistro: undefined }, PRICES)).rejects.toThrow(
+      /没能保存单价.*cannot parse YAML/,
+    )
+    const odd = windowsLauncher((call) =>
+      call.args.includes('pricing')
+        ? ok(JSON.stringify({ file: '/x', pricing: { currency: 'USD', inputPerMillion: -5 } }))
+        : answers(call),
+    )
+    await expect(odd.launcher.pricing({ wslDistro: undefined })).rejects.toThrow(/格式不对/)
+  })
+
   it('starts wanli serve through wsl.exe in the default WSL 2 distribution', async () => {
     const { runner, launcher } = windowsLauncher(windowsAnswers())
     await launcher.start(START)
@@ -493,6 +551,36 @@ describe('Launcher on Windows with the native engine', () => {
     ])
     expect((await launcher.nativeSandbox('revoke')).acknowledged).toBe(false)
     for (const call of runner.calls) expect(call.env?.[API_KEY_ENV]).toBeUndefined()
+  })
+
+  it('reads and saves the prices of the Windows user config with the Windows kernel', async () => {
+    const seen: { args: string[] }[] = []
+    const { runner, launcher } = nativeLauncher({
+      cli: (args) => {
+        // The fake hands over what follows the entry and the command name.
+        if (args[0] !== 'show' && args[0] !== 'set') return undefined
+        seen.push({ args })
+        return ok(JSON.stringify({ file: 'C:\\Users\\me\\.wanli\\config.yaml', pricing: PRICES }))
+      },
+    })
+    const settings = { wslDistro: undefined, engine: 'native' as const }
+    expect(await launcher.pricing(settings)).toEqual({
+      file: 'C:\\Users\\me\\.wanli\\config.yaml',
+      pricing: PRICES,
+      engine: 'native',
+    })
+    await launcher.pricing(settings, PRICES)
+    expect(seen.map((call) => call.args)).toEqual([
+      ['show', '--json'],
+      ['set', '--json'],
+    ])
+    expect(runner.calls.at(-1)?.args).toEqual([ENTRY, 'pricing', 'set', '--json'])
+    const set = runner.calls.at(-1)
+    // On stdin: a price is never part of a command line, and no key is handed over.
+    expect(JSON.parse(set?.input ?? '')).toEqual(PRICES)
+    expect(set?.args.join(' ')).not.toContain('CNY')
+    for (const call of runner.calls) expect(call.env?.[API_KEY_ENV]).toBeUndefined()
+    expect(runner.calls.every((call) => call.file !== 'wsl.exe')).toBe(true)
   })
 
   it('does not report an acknowledgement the kernel did not confirm', async () => {

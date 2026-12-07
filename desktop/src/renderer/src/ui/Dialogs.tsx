@@ -2,6 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import type { Settings } from '../../../shared/api.ts'
 import { MODES, type RewindConfirm, type UndoConfirm } from '../app/store.ts'
 import { formatAge, formatClock } from '../state/format.ts'
+import {
+  EMPTY_PRICES,
+  PRICE_LABEL,
+  priceProblem,
+  pricingForm,
+  readPricingForm,
+  type PriceFields,
+  type PricingForm,
+} from '../state/pricing.ts'
+import { PRICE_KEYS } from '../../../shared/pricing.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { Icon } from './icons.tsx'
 
@@ -96,8 +106,8 @@ export function SettingsDialog() {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.stopPropagation()
-        // The notice is on top and closes first.
-        if (store.state.nativeNotice) return
+        // The notice and the prices are on top and close first.
+        if (store.state.nativeNotice || store.state.pricingOpen) return
         store.set({ settingsOpen: false })
       }
     }
@@ -218,6 +228,15 @@ export function SettingsDialog() {
             </select>
             <small>{MODE_TEXT[mode].about}</small>
           </label>
+          <div className="fld">
+            <span>模型单价</span>
+            <button type="button" className="btn" onClick={() => void store.openPricing()}>
+              查看和修改单价…
+            </button>
+            <small>
+              用量里的费用按这些单价计算。单价保存在内核的用户配置里，项目里的配置改不了它。
+            </small>
+          </div>
           {windows && <EngineField />}
           {windows && (
             <label className="fld">
@@ -314,6 +333,209 @@ function EngineField() {
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+function PriceInputs(props: {
+  label: string
+  value: PriceFields
+  onChange(next: PriceFields): void
+}) {
+  return (
+    <>
+      {PRICE_KEYS.map((key) => (
+        <input
+          key={key}
+          type="text"
+          inputMode="decimal"
+          spellCheck={false}
+          placeholder="0"
+          className={priceProblem(props.value[key]) === undefined ? '' : 'bad'}
+          aria-label={`${props.label}：${PRICE_LABEL[key]}`}
+          value={props.value[key]}
+          onChange={(e) => props.onChange({ ...props.value, [key]: e.target.value })}
+        />
+      ))}
+    </>
+  )
+}
+
+/** The prices of the kernel's user configuration: one default list and any number of models. */
+export function PricingDialog() {
+  const store = useStore()
+  const app = useApp()
+  const loaded = app.pricing
+  const [form, setForm] = useState<PricingForm | undefined>(undefined)
+  const [saving, setSaving] = useState(false)
+  const close = (): void => store.set({ pricingOpen: undefined, pricing: undefined })
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        store.set({ pricingOpen: undefined, pricing: undefined })
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [store])
+
+  // What was read fills the form once; typing is not replaced by a later read.
+  const ready = loaded !== undefined && !('error' in loaded) ? loaded : undefined
+  useEffect(() => {
+    if (ready !== undefined) setForm((now) => now ?? pricingForm(ready.pricing))
+  }, [ready])
+
+  const read = form === undefined ? undefined : readPricingForm(form)
+  const problem = read !== undefined && 'problem' in read ? read.problem : undefined
+  const current = store.current()?.state.info.provider.model || app.settings?.provider.model || ''
+  const canAddCurrent =
+    form !== undefined && current !== '' && !form.models.some((row) => row.name.trim() === current)
+  const addModel = (name: string): void => {
+    if (form) setForm({ ...form, models: [...form.models, { name, ...EMPTY_PRICES }] })
+  }
+  const save = async (): Promise<void> => {
+    if (read === undefined || 'problem' in read || saving) return
+    setSaving(true)
+    const ok = await store.savePricing(read.pricing)
+    setSaving(false)
+    if (ok) {
+      store.toast('单价已保存，费用已按新单价重新计算')
+      close()
+    }
+  }
+
+  return (
+    <div className="veil top" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="dlg prices" role="dialog" aria-modal="true" aria-label="模型单价">
+        <div className="dlg-h">
+          模型单价
+          <button type="button" className="ib" aria-label="关闭" onClick={close}>
+            <Icon name="x" />
+          </button>
+        </div>
+        <div className="dlg-b">
+          {loaded === undefined ? (
+            <p className="dlg-note">正在读取单价…</p>
+          ) : 'error' in loaded ? (
+            <p className="dlg-note" style={{ color: 'var(--red)' }} role="alert">
+              {loaded.error}
+            </p>
+          ) : form === undefined ? null : (
+            <>
+              <label className="fld">
+                <span>货币</span>
+                <input
+                  type="text"
+                  value={form.currency}
+                  spellCheck={false}
+                  placeholder="USD"
+                  style={{ width: 120 }}
+                  onChange={(e) => setForm({ ...form, currency: e.target.value })}
+                />
+                <small>只是金额旁边的标记，例如 USD 或 CNY；所有单价用同一种货币。</small>
+              </label>
+              <div className="fld">
+                <span>单价（每百万 token）</span>
+                <div className="prices-grid">
+                  <i />
+                  {PRICE_KEYS.map((key) => (
+                    <i key={key}>{PRICE_LABEL[key]}</i>
+                  ))}
+                  <i />
+                  <b>默认</b>
+                  <PriceInputs
+                    label="默认"
+                    value={form.defaults}
+                    onChange={(defaults) => setForm({ ...form, defaults })}
+                  />
+                  <i />
+                  {form.models.map((row, index) => {
+                    const change = (next: Partial<PricingForm['models'][number]>): void =>
+                      setForm({
+                        ...form,
+                        models: form.models.map((m, i) => (i === index ? { ...m, ...next } : m)),
+                      })
+                    return (
+                      // The index is the identity: a name is being typed and may repeat meanwhile.
+                      <div className="prices-row" key={index}>
+                        <input
+                          type="text"
+                          value={row.name}
+                          spellCheck={false}
+                          placeholder="模型名"
+                          aria-label="模型名"
+                          onChange={(e) => change({ name: e.target.value })}
+                        />
+                        <PriceInputs
+                          label={row.name || '模型'}
+                          value={row}
+                          onChange={(next) => change(next)}
+                        />
+                        <button
+                          type="button"
+                          className="ib"
+                          aria-label={`删除 ${row.name || '这一行'}`}
+                          onClick={() =>
+                            setForm({ ...form, models: form.models.filter((_, i) => i !== index) })
+                          }
+                        >
+                          <Icon name="x" />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+                <div className="hrow" style={{ marginTop: 8 }}>
+                  <button type="button" className="btn" onClick={() => addModel('')}>
+                    添加模型
+                  </button>
+                  {canAddCurrent && (
+                    <button type="button" className="btn" onClick={() => addModel(current)}>
+                      添加 {current}
+                    </button>
+                  )}
+                </div>
+                <small>
+                  有自己一行的模型按那一行计价，其余模型按“默认”计价；留空等于 0，全部为 0
+                  时不显示费用。没有“缓存命中”价格的服务填和输入一样的价格。
+                </small>
+                {problem !== undefined && (
+                  <small style={{ color: 'var(--red)' }} role="alert">
+                    {problem}
+                  </small>
+                )}
+              </div>
+              <p className="dlg-note">
+                保存在
+                {ready?.engine === 'native'
+                  ? ' Windows '
+                  : ready?.engine === 'wsl2'
+                    ? ' WSL 里'
+                    : ''}
+                的用户配置 <code>{ready?.file}</code> 的 pricing
+                一节，由内核写入，文件的其余部分不变。 项目里的 .wanli/config.yaml 改不了单价。
+                {ready?.engine !== undefined &&
+                  'WSL 2 和原生 MXC 各有一份用户配置，这里改的是当前沙箱引擎的那一份。'}
+              </p>
+            </>
+          )}
+        </div>
+        <div className="dlg-f">
+          <button type="button" className="btn g" onClick={close}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn p"
+            disabled={read === undefined || problem !== undefined || saving}
+            onClick={() => void save()}
+          >
+            保存
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -520,7 +742,7 @@ export function UndoConfirmDialog(props: { confirm: UndoConfirm }) {
         </div>
         <div className="dlg-b">
           <p className="dlg-lead">
-            会还原最近 <b>{confirm.steps}</b> 个回合的文件改动，将工作区恢复到该快照保存时的状态。
+            会撤销最近 <b>{confirm.steps}</b> 个回合对文件做的改动；这之后别人对文件做的修改会保留。
           </p>
           <div className="dlg-card">
             <div className="dlg-card-t">
@@ -534,7 +756,7 @@ export function UndoConfirmDialog(props: { confirm: UndoConfirm }) {
           </div>
           <p className="dlg-note">
             恢复只还原工作区文件，不回退对话记录；恢复后会在对话里告知模型哪些文件被还原了。
-            被撤销回合改动过的文件会直接覆盖恢复，且无法在界面中重做。
+            同一个文件之后又被改过时会合并；合并不了就不撤销，任何文件都不会被改动。撤销无法在界面中重做。
           </p>
         </div>
         <div className="dlg-f">
@@ -629,7 +851,7 @@ export function RewindConfirmDialog(props: { confirm: RewindConfirm }) {
                 <b>回退：恢复文件并回到这里</b>
                 <small>
                   {confirm.restorable
-                    ? `先撤销之后 ${confirm.turns} 个回合的文件改动，再从这里继续。被改动过的文件会直接覆盖恢复。`
+                    ? `先撤销之后 ${confirm.turns} 个回合的文件改动，再从这里继续。之后别人改过的内容会保留；合并不了时停下，不新建会话。`
                     : snapshotsOff
                       ? '这个项目没有开启快照，文件无法恢复，只能分叉对话。'
                       : '这之后有回合没有留下快照，文件无法完整恢复，所以不提供；只能分叉对话。'}

@@ -5,11 +5,12 @@ import type {
   EnvironmentStatus,
   MemoryMethod,
   NativeSandboxState,
+  PricingState,
   SandboxEngine,
   Project,
   Settings,
 } from '../../../shared/api.ts'
-import type { PermissionMode } from '../../../../../src/core/config.ts'
+import type { PermissionMode, PricingConfig } from '../../../../../src/core/config.ts'
 import type {
   ClientMethods,
   MemoryScopeInfo,
@@ -84,6 +85,12 @@ export interface FakeOptions {
   skills?: (SkillCommand & { body: string; unreadable?: string })[]
   /** Memory files to start with. */
   memory?: FakeMemoryFile[]
+  /** The prices of the user configuration to start with. */
+  pricing?: PricingConfig
+  /** Makes saving prices fail with this message. */
+  pricingFails?: string
+  /** The WSL distribution the prices are said to belong to; connections of this fake name none. */
+  pricingDistro?: string
   /** Makes every memory request fail, as a kernel without them does. */
   memoryFailure?: string
 }
@@ -177,6 +184,25 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
 
   const iso = (): string => new Date(options.now()).toISOString()
   let acknowledgedAt = options.native?.acknowledged ? '2026-11-20T02:14:00.000Z' : undefined
+  let pricing: PricingConfig = structuredClone(
+    options.pricing ?? {
+      inputPerMillion: 0.25,
+      cachedInputPerMillion: 0.025,
+      outputPerMillion: 2,
+      currency: 'USD',
+    },
+  )
+  const pricingState = (): PricingState => {
+    const windows = (options.environment?.platform ?? 'win32') === 'win32'
+    const native = windows && settings.sandboxEngine === 'native'
+    return {
+      pricing: structuredClone(pricing),
+      file: native ? 'C:\\Users\\me\\.wanli\\config.yaml' : '/home/me/.wanli/config.yaml',
+      // Connections of this fake always carry an engine, so the prices do too.
+      engine: settings.sandboxEngine,
+      ...(options.pricingDistro === undefined ? {} : { distro: options.pricingDistro }),
+    }
+  }
   const nativeState = (): NativeSandboxState =>
     options.native?.unavailable !== undefined
       ? {
@@ -250,12 +276,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
               error: 'connect ECONNREFUSED 127.0.0.1:8931',
             },
       ],
-      pricing: {
-        inputPerMillion: 0.25,
-        cachedInputPerMillion: 0.025,
-        outputPerMillion: 2,
-        currency: 'USD',
-      },
+      pricing: structuredClone(pricing),
       checkpoints: true,
       warnings: [],
     }
@@ -296,7 +317,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       message: {
         role: 'user',
         content:
-          'The user undid the file changes of your last turn: the workspace files are back as they were before it.',
+          'The user undid the file changes of your last turn: what it changed in the files was taken back. Changes made to the same files since then were kept.',
       },
     })
     flush(conn)
@@ -660,6 +681,13 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       // The fake keeps no key at all, only whether one was given.
       calls.push({ method: 'setApiKey', params: { length: key.length } })
       settings = { ...settings, hasApiKey: key !== '' }
+    },
+    getPricing: async () => pricingState(),
+    setPricing: async (next, home) => {
+      calls.push({ method: 'setPricing', params: [next, home] })
+      if (options.pricingFails !== undefined) throw new Error(options.pricingFails)
+      pricing = structuredClone(next)
+      return pricingState()
     },
     nativeSandbox: async () => nativeState(),
     acknowledgeNativeSandbox: async () => {

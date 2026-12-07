@@ -30,6 +30,19 @@ export interface AssistantMessage {
   /** Provider reasoning text. The provider decides whether to send it back. */
   reasoning?: string
   toolCalls?: ToolCall[]
+  /**
+   * State the provider that produced this message must get back with it, such as
+   * thinking signatures. Logged with the message; only that provider reads it.
+   */
+  providerData?: ProviderData
+}
+
+/** Opaque provider state of one assistant message. */
+export interface ProviderData {
+  /** `LLMProvider.id` of the provider that wrote it; other providers ignore the data. */
+  provider: string
+  /** JSON text in a shape private to that provider. */
+  data: string
 }
 
 export interface ToolMessage {
@@ -479,11 +492,14 @@ export interface Checkpointer {
    */
   restore(id: string): Promise<string[]>
   /**
-   * Undoes the changes between pairs of checkpoints: every file that differs
-   * between `from` and `to` of a span is put back as the first span naming it
-   * recorded it in `from`; all other files are left alone. `to` left out means
-   * the workspace as it is now. Returns the paths it changed, relative to the
-   * project root. Throws `HarnessError('checkpoint_failed')` when it cannot.
+   * Undoes the changes between pairs of checkpoints and nothing else: what a
+   * file gained from `from` to `to` of a span is taken out of it, newest span
+   * first. A file not touched since goes back as `from` recorded it; one
+   * changed since keeps those changes (a line-based three-way merge); all
+   * other files are left alone. `to` left out means the workspace as it is
+   * now. Returns the paths it changed, relative to the project root. Throws
+   * `HarnessError('checkpoint_failed')`, having changed no file, when it
+   * cannot: also when a later change does not merge with taking a span back.
    */
   revert(spans: readonly CheckpointSpan[]): Promise<string[]>
 }

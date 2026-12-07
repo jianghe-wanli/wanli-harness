@@ -795,7 +795,7 @@ export class ProtocolServer {
 }
 
 /** The directory behind `path`, so that a symlinked spelling of the same directory compares equal. */
-function physical(path: string): string {
+export function physical(path: string): string {
   try {
     return pathKey(realpathExisting(path))
   } catch {

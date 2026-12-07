@@ -1,4 +1,4 @@
-import type { PricingConfig } from './config.ts'
+import type { ModelPrice, PricingConfig } from './config.ts'
 import type { Message, Usage } from './types.ts'
 
 const CHARS_PER_TOKEN = 4
@@ -35,12 +35,22 @@ export function addUsage(a: Usage, b: Usage): Usage {
   }
 }
 
+/** The prices that apply to `model`: its entry in `pricing.models`, else the default list. */
+export function priceOf(pricing: PricingConfig, model?: string): ModelPrice {
+  const models = pricing.models
+  if (model !== undefined && models !== undefined && Object.hasOwn(models, model)) {
+    return models[model]!
+  }
+  return pricing
+}
+
 /**
  * Price of `usage` in the currency of `pricing`, or `undefined` when no price
- * is configured. Cached input tokens are billed at their own rate.
+ * is configured. Cached input tokens are billed at their own rate. `model` is
+ * the model that made the requests; without it the default list is used.
  */
-export function costOf(usage: Usage, pricing: PricingConfig): number | undefined {
-  const { inputPerMillion, cachedInputPerMillion, outputPerMillion } = pricing
+export function costOf(usage: Usage, pricing: PricingConfig, model?: string): number | undefined {
+  const { inputPerMillion, cachedInputPerMillion, outputPerMillion } = priceOf(pricing, model)
   if (inputPerMillion === 0 && cachedInputPerMillion === 0 && outputPerMillion === 0) {
     return undefined
   }
