@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { readFile, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { dirname, resolve as resolvePath } from 'node:path'
 import { createInterface } from 'node:readline'
 import picomatch from 'picomatch'
@@ -15,6 +15,7 @@ import {
 import type { Tool, ToolResult } from '../../core/types.ts'
 import {
   describeFsError,
+  fsFailure,
   fail,
   hiddenNote,
   ok,
@@ -25,6 +26,7 @@ import {
   stillAuthorised,
   type FsEnv,
 } from './common.ts'
+import { readVerified } from './handle.ts'
 import { displayPath, globOptions, globPattern } from './paths.ts'
 import { clipLine, decodeText, isBinary, MAX_OUTPUT_CHARS, splitLines } from './text.ts'
 import { walkFiles, type WalkState } from './walk.ts'
@@ -269,12 +271,13 @@ async function searchWithJs(input: SearchInput): Promise<Search> {
   const searchFile = async (path: string): Promise<boolean> => {
     let bytes: Buffer
     try {
-      const stats = await stat(path)
-      if (stats.size > MAX_JS_FILE_BYTES) {
+      const found = await readVerified(path, MAX_JS_FILE_BYTES)
+      if (found.kind === 'large') {
         tooLarge += 1
         return true
       }
-      bytes = await readFile(path)
+      if (found.kind !== 'file') return true
+      bytes = found.bytes
     } catch (error) {
       if (input.rootIsFile) throw error
       return true
@@ -492,7 +495,7 @@ export function createGrepTool(env: FsEnv): Tool {
           search = await searchWithJs(input)
         } catch (error) {
           if (ctx.signal.aborted) throw error
-          return fail(describeFsError(error, shown))
+          return fsFailure(error, shown)
         }
       }
       if (search.error !== undefined) {

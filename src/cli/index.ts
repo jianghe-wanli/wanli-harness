@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { createApp, type App, type AppOptions } from '../app.ts'
 import { HELP_TEXT, UsageError, parseArgs, type ParsedArgs } from './args.ts'
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE, runHeadless } from './headless.ts'
+import { runExport } from './export.ts'
 import { runInteractive } from './interactive.ts'
 import { runNativeSandbox } from './native.ts'
 import type { Runtime } from './runtime.ts'
@@ -61,6 +62,25 @@ export async function main(argv: string[], io: CliIO = {}): Promise<number> {
         stdout,
         env: io.env ?? process.env,
         cwd: io.cwd ?? process.cwd(),
+      })
+    } catch (error) {
+      return fail(error)
+    }
+  }
+
+  if (argv[0] === 'export') {
+    const cwd = resolve(io.cwd ?? process.cwd())
+    try {
+      return await runExport(argv.slice(1), {
+        options: { print: false, json: false, continue: false, denyTools: [] },
+        cwd,
+        version: readVersion(),
+        env: io.env ?? process.env,
+        stdin: io.stdin ?? process.stdin,
+        stdout,
+        stderr,
+        createApp: io.createApp ?? createApp,
+        onInterrupt: io.onInterrupt ?? onSigint,
       })
     } catch (error) {
       return fail(error)

@@ -1,42 +1,46 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, open, rename, stat, unlink } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import type { BigIntStats } from 'node:fs'
+import { lstat, open, rename, unlink } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
 import { pathKey } from '../../core/paths.ts'
+import { MisplacedWriteError, MovedError, withDir } from './handle.ts'
 
 /**
- * Replaces `path` through a temp file in the same directory, so readers never
- * see a half-written file. Keeps the permission bits of an existing file.
+ * Replaces the file at the real path `path` through a temp file in the same
+ * directory, so readers never see a half-written file. Keeps the permission
+ * bits of an existing file. Throws `MovedError`, having written nothing, when
+ * a link has taken the place of the file or of a directory above it.
  */
 export async function writeFileAtomic(path: string, bytes: Uint8Array): Promise<void> {
-  const dir = dirname(path)
-  await mkdir(dir, { recursive: true }).catch((error: unknown) => {
-    // Windows reports a file in the way of a directory as EEXIST; POSIX says ENOTDIR.
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-      throw Object.assign(new Error(`ENOTDIR: not a directory, mkdir '${dir}'`), {
-        code: 'ENOTDIR',
-      })
-    }
-    throw error
-  })
-  const mode = await stat(path).then(
-    (stats) => stats.mode & 0o7777,
-    () => undefined,
-  )
-  const temp = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
-  try {
-    const handle = await open(temp, 'wx', mode ?? 0o666)
+  const name = basename(path)
+  await withDir(dirname(path), { create: true }, async (dir) => {
+    const existing = await lstat(dir.at(name)).catch(() => undefined)
+    if (existing?.isSymbolicLink()) throw new MovedError(path)
+    const mode = existing === undefined ? undefined : existing.mode & 0o7777
+    const temp = `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
     try {
-      await handle.writeFile(bytes)
-      if (mode !== undefined) await handle.chmod(mode)
-      await handle.sync()
-    } finally {
-      await handle.close()
+      const handle = await open(dir.at(temp), 'wx', mode ?? 0o666)
+      let written: BigIntStats
+      try {
+        written = await handle.stat({ bigint: true })
+        // Before any content: a temp file that landed elsewhere stays empty.
+        await dir.confirm(written, temp)
+        await handle.writeFile(bytes)
+        if (mode !== undefined) await handle.chmod(mode)
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      await dir.verify()
+      await rename(dir.at(temp), dir.at(name))
+      await dir.confirm(written, name).catch((error: unknown) => {
+        throw error instanceof MovedError ? new MisplacedWriteError(path) : error
+      })
+    } catch (error) {
+      await unlink(dir.at(temp)).catch(() => {})
+      throw error
     }
-    await rename(temp, path)
-  } catch (error) {
-    await unlink(temp).catch(() => {})
-    throw error
-  }
+  })
 }
 
 const locks = new Map<string, Promise<unknown>>()
