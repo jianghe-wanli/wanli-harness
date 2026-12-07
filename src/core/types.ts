@@ -30,6 +30,19 @@ export interface AssistantMessage {
   /** Provider reasoning text. The provider decides whether to send it back. */
   reasoning?: string
   toolCalls?: ToolCall[]
+  /**
+   * State the provider that produced this message must get back with it, such as
+   * thinking signatures. Logged with the message; only that provider reads it.
+   */
+  providerData?: ProviderData
+}
+
+/** Opaque provider state of one assistant message. */
+export interface ProviderData {
+  /** `LLMProvider.id` of the provider that wrote it; other providers ignore the data. */
+  provider: string
+  /** JSON text in a shape private to that provider. */
+  data: string
 }
 
 export interface ToolMessage {

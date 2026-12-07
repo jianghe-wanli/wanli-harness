@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ProviderConfig } from '../core/config.ts'
 import { ContextOverflowError, ProviderError, RequestAbortedError } from '../core/errors.ts'
-import type { ChatDelta, ChatRequest, Message } from '../core/types.ts'
+import type { AssistantMessage, ChatDelta, ChatRequest, Message } from '../core/types.ts'
 import { json, pieces, startFakeServer, stream, type FakeServer, type Reply } from './testing.ts'
 import { createProvider, type ProviderOptions } from './index.ts'
 
@@ -292,14 +292,21 @@ describe('response', () => {
       thinking: 'medium',
     })
     const first = await provider.chat(ask)
+    // As after a restart: the message comes back from the JSON log, to a provider that never saw the turn.
+    const logged = JSON.parse(JSON.stringify(first.message)) as AssistantMessage
+    const resumed = createProvider({
+      config: { ...base, baseUrl: server!.url, thinking: 'medium' },
+      env: { TEST_API_KEY: API_KEY },
+    })
     const history: Message[] = [
       ...ask.messages,
-      first.message,
+      logged,
       { role: 'tool', toolCallId: 'toolu_a', name: 'read', content: 'contents' },
     ]
-    await provider.chat({ messages: history })
+    await resumed.chat({ messages: history })
 
     expect(first.message.reasoning).toBe('Need the file.')
+    expect(first.message.providerData?.provider).toBe('anthropic')
     expect(requests[1]!.body.messages[1]).toEqual({
       role: 'assistant',
       content: [
@@ -320,6 +327,42 @@ describe('response', () => {
       { type: 'text', text: 'changed' },
       { type: 'tool_use', id: 'toolu_a', name: 'read', input: { path: 'a.ts' } },
     ])
+  })
+
+  it.each([
+    ['none', undefined],
+    ['from another provider', { provider: 'gemini', data: '[{"type":"thinking"}]' }],
+    ['not JSON', { provider: 'anthropic', data: '{' }],
+    [
+      'with an unsigned block',
+      { provider: 'anthropic', data: '[{"type":"thinking","thinking":"x"}]' },
+    ],
+  ])(
+    'sends a logged tool-use turn without thinking when its provider data is %s',
+    async (_, providerData) => {
+      const { provider, requests } = await setup([textReply()], { thinking: 'medium' })
+      await provider.chat({
+        messages: [
+          ...ask.messages,
+          {
+            role: 'assistant',
+            content: '',
+            reasoning: 'old',
+            toolCalls: [{ id: 'toolu_a', name: 'read', arguments: '{}' }],
+            ...(providerData ? { providerData } : {}),
+          },
+          { role: 'tool', toolCallId: 'toolu_a', name: 'read', content: 'contents' },
+        ],
+      })
+      expect(requests[0]!.body.messages[1].content).toEqual([
+        { type: 'tool_use', id: 'toolu_a', name: 'read', input: {} },
+      ])
+    },
+  )
+
+  it('does not store provider data for a turn without signed thinking', async () => {
+    const { provider } = await setup([textReply()])
+    expect((await provider.chat(ask)).message).toEqual({ role: 'assistant', content: 'ok' })
   })
 
   it.each([

@@ -12,12 +12,22 @@ import type {
   Usage,
 } from '../core/types.ts'
 import { RetryableProviderError } from './failures.ts'
-import { ReplayStore, argumentsObject, thinkingLevel } from './replay.ts'
+import { argumentsObject, readProviderData, thinkingLevel } from './mapping.ts'
 import type { Dialect, StreamAssembler, StreamErrorPayload } from './transport.ts'
 import { asCount, asString, estimateUsage, isObject, type Json } from './wire.ts'
 
-/** Thought signature of a function call, by tool-call id. */
-type Signatures = ReplayStore<string>
+const PROVIDER_ID = 'gemini'
+
+/** The thought signatures logged with a message, by tool-call id. */
+function storedSignatures(message: AssistantMessage): Map<string, string> {
+  const stored = readProviderData(message, PROVIDER_ID)
+  const signatures = isObject(stored) && isObject(stored.signatures) ? stored.signatures : {}
+  return new Map(
+    Object.entries(signatures).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== '',
+    ),
+  )
+}
 
 /** What the API documents for a function call whose real signature is not available. */
 const PLACEHOLDER_SIGNATURE = 'skip_thought_signature_validator'
@@ -34,7 +44,6 @@ interface Content {
 
 function toContents(
   messages: Message[],
-  signatures: Signatures,
   placeholder: boolean,
 ): { system: Json[]; contents: Content[] } {
   const system: Json[] = []
@@ -68,6 +77,7 @@ function toContents(
         ])
         break
       case 'assistant': {
+        const signatures = storedSignatures(message)
         const calls = (message.toolCalls ?? []).map((call, index): Json => {
           const signature =
             signatures.get(call.id) ??
@@ -85,16 +95,8 @@ function toContents(
   return { system, contents }
 }
 
-export function buildGeminiBody(
-  config: ProviderConfig,
-  request: ChatRequest,
-  signatures: Signatures,
-): Json {
-  const { system, contents } = toContents(
-    request.messages,
-    signatures,
-    validatesSignatures(config.model),
-  )
+export function buildGeminiBody(config: ProviderConfig, request: ChatRequest): Json {
+  const { system, contents } = toContents(request.messages, validatesSignatures(config.model))
   const body: Json = { contents }
   if (system.length > 0) body.systemInstruction = { parts: system }
   if (request.tools && request.tools.length > 0) {
@@ -157,7 +159,6 @@ function finishReason(raw: string | undefined, hasToolCalls: boolean): FinishRea
 /** Folds the chunks of a `streamGenerateContent` stream into one `ChatResponse`. */
 export class GeminiAssembler implements StreamAssembler {
   #request: ChatRequest
-  #signatures: Signatures
   #content = ''
   #reasoning = ''
   #calls: Array<ToolCall & { signature: string }> = []
@@ -165,9 +166,8 @@ export class GeminiAssembler implements StreamAssembler {
   #blockReason: string | undefined
   #usage: Usage | undefined
 
-  constructor(request: ChatRequest, signatures: Signatures) {
+  constructor(request: ChatRequest) {
     this.#request = request
-    this.#signatures = signatures
   }
 
   get finished(): boolean {
@@ -277,10 +277,13 @@ export class GeminiAssembler implements StreamAssembler {
         'The provider refused the conversation history: a thought signature is missing.',
       )
     }
-    for (const call of this.#calls) {
-      if (call.signature !== '') this.#signatures.set(call.id, call.signature)
-    }
     const message = this.#message()
+    const signatures = Object.fromEntries(
+      this.#calls.filter((call) => call.signature !== '').map((call) => [call.id, call.signature]),
+    )
+    if (Object.keys(signatures).length > 0) {
+      message.providerData = { provider: PROVIDER_ID, data: JSON.stringify({ signatures }) }
+    }
     return {
       message,
       usage: this.#usage ?? estimateUsage(this.#request, message),
@@ -300,12 +303,11 @@ function streamUrl(baseUrl: string, model: string): string {
 
 /** Gemini API (`generateContent`). See docs/architecture.md#llm. */
 export function geminiDialect(config: ProviderConfig): Dialect {
-  const signatures: Signatures = new ReplayStore()
   return {
-    id: 'gemini',
+    id: PROVIDER_ID,
     url: streamUrl(config.baseUrl, config.model),
     headers: (apiKey) => ({ 'x-goog-api-key': apiKey }),
-    body: (request) => buildGeminiBody(config, request, signatures),
-    assembler: (request) => new GeminiAssembler(request, signatures),
+    body: (request) => buildGeminiBody(config, request),
+    assembler: (request) => new GeminiAssembler(request),
   }
 }

@@ -106,7 +106,7 @@ src/testing/      测试用内存替身
 `createProvider(options): LLMProvider` —— 按 `provider.api` 选线路格式：`openai`（默认，OpenAI 兼容的 `/chat/completions`）、`anthropic`（Messages API）、`gemini`（`generateContent`）。重试、超时、中止、SSE 解码和密钥脱敏是共用的一层（`transport.ts`），三种格式只各自提供请求体和流的组装；下面先写共用和 OpenAI 兼容的部分，另两种见本节末尾。
 
 - 始终流式请求（`stream: true`，并请求 usage）；`max_tokens` 取请求的 `maxOutputTokens`，没有给就用 `provider.maxOutputTokens`（provider 把它作为 `maxOutputTokens` 暴露给调用方）；按 `index` 组装工具调用增量；缺失的工具调用 id 自行生成。
-- 消息映射：`toolCalls` ↔ `tool_calls`，`toolCallId` ↔ `tool_call_id`。`reasoning`（如 DeepSeek 的 `reasoning_content`）要采集并经 `onDelta` 发出；是否回传给模型按目标接口的现行文档决定，不改内核类型。带工具调用或带文本的 assistant 消息回传 `reasoning_content`；既无文本也无工具调用的 assistant 消息不回传（有的网关对这种消息返回 HTTP 400）。
+- 消息映射：`toolCalls` ↔ `tool_calls`，`toolCallId` ↔ `tool_call_id`。`reasoning`（如 DeepSeek 的 `reasoning_content`）要采集并经 `onDelta` 发出；是否回传给模型按目标接口的现行文档决定，不改内核类型。带工具调用或带文本的 assistant 消息回传 `reasoning_content`；既无文本也无工具调用的 assistant 消息不回传（有的网关对这种消息返回 HTTP 400）。 OpenAI 兼容接口不读 `AssistantMessage.providerData`。
 - 用量：`inputTokens` 为含缓存的提示 token 总数；`cachedInputTokens` 兼容 OpenAI（`prompt_tokens_details.cached_tokens`）和 DeepSeek（`prompt_cache_hit_tokens`）两种字段。流里没有 usage 时用 `estimateTokens` 估算。
 - 重试：网络错误、408、429、5xx，指数退避加抖动，遵守 `Retry-After`，最多 `maxRetries` 次。只在尚未发出任何增量时重试；已发出增量后中断则抛 `ProviderError`（`retryable: true`）。
 - 上下文溢出（错误码或错误信息可识别时）抛 `ContextOverflowError`；其他失败抛 `ProviderError`，带 HTTP 状态码，错误信息里不得包含 API key。
@@ -123,7 +123,7 @@ Anthropic（`anthropic.ts`）：
 - 开头的 system 消息进顶层 `system`；工具调用 ↔ `tool_use`，工具结果 ↔ user 消息里的 `tool_result`（`isError` ↔ `is_error`）；相邻同角色消息合并；工具调用 id 里接口不接受的字符换成 `_`。
 - 提示缓存：system 的最后一块和最后一条消息的最后一块带 `cache_control: ephemeral`（5 分钟）。
 - thinking：`thinking: <强度>` → `thinking: {type: adaptive, display: summarized}` + `output_config.effort`；`thinkingBudgetTokens` → `{type: enabled, budget_tokens}`，预算压到本次 `max_tokens` 以下，不足 1024 时这次请求不带 thinking；`off` → `{type: disabled}`。开了 thinking 时不发 `temperature`。thinking 摘要作为 `reasoning` 增量发出并记入 `AssistantMessage.reasoning`。
-- 带工具调用的回合里的 thinking 块（含签名和 `redacted_thinking`）必须原样回传。内核消息类型没有放签名的地方，provider 把这些块按第一个工具调用的 id 记在进程内存里（最多 2000 个回合），回传时只在日志里的消息与当时的文本和工具调用一致时使用。进程重启后（恢复会话）这些块不在了，历史回合就不带 thinking 回传；这部分发给模型的内容不能从会话日志重建，是当前契约下的已知缺口。
+- 带工具调用的回合里的 thinking 块（含签名和 `redacted_thinking`）必须原样回传。provider 把这一回合的块序列（thinking、文本、`tool_use` 的 id）以 JSON 文本记在 `AssistantMessage.providerData` 里，随消息写进会话日志；回传时从消息上读，只在它与消息的文本和工具调用一致时使用（逐字段重建，日志里多出来的字段不进请求）。恢复会话后回传的内容与当时相同。没有这个字段的消息（旧会话、别的 provider 留下的历史、被改写过的消息）不带 thinking 回传。
 - 用量：`inputTokens` = `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`，`cachedInputTokens` = `cache_read_input_tokens`。写缓存的 token 按普通输入计价（`Usage` 没有对应字段），费用会略低于账单。
 - `stop_reason`：`max_tokens` / `model_context_window_exceeded` → `length`，`refusal` → `content_filter`，有工具调用 → `tool_calls`，其余 → `stop`。
 - 错误：响应头 `x-should-retry` 优先于状态码；529 按 5xx 重试；流里的 `error` 事件在还没有发出增量时重试。
@@ -133,7 +133,7 @@ Gemini（`gemini.ts`）：
 - `POST {baseUrl}/models/{model}:streamGenerateContent?alt=sse`，密钥放 `x-goog-api-key` 头，不进 URL。
 - 开头的 system 消息进 `systemInstruction`；工具声明用 `parametersJsonSchema`；工具调用 ↔ `functionCall`，工具结果 ↔ `functionResponse`（`{output}` 或 `{error}`），id 原样带回；接口没给 id 时自行生成。
 - thinking：默认带 `includeThoughts: true`，thought 摘要作为 `reasoning` 增量发出；`thinking: <级别>` → `thinkingLevel`，否则 `thinkingBudgetTokens` → `thinkingBudget`；`off` 不请求摘要，同时 `thinkingBudgetTokens: 0` 才真正关掉思考（只有按预算计的模型支持）。
-- `thoughtSignature`：函数调用上的签名按工具调用 id 记在进程内存里并原样回传。没有记录时（恢复的会话、别的 provider 留下的历史），对 Gemini 3 及以后的模型在每个回合的第一个函数调用上发文档给出的占位签名 `skip_thought_signature_validator`；1.x/2.x 不发。与 Anthropic 的 thinking 块一样，这是日志之外的状态。
+- `thoughtSignature`：函数调用上的签名按工具调用 id 记在 `AssistantMessage.providerData` 里，随消息写进会话日志并原样回传，恢复会话后也一样。没有记录时（旧会话、别的 provider 留下的历史），对 Gemini 3 及以后的模型在每个回合的第一个函数调用上发文档给出的占位签名 `skip_thought_signature_validator`；1.x/2.x 不发。
 - 用量：`inputTokens` = `promptTokenCount` + `toolUsePromptTokenCount`，`cachedInputTokens` = `cachedContentTokenCount`，`outputTokens` = `candidatesTokenCount` + `thoughtsTokenCount`。
 - `finishReason`：`MAX_TOKENS` → `length`；`SAFETY`、`RECITATION`、`BLOCKLIST`、`PROHIBITED_CONTENT` 等 → `content_filter`；`MALFORMED_FUNCTION_CALL`、`MALFORMED_RESPONSE`、`UNEXPECTED_TOOL_CALL` 当作可重试的失败；提示被拦（`promptFeedback.blockReason`）抛 `ProviderError`。
 - 错误：错误体里的 `RetryInfo.retryDelay` 当作 `Retry-After`；`status`（如 `RESOURCE_EXHAUSTED`）作为错误码。

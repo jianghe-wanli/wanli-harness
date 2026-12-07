@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp, type AppOptions } from './app.ts'
 import { loadConfig } from './core/config.ts'
+import { startFakeServer, stream, type FakeServer } from './llm/testing.ts'
 import { ScriptedLLM, staticApprover, type ScriptedStep } from './testing/fakes.ts'
 
 const FAKE_MCP_SERVER = fileURLToPath(new URL('./mcp/testing.ts', import.meta.url))
@@ -613,5 +614,127 @@ describe('long-term memory', () => {
     expect(readFileSync(join(projectMemoryDir(), 'MEMORY.md'), 'utf8')).toBe('- PROJECT-NOTE\n')
     await session.close()
     await app.close()
+  })
+})
+
+describe('thinking signatures', () => {
+  let server: FakeServer | undefined
+
+  afterEach(async () => {
+    await server?.close()
+    server = undefined
+  })
+
+  const sse = (events: unknown[]): string =>
+    events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')
+
+  /** Runs a tool-calling turn, then a second turn in a new app that reopened the session from its log. */
+  async function resumed(api: string, model: string, turns: string[]): Promise<any[]> {
+    server = await startFakeServer(turns.map((turn) => stream([turn])))
+    await writeFile(join(project, 'a.txt'), 'A\n')
+    await writeFile(
+      join(root, 'home', 'config.yaml'),
+      JSON.stringify({
+        provider: { api, model, baseUrl: server.url, apiKeyEnv: 'TEST_MODEL_KEY', thinking: 'low' },
+      }),
+    )
+    const appOptions: AppOptions = {
+      cwd: project,
+      env: { ...env, TEST_MODEL_KEY: 'test-key-0123456789' },
+      approver: staticApprover({ decision: 'deny' }),
+      overrides: { permissions: { mode: 'yolo' }, sandbox: { mode: 'off' } },
+    }
+    const first = await createApp(appOptions)
+    const session = await first.newSession()
+    await first.run(session, 'read a.txt')
+    await session.close()
+    await first.close()
+
+    const second = await createApp(appOptions)
+    const reopened = await second.sessions.open(session.meta.id)
+    await second.run(reopened, 'again')
+    await reopened.close()
+    await second.close()
+    return server.requests.map((request) => request.body)
+  }
+
+  it('an Anthropic session resumed from its log sends the same thinking blocks', async () => {
+    const event = (type: string, rest: object) => ({ type, ...rest })
+    const text = (value: string) =>
+      sse([
+        event('message_start', { message: { usage: { input_tokens: 1, output_tokens: 1 } } }),
+        event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+        event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: value } }),
+        event('content_block_stop', { index: 0 }),
+        event('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }),
+        event('message_stop', {}),
+      ])
+    const toolTurn = sse([
+      event('message_start', { message: { usage: { input_tokens: 1, output_tokens: 1 } } }),
+      event('content_block_start', {
+        index: 0,
+        content_block: { type: 'thinking', thinking: '', signature: '' },
+      }),
+      event('content_block_delta', {
+        index: 0,
+        delta: { type: 'thinking_delta', thinking: 'Look.' },
+      }),
+      event('content_block_delta', {
+        index: 0,
+        delta: { type: 'signature_delta', signature: 'SIG-1' },
+      }),
+      event('content_block_stop', { index: 0 }),
+      event('content_block_start', {
+        index: 1,
+        content_block: { type: 'tool_use', id: 'toolu_1', name: 'read', input: {} },
+      }),
+      event('content_block_delta', {
+        index: 1,
+        delta: { type: 'input_json_delta', partial_json: '{"path":"a.txt"}' },
+      }),
+      event('content_block_stop', { index: 1 }),
+      event('message_delta', { delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 1 } }),
+      event('message_stop', {}),
+    ])
+
+    const bodies = await resumed('anthropic', 'claude-test', [toolTurn, text('done'), text('ok')])
+
+    const turn = (body: any) =>
+      body.messages.find((message: any) => message.role === 'assistant').content
+    expect(turn(bodies[2])).toEqual([
+      { type: 'thinking', thinking: 'Look.', signature: 'SIG-1' },
+      { type: 'tool_use', id: 'toolu_1', name: 'read', input: { path: 'a.txt' } },
+    ])
+    expect(turn(bodies[2])).toEqual(turn(bodies[1]))
+  })
+
+  it('a Gemini session resumed from its log sends the same thought signatures', async () => {
+    const chunk = (parts: unknown[]) => ({
+      candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP', index: 0 }],
+      usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+    })
+    const toolTurn = sse([
+      chunk([
+        {
+          functionCall: { id: 'fc_1', name: 'read', args: { path: 'a.txt' } },
+          thoughtSignature: 'SIG-1',
+        },
+      ]),
+    ])
+
+    const bodies = await resumed('gemini', 'gemini-3-test', [
+      toolTurn,
+      sse([chunk([{ text: 'done' }])]),
+      sse([chunk([{ text: 'ok' }])]),
+    ])
+
+    const turn = (body: any) => body.contents.find((content: any) => content.role === 'model').parts
+    expect(turn(bodies[2])).toEqual([
+      {
+        functionCall: { id: 'fc_1', name: 'read', args: { path: 'a.txt' } },
+        thoughtSignature: 'SIG-1',
+      },
+    ])
+    expect(turn(bodies[2])).toEqual(turn(bodies[1]))
   })
 })

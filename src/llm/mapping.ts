@@ -1,28 +1,16 @@
+import type { AssistantMessage } from '../core/types.ts'
+
 /**
- * Provider state that must be sent back with a tool call but has no place in
- * the kernel message types (thinking signatures), kept per tool-call id for
- * the life of the process. Oldest entries go first once it is full.
+ * The provider state logged with a message, parsed, when this provider wrote
+ * it. The log is read back from disk: anything unreadable counts as absent.
  */
-export class ReplayStore<T> {
-  #entries = new Map<string, T>()
-  #limit: number
-
-  constructor(limit = 2_000) {
-    this.#limit = limit
-  }
-
-  get(id: string): T | undefined {
-    return this.#entries.get(id)
-  }
-
-  set(id: string, value: T): void {
-    this.#entries.delete(id)
-    this.#entries.set(id, value)
-    while (this.#entries.size > this.#limit) {
-      const oldest = this.#entries.keys().next()
-      if (oldest.done) break
-      this.#entries.delete(oldest.value)
-    }
+export function readProviderData(message: AssistantMessage, provider: string): unknown {
+  const stored = message.providerData
+  if (stored?.provider !== provider || typeof stored.data !== 'string') return undefined
+  try {
+    return JSON.parse(stored.data)
+  } catch {
+    return undefined
   }
 }
 

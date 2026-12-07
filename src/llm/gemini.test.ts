@@ -229,10 +229,19 @@ describe('response', () => {
     expect(calls[1]).toMatchObject({ name: 'glob', arguments: '{}' })
     expect(calls[1]!.id).toMatch(/^call_[0-9a-f]{32}$/)
 
-    await provider.chat({
+    expect(first.message.providerData).toEqual({
+      provider: 'gemini',
+      data: JSON.stringify({ signatures: { fc_1: 'SIG-A' } }),
+    })
+    // As after a restart: the message comes back from the JSON log, to a provider that never saw the turn.
+    const resumed = createProvider({
+      config: { ...base, baseUrl: server!.url },
+      env: { TEST_API_KEY: API_KEY },
+    })
+    await resumed.chat({
       messages: [
         ...ask.messages,
-        first.message,
+        JSON.parse(JSON.stringify(first.message)) as Message,
         { role: 'tool', toolCallId: 'fc_1', name: 'read', content: 'x' },
         { role: 'tool', toolCallId: calls[1]!.id, name: 'glob', content: 'y' },
       ],
@@ -246,31 +255,40 @@ describe('response', () => {
     ])
   })
 
-  it('sends the documented placeholder for a tool call whose signature it never saw', async () => {
-    const { provider, requests } = await setup([textReply()])
-    await provider.chat({
-      messages: [
-        ...ask.messages,
+  it.each([
+    ['none', undefined],
+    ['from another provider', { provider: 'anthropic', data: '{"signatures":{"old_1":"S"}}' }],
+    ['not JSON', { provider: 'gemini', data: 'nope' }],
+    ['of the wrong shape', { provider: 'gemini', data: '{"signatures":{"old_1":7}}' }],
+  ])(
+    'sends the documented placeholder for a logged tool call whose provider data is %s',
+    async (_, providerData) => {
+      const { provider, requests } = await setup([textReply()])
+      await provider.chat({
+        messages: [
+          ...ask.messages,
+          {
+            role: 'assistant',
+            content: '',
+            ...(providerData ? { providerData } : {}),
+            toolCalls: [
+              { id: 'old_1', name: 'read', arguments: '{}' },
+              { id: 'old_2', name: 'read', arguments: '{}' },
+            ],
+          },
+          { role: 'tool', toolCallId: 'old_1', name: 'read', content: 'x' },
+          { role: 'tool', toolCallId: 'old_2', name: 'read', content: 'y' },
+        ],
+      })
+      expect(requests[0]!.body.contents[1].parts).toEqual([
         {
-          role: 'assistant',
-          content: '',
-          toolCalls: [
-            { id: 'old_1', name: 'read', arguments: '{}' },
-            { id: 'old_2', name: 'read', arguments: '{}' },
-          ],
+          functionCall: { id: 'old_1', name: 'read', args: {} },
+          thoughtSignature: 'skip_thought_signature_validator',
         },
-        { role: 'tool', toolCallId: 'old_1', name: 'read', content: 'x' },
-        { role: 'tool', toolCallId: 'old_2', name: 'read', content: 'y' },
-      ],
-    })
-    expect(requests[0]!.body.contents[1].parts).toEqual([
-      {
-        functionCall: { id: 'old_1', name: 'read', args: {} },
-        thoughtSignature: 'skip_thought_signature_validator',
-      },
-      { functionCall: { id: 'old_2', name: 'read', args: {} } },
-    ])
-  })
+        { functionCall: { id: 'old_2', name: 'read', args: {} } },
+      ])
+    },
+  )
 
   it.each([
     ['MAX_TOKENS', 'length'],

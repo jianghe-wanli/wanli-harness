@@ -10,7 +10,7 @@ import type {
   ToolCall,
   Usage,
 } from '../core/types.ts'
-import { ReplayStore, argumentsObject, thinkingLevel } from './replay.ts'
+import { argumentsObject, readProviderData, thinkingLevel } from './mapping.ts'
 import {
   endpointUrl,
   type Dialect,
@@ -24,8 +24,7 @@ const API_VERSION = '2023-06-01'
 const MIN_THINKING_BUDGET = 1_024
 const CACHEABLE = new Set(['text', 'tool_use', 'tool_result'])
 
-/** The content blocks of an assistant turn that carried thinking, in the order they arrived. */
-type Replay = ReplayStore<Json[]>
+const PROVIDER_ID = 'anthropic'
 
 interface WireMessage {
   role: 'user' | 'assistant'
@@ -46,18 +45,40 @@ function toolUse(call: ToolCall): Json {
   }
 }
 
+/** One logged block, rebuilt field by field so nothing else from the log reaches the request. */
+function storedBlock(raw: unknown): Json | undefined {
+  if (!isObject(raw)) return undefined
+  switch (raw.type) {
+    case 'thinking':
+      return typeof raw.thinking === 'string' && typeof raw.signature === 'string'
+        ? { type: 'thinking', thinking: raw.thinking, signature: raw.signature }
+        : undefined
+    case 'redacted_thinking':
+      return typeof raw.data === 'string'
+        ? { type: 'redacted_thinking', data: raw.data }
+        : undefined
+    case 'text':
+      return typeof raw.text === 'string' ? { type: 'text', text: raw.text } : undefined
+    case 'tool_use':
+      return typeof raw.id === 'string' ? { type: 'tool_use', id: raw.id } : undefined
+    default:
+      return undefined
+  }
+}
+
 /**
- * The turn as the model produced it, thinking blocks included, when this
- * process saw it and the logged message still matches; otherwise undefined.
+ * The turn as the model produced it, thinking blocks included, when the message
+ * carries them and they still match its text and tool calls; otherwise undefined.
  */
-function replayed(
-  message: AssistantMessage,
-  calls: ToolCall[],
-  replay: Replay,
-): Json[] | undefined {
-  const first = calls[0]
-  const blocks = first === undefined ? undefined : replay.get(first.id)
-  if (blocks === undefined) return undefined
+function replayed(message: AssistantMessage, calls: ToolCall[]): Json[] | undefined {
+  const stored = readProviderData(message, PROVIDER_ID)
+  if (!Array.isArray(stored) || calls.length === 0) return undefined
+  const blocks: Json[] = []
+  for (const raw of stored) {
+    const block = storedBlock(raw)
+    if (block === undefined) return undefined
+    blocks.push(block)
+  }
   const text = blocks.filter((block) => block.type === 'text').map((block) => block.text)
   const ids = blocks.filter((block) => block.type === 'tool_use').map((block) => block.id)
   const same =
@@ -71,7 +92,7 @@ function replayed(
   )
 }
 
-function toWire(messages: Message[], replay: Replay): { system: Json[]; messages: WireMessage[] } {
+function toWire(messages: Message[]): { system: Json[]; messages: WireMessage[] } {
   const system: Json[] = []
   const out: WireMessage[] = []
   const add = (role: WireMessage['role'], blocks: Json[]): void => {
@@ -106,7 +127,7 @@ function toWire(messages: Message[], replay: Replay): { system: Json[]; messages
         const calls = message.toolCalls ?? []
         add(
           'assistant',
-          replayed(message, calls, replay) ?? [...text(message.content), ...calls.map(toolUse)],
+          replayed(message, calls) ?? [...text(message.content), ...calls.map(toolUse)],
         )
         break
       }
@@ -122,13 +143,9 @@ function withBreakpoint(blocks: Json[]): Json[] {
   return [...blocks.slice(0, -1), { ...last, cache_control: { type: 'ephemeral' } }]
 }
 
-export function buildAnthropicBody(
-  config: ProviderConfig,
-  request: ChatRequest,
-  replay: Replay,
-): Json {
+export function buildAnthropicBody(config: ProviderConfig, request: ChatRequest): Json {
   const maxTokens = request.maxOutputTokens ?? config.maxOutputTokens
-  const { system, messages } = toWire(request.messages, replay)
+  const { system, messages } = toWire(request.messages)
   const lastMessage = messages.at(-1)
   if (lastMessage !== undefined) lastMessage.content = withBreakpoint(lastMessage.content)
 
@@ -185,16 +202,14 @@ type Block =
 /** Folds the events of a Messages API stream into one `ChatResponse`. */
 export class AnthropicAssembler implements StreamAssembler {
   #request: ChatRequest
-  #replay: Replay
   #blocks = new Map<number, Block>()
   #reasoning = ''
   #started = false
   #stopReason: string | undefined
   #usage: Record<string, number> = {}
 
-  constructor(request: ChatRequest, replay: Replay) {
+  constructor(request: ChatRequest) {
     this.#request = request
-    this.#replay = replay
   }
 
   get finished(): boolean {
@@ -372,12 +387,10 @@ export class AnthropicAssembler implements StreamAssembler {
     // The API wants the thinking of a tool-use turn back unchanged; a block without a signature cannot go back.
     const signed = blocks.filter((block) => block.type !== 'thinking' || block.signature !== '')
     if (first !== undefined && signed.some((block) => block.type.endsWith('thinking'))) {
-      this.#replay.set(
-        first.id,
-        signed.map((block) =>
-          block.type === 'tool_use' ? { type: 'tool_use', id: block.id } : block,
-        ),
+      const stored = signed.map((block) =>
+        block.type === 'tool_use' ? { type: 'tool_use', id: block.id } : block,
       )
+      message.providerData = { provider: PROVIDER_ID, data: JSON.stringify(stored) }
     }
     return {
       message,
@@ -389,13 +402,12 @@ export class AnthropicAssembler implements StreamAssembler {
 
 /** Anthropic Messages API. See docs/architecture.md#llm. */
 export function anthropicDialect(config: ProviderConfig): Dialect {
-  const replay: Replay = new ReplayStore()
   const versioned = /\/v\d+\/*(?:[?#]|$)/.test(config.baseUrl)
   return {
-    id: 'anthropic',
+    id: PROVIDER_ID,
     url: endpointUrl(config.baseUrl, versioned ? '/messages' : '/v1/messages'),
     headers: (apiKey) => ({ 'x-api-key': apiKey, 'anthropic-version': API_VERSION }),
-    body: (request) => buildAnthropicBody(config, request, replay),
-    assembler: (request) => new AnthropicAssembler(request, replay),
+    body: (request) => buildAnthropicBody(config, request),
+    assembler: (request) => new AnthropicAssembler(request),
   }
 }
