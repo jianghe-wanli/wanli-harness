@@ -894,6 +894,11 @@ input.ask-in:focus {
   z-index: 6;
   animation: pop-in 140ms var(--ease);
 }
+.home .slash {
+  top: calc(100% + 8px);
+  bottom: auto;
+  max-height: min(300px, calc(100vh - 300px));
+}
 .slash .opt {
   padding: 7px 10px;
   align-items: baseline;
