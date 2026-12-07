@@ -1242,6 +1242,50 @@ describe('a subagent in a git worktree', () => {
       expect(git(['worktree', 'list']).trim().split('\n')).toHaveLength(1)
     })
 
+    it('tells the answer of a person to the others only when it names no file', async () => {
+      const fetch: PermissionRequest = {
+        kind: 'fetch',
+        tool: 'web_fetch',
+        url: 'https://example.com/',
+        host: 'example.com',
+      }
+      const engines: StaticPermissions[] = []
+      const start = allStarted(2)
+      const step: ScriptedStep = async (request) => {
+        if (request.messages.some((message) => message.role === 'tool')) return { text: 'report' }
+        await start()
+        return { toolCalls: [call('use', {}, `use-${taskOf(request)}`)] }
+      }
+      const use = (root: string): Tool =>
+        fakeTool('use', {
+          requests: () => [fetch, { kind: 'read', tool: 'read', path: join(root, 'a.txt') }],
+        })
+      const h = isolated(
+        Array.from({ length: 4 }, () => step),
+        {
+          approver: staticApprover({ decision: 'allow', remember: 'session' }),
+          scope: (root) => {
+            const permissions = new StaticPermissions('ask')
+            engines.push(permissions)
+            return {
+              tools: new ToolRegistry([use(root)]),
+              permissions,
+              createContext: () => ({ ...noContext }),
+            }
+          },
+        },
+      )
+
+      await turn(h, [work('a'), work('b')])
+
+      expect(engines).toHaveLength(2)
+      for (const engine of engines) {
+        const kinds = engine.remembered.map((given) => given.request.kind).sort()
+        // Its own two answers, and the one of the other about the host.
+        expect(kinds).toEqual(['fetch', 'fetch', 'read'])
+      }
+    })
+
     it('runs them beside explore subagents', async () => {
       const { steps, state, tool } = writers(2, allStarted(2))
       const h = isolated(steps, { scopeTools: [tool], tools: [fakeTool('read')] })

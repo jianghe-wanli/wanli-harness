@@ -971,7 +971,7 @@ describe('a subagent in a git worktree', () => {
     await app.close()
   })
 
-  it('asks once for a command that two of them run at the same time', async () => {
+  it('asks each of two that run at the same time for a command, whose files are not the same files in both', async () => {
     await commit()
     let started = 0
     let bothStarted = (): void => {}
@@ -1018,7 +1018,10 @@ describe('a subagent in a git worktree', () => {
     const session = await app.newSession()
     await app.run(session, 'delegate')
 
-    expect(approver.asked).toMatchObject([{ kind: 'exec', command: 'touch made.txt' }])
+    expect(approver.asked).toMatchObject([
+      { kind: 'exec', command: 'touch made.txt' },
+      { kind: 'exec', command: 'touch made.txt' },
+    ])
     const results = toolResults(llm, llm.requests.length - 1)
     expect(results).toHaveLength(2)
     for (const result of results) expect(result).toContain('made.txt')

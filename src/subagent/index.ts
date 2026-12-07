@@ -112,7 +112,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
   const approvals = createQueue()
   // The harness's own git commands for worktrees: one subagent's at a time, they take locks in the repository.
   const git = createQueue()
-  // The worktree runs in progress: an answer a person gives one of them is told to the others.
+  // The worktree runs in progress: an answer a person gives one of them that names no file is told to the others.
   const running = new Set<WorktreeRun>()
   const readOnly = readOnlyEngine(options.deps.permissions)
 
@@ -489,27 +489,6 @@ function asInProject(
     }
     return undefined
   }
-  /** The same request made in the worktree at `other`. */
-  const inWorktree = (request: PermissionRequest, other: string): PermissionRequest => {
-    const moved = (path: string): string => {
-      const under = roots.find((spelling) => isPathUnder(path, spelling))
-      return under === undefined ? path : join(other, relative(under, path))
-    }
-    if (request.kind === 'read' || request.kind === 'write') {
-      return { ...request, path: moved(request.path) }
-    }
-    if (request.kind === 'exec') {
-      return {
-        ...request,
-        command: roots.reduce(
-          (command, spelling) => command.split(spelling).join(other),
-          request.command,
-        ),
-        cwd: moved(request.cwd),
-      }
-    }
-    return request
-  }
   return {
     evaluate(request, approved) {
       if (request.kind === 'exec' && !rewritable(request.command)) {
@@ -542,10 +521,11 @@ function asInProject(
         scoped.remember(request, decision, scope),
         mirrored !== undefined ? asProject?.remember(mirrored, decision, scope) : undefined,
         // A run that started before this answer has an engine that does not know it and would ask again.
-        // Its worktree goes away with it, so the answer need not outlive it there.
-        ...others().map((other) =>
-          other.permissions.remember(inWorktree(request, other.root), decision, 'session'),
-        ),
+        // Only an answer that names no file is passed on: the same path may be another file in
+        // another worktree (a link to somewhere else), which the person did not see.
+        ...(request.kind === 'mcp' || request.kind === 'fetch'
+          ? others().map((other) => other.permissions.remember(request, decision, 'session'))
+          : []),
       ])
     },
   }
