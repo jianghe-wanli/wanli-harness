@@ -139,10 +139,19 @@ export interface Approval {
   from?: string
 }
 
+/** An `ask_user` question waiting for the user. */
+export interface PendingQuestion {
+  requestId: number
+  question: string
+  options: string[]
+}
+
 export interface View {
   turns: TurnView[]
   running: boolean
   approval?: Approval
+  /** Shown once no approval is waiting. */
+  question?: PendingQuestion
   approvalsWaiting: number
   /** The todo list as the model last set it; empty when it keeps none. */
   todos: TodoItem[]
@@ -164,6 +173,7 @@ export interface Overlay {
   durations: Record<string, number>
   subs: Record<string, AgentEvent[]>
   approvals: Approval[]
+  questions: PendingQuestion[]
   running: boolean
   end?: { reason: TurnEndReason; turns: number }
 }
@@ -252,6 +262,11 @@ function makeRow(call: ToolCall, root: string): ToolRow {
       break
     }
     default:
+      if (call.name === 'ask_user') {
+        label = '提问'
+        code = str(args.question)
+        break
+      }
       if (call.name === 'fetch') {
         label = '访问'
         code = str(args.url)
@@ -901,6 +916,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
     running: live.running,
     ...(approval ? { approval } : {}),
     approvalsWaiting: live.approvals.length,
+    ...(live.questions[0] ? { question: live.questions[0] } : {}),
     todos,
     files,
     commands: last ? last.commands : [],

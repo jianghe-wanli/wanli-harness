@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import {
+  createAskUserTool,
   createMemoryStore,
   type App,
   type AppOptions,
@@ -10,7 +11,7 @@ import {
 import { DEFAULT_CONFIG, resolvePaths, type Config } from '../core/config.ts'
 import { HarnessError } from '../core/errors.ts'
 import { runTurn } from '../core/loop.ts'
-import type { ProtocolError } from '../core/protocol.ts'
+import type { ClientCapabilities, ProtocolError } from '../core/protocol.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from '../core/tool.ts'
 import type {
   ChatRequest,
@@ -186,6 +187,12 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
             return { content: 'written' }
           },
         }),
+        createAskUserTool({
+          ...(options.questioner !== undefined ? { questioner: options.questioner } : {}),
+          ...(options.noQuestionerReason !== undefined
+            ? { unavailable: options.noQuestionerReason }
+            : {}),
+        }),
       ])
       const model = {
         id: llm.id,
@@ -277,7 +284,7 @@ export interface Harness {
   /** Resolves with the first line, already written or still to come, that matches. */
   waitFor(match: (line: Line) => boolean): Promise<Line>
   /** initialize, then session/open with a new session. */
-  start(): Promise<void>
+  start(capabilities?: ClientCapabilities): Promise<void>
   /** Ends stdin. */
   disconnect(): void
   signal(signal: ServeSignal): void
@@ -363,10 +370,11 @@ export function startServer(world: FakeWorld, argv: string[] = [], cwd = CWD): H
       }
       throw new Error(`${method} did not fail`)
     },
-    async start() {
+    async start(capabilities) {
       await harness.request('initialize', {
         protocolVersion: 1,
         client: { name: 'test', version: '0' },
+        ...(capabilities !== undefined ? { capabilities } : {}),
       })
       await harness.request('session/open', {})
     },

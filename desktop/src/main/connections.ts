@@ -21,6 +21,7 @@ import type { StartInput, StartedHarness } from './launcher.ts'
 import { ProtocolClient, ProtocolRequestError } from './protocol-client.ts'
 import {
   checkApprovalAnswer,
+  checkQuestionAnswer,
   checkConnectInput,
   checkMemoryRequest,
   checkId,
@@ -64,6 +65,8 @@ interface Entry {
   client: ProtocolClient
   /** Ids of `approval/ask` requests that have no answer yet. */
   asks: Set<number>
+  /** Ids of `question/ask` requests that have no answer yet. Never mixed with `asks`: an answer to a question approves nothing. */
+  questions: Set<number>
   /** Messages kept back until the renderer knows the connection id. */
   held: ConnectionMessage[] | undefined
 }
@@ -87,7 +90,14 @@ export class ConnectionManager {
   async connect(input: unknown): Promise<Connection> {
     const { projectId, sessionId, mode } = checkConnectInput(input)
     const id = randomUUID()
-    const entry: Entry = { id, projectId, client: undefined as never, asks: new Set(), held: [] }
+    const entry: Entry = {
+      id,
+      projectId,
+      client: undefined as never,
+      asks: new Set(),
+      questions: new Set(),
+      held: [],
+    }
     const { client, info, engine, distro } = await this.#start(projectId, mode, entry)
     entry.client = client
     try {
@@ -135,6 +145,16 @@ export class ConnectionManager {
     // Also refuses a second answer and one for a request the server cancelled.
     if (!entry.asks.delete(id)) {
       throw new DesktopError('unknown_request', '这个批准请求已经处理过或已被取消。')
+    }
+    entry.client.respond(id, answer)
+  }
+
+  answerQuestion(connectionId: unknown, requestId: unknown, result: unknown): void {
+    const entry = this.#entry(connectionId)
+    const id = checkRequestId(requestId)
+    const answer = checkQuestionAnswer(result)
+    if (!entry.questions.delete(id)) {
+      throw new DesktopError('unknown_request', '这个问题已经回答过或已被取消。')
     }
     entry.client.respond(id, answer)
   }
@@ -261,6 +281,17 @@ export class ConnectionManager {
           if (entry !== undefined) this.#onNotification(entry, method, params)
         },
         onRequest: (id, method, params) => {
+          if (entry !== undefined && method === 'question/ask' && isQuestion(params)) {
+            entry.questions.add(id)
+            this.#emit(entry, {
+              kind: 'request',
+              connectionId: entry.id,
+              requestId: id,
+              method: 'question/ask',
+              params,
+            })
+            return
+          }
           if (entry === undefined || method !== 'approval/ask' || !isAsk(params)) {
             client.respondError(id, 'unknown_method', `The interface does not handle "${method}".`)
             return
@@ -278,6 +309,7 @@ export class ConnectionManager {
           this.#transient.delete(client)
           if (entry === undefined || !this.#entries.delete(entry.id)) return
           entry.asks.clear()
+          entry.questions.clear()
           this.#emit(entry, {
             kind: 'closed',
             connectionId: entry.id,
@@ -300,6 +332,7 @@ export class ConnectionManager {
         {
           protocolVersion: VERSION,
           client: { name: 'wanli-desktop', version: this.#options.clientVersion },
+          capabilities: { questions: true },
         } satisfies ClientMethods['initialize']['params'],
         this.#timeouts.startMs,
       )
@@ -347,6 +380,15 @@ export class ConnectionManager {
           method,
           params: { id: params.id },
         })
+      case 'question/cancelled':
+        if (typeof params.id !== 'number') return
+        entry.questions.delete(params.id)
+        return this.#emit(entry, {
+          kind: 'notification',
+          connectionId,
+          method,
+          params: { id: params.id },
+        })
       default:
       // A notification of a newer protocol: nothing the renderer could do with it.
     }
@@ -372,6 +414,17 @@ export class ConnectionManager {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isQuestion(params: unknown): params is ServerMethods['question/ask']['params'] {
+  return (
+    isRecord(params) &&
+    typeof params.question === 'string' &&
+    (params.options === undefined ||
+      (Array.isArray(params.options) &&
+        params.options.every((each) => typeof each === 'string'))) &&
+    (params.toolCallId === undefined || typeof params.toolCallId === 'string')
+  )
 }
 
 function isAsk(params: unknown): params is ServerMethods['approval/ask']['params'] {

@@ -565,6 +565,25 @@ button.row:hover {
   overflow-wrap: anywhere;
   user-select: text;
 }
+.question-o {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 16px 10px 43px;
+}
+.question-o .btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.question-o kbd {
+  margin: 0 6px 0 0;
+}
+.question .ask-more {
+  font-family: inherit;
+  font-size: 13px;
+}
 input.ask-in {
   display: block;
   width: calc(100% - 32px);
