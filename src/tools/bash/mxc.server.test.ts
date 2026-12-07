@@ -100,7 +100,7 @@ function setup(sdk: MxcSdk, acknowledged = true) {
     projectRoot: project,
     home,
     userHome: dir('wanli-user-'),
-    env: {},
+    env: { LOCALAPPDATA: join(project, 'appdata') },
     hiddenEnv: ['WANLI_KEY'],
     mxc: {
       load: () => Promise.resolve(sdk),
@@ -109,12 +109,20 @@ function setup(sdk: MxcSdk, acknowledged = true) {
       tmpDir: dir('wanli-mxc-test-'),
     },
   })
-  const start = (command: string, sandbox: Partial<McpSandboxConfig> = {}, args: string[] = []) =>
+  const start = (
+    command: string,
+    sandbox: Partial<McpSandboxConfig> = {},
+    args: string[] = [],
+    path?: string,
+  ) =>
     launch({
       name: 'files',
       command,
       args,
-      env: { LOCALAPPDATA: join(project, 'appdata') },
+      env: {
+        LOCALAPPDATA: join(project, 'appdata'),
+        ...(path !== undefined ? { PATH: path } : {}),
+      },
       cwd: project,
       sandbox: { ...defaultMcpSandbox(), ...sandbox },
     })
@@ -174,6 +182,33 @@ describe('a server started in the native sandbox', () => {
     const request = sdk.servers[0] as MxcRequest
     expect(request.filesystem.readwritePaths).toEqual(expect.arrayContaining([project, extra]))
     expect(request.network.egress.default).toBe('allow')
+  })
+
+  it('leaves a program inside a writable project writable around it', async () => {
+    const sdk = fakeSdk()
+    const { project, start } = setup(sdk)
+    mkdirSync(join(project, 'bin'))
+    writeFileSync(join(project, 'bin', 'server.exe'), '')
+
+    confined(await start(join(project, 'bin', 'server.exe'), { projectWritable: true })).kill()
+
+    const request = sdk.servers[0] as MxcRequest
+    expect(request.filesystem.readwritePaths).toContain(project)
+    expect(request.filesystem.readonlyPaths).not.toContain(join(project, 'bin'))
+  })
+
+  it('finds a bare name in the first directory of PATH that has it, whatever its extension', async () => {
+    const sdk = fakeSdk()
+    const { start } = setup(sdk)
+    const first = dir('wanli-first-')
+    const later = dir('wanli-later-')
+    // PATHEXT tries .COM before .EXE; the directory still decides.
+    writeFileSync(join(first, 'server.EXE'), '')
+    writeFileSync(join(later, 'server.COM'), '')
+
+    confined(await start('server', {}, [], `${first};${later}`)).kill()
+
+    expect((sdk.servers[0] as MxcRequest).command).toBe(join(first, 'server.EXE'))
   })
 
   it('says how the container ended when the server exits by itself', async () => {

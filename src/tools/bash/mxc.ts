@@ -1104,12 +1104,17 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
       try {
         const dir = dirname(program.file)
         const isSystem = systemDirs().some((system) => isPathUnder(dir, resolveNative(system)))
+        // A read-only grant of its own would win over the writable one the directory lies in.
+        const { layout } = request
+        const granted = [layout.projectRoot, ...layout.sandbox.writableRoots].some((root) =>
+          isPathUnder(dir, resolveNative(root)),
+        )
         const prepared = prepare(
           { ...request, env: command.env },
           cwd,
           session,
           0,
-          isSystem ? [] : [dir],
+          isSystem || granted ? [] : [dir],
         )
         if (!prepared.ok) return prepared
         const { timeoutMs: _none, ...unlimited } = prepared.request
@@ -1209,10 +1214,13 @@ function findProgram(
   const extensions = ['', ...(value('PATHEXT') ?? '.COM;.EXE;.BAT;.CMD').split(';')]
   const candidates = (base: string): string | undefined =>
     extensions.map((ext) => base + ext).find((file) => entryKind(file) === 'file')
+  // Directory by directory, as Windows searches: an earlier directory wins over an earlier extension.
   const found = /[\\/]/.test(name)
     ? candidates(resolve(cwd, name))
-    : extensions
-        .map((ext) => findOnPath(name + ext, value('PATH')))
+    : (value('PATH') ?? '')
+        .split(';')
+        .filter((dir) => dir !== '' && isAbsolute(dir))
+        .map((dir) => candidates(join(dir, name)))
         .find((file) => file !== undefined)
   if (found === undefined) return refuse(`the program "${name}" was not found`)
   if (!DIRECT_PROGRAM.test(found)) {
