@@ -107,7 +107,7 @@ describe('/undo', () => {
   it('is listed in /help and in --help', async () => {
     const t = cli()
     expect(await t.run([], '/help\n/exit\n')).toBe(0)
-    expect(t.out()).toMatch(/\/undo\s+put the files back/)
+    expect(t.out()).toMatch(/\/undo\s+take back the file changes/)
     expect(t.out()).toMatch(/\/mcp\s+MCP servers/)
     expect(HELP_TEXT).toContain('/undo')
     expect(HELP_TEXT).toContain('/mcp')

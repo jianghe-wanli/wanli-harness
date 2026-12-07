@@ -47,6 +47,8 @@ export type Action =
       type: 'status'
       status: Pick<ServerInfo, 'mcp' | 'warnings'> & Partial<Pick<ServerInfo, 'sandbox'>>
     }
+  /** The user saved other prices; what the log says was used is priced again. */
+  | { type: 'pricing'; pricing: ServerInfo['pricing'] }
   | { type: 'error'; message: string | undefined }
   | { type: 'closed'; error?: string }
 
@@ -260,6 +262,8 @@ function fold(state: SessionState, action: Action): Partial<SessionState> {
       return { approvals: state.approvals.filter((a) => a.requestId !== action.requestId) }
     case 'status':
       return { info: { ...state.info, ...action.status } }
+    case 'pricing':
+      return { info: { ...state.info, pricing: action.pricing } }
     case 'error':
       return { error: action.message }
     case 'closed':

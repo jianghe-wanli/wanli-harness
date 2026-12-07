@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp, type AppOptions } from './app.ts'
 import { loadConfig } from './core/config.ts'
+import { startFakeServer, stream, type FakeServer } from './llm/testing.ts'
 import { ScriptedLLM, staticApprover, type ScriptedStep } from './testing/fakes.ts'
 
 const FAKE_MCP_SERVER = fileURLToPath(new URL('./mcp/testing.ts', import.meta.url))
@@ -105,6 +106,55 @@ describe('undo', () => {
       role: 'user',
       content: expect.stringContaining('a.txt'),
     })
+    await session.close()
+    await app.close()
+  })
+
+  /** A model that reads `a.txt` and overwrites it with `content`. */
+  const rewriteTo = (content: string): ScriptedStep[] => [
+    { toolCalls: [{ id: 'call-1', name: 'read', arguments: JSON.stringify({ path: 'a.txt' }) }] },
+    {
+      toolCalls: [
+        { id: 'call-2', name: 'write', arguments: JSON.stringify({ path: 'a.txt', content }) },
+      ],
+    },
+    { text: 'done' },
+  ]
+
+  it('keeps what somebody changed in the same file after the turn', async () => {
+    await writeFile(join(project, 'a.txt'), 'one\ntwo\nthree\nfour\n')
+    const app = await createApp(options(rewriteTo('one\nTURN\nthree\nfour\n')))
+    const session = await app.newSession()
+    await app.run(session, 'change a.txt')
+    await writeFile(join(project, 'a.txt'), 'one\nTURN\nthree\nfour\nlater\n')
+
+    expect(await app.undo(session)).toEqual({ files: ['a.txt'] })
+
+    expect(await readFile(join(project, 'a.txt'), 'utf8')).toBe('one\ntwo\nthree\nfour\nlater\n')
+    expect(session.messages().at(-1)?.content).toContain('since then were kept')
+    await session.close()
+    await app.close()
+  })
+
+  it('refuses, changing and logging nothing, when a later change does not merge', async () => {
+    await writeFile(join(project, 'a.txt'), 'one\ntwo\nthree\n')
+    const app = await createApp(options(rewriteTo('one\nTURN\nthree\n')))
+    const session = await app.newSession()
+    await app.run(session, 'change a.txt')
+    await writeFile(join(project, 'a.txt'), 'one\nLATER\nthree\n')
+    const logged = session.events().length
+
+    await expect(app.undo(session)).rejects.toMatchObject({
+      code: 'checkpoint_failed',
+      message: expect.stringContaining('a.txt'),
+    })
+
+    expect(await readFile(join(project, 'a.txt'), 'utf8')).toBe('one\nLATER\nthree\n')
+    expect(session.events()).toHaveLength(logged)
+    // The turn can still be undone once the file is as the turn left it.
+    await writeFile(join(project, 'a.txt'), 'one\nTURN\nthree\n')
+    expect(await app.undo(session)).toEqual({ files: ['a.txt'] })
+    expect(await readFile(join(project, 'a.txt'), 'utf8')).toBe('one\ntwo\nthree\n')
     await session.close()
     await app.close()
   })
@@ -328,6 +378,77 @@ describe('MCP servers', () => {
       }),
     )
   }
+
+  it('hides the key variables of every built-in provider and the configured one from bash and MCP servers', async () => {
+    await writeFile(
+      join(root, 'home', 'config.yaml'),
+      JSON.stringify({
+        provider: { api: 'anthropic', apiKeyEnv: 'MY_MODEL_KEY' },
+        mcp: {
+          servers: {
+            fake: {
+              command: process.execPath,
+              args: [FAKE_MCP_SERVER, JSON.stringify({ pages: page('env') })],
+            },
+          },
+        },
+      }),
+    )
+    const names = [
+      'DEEPSEEK_API_KEY',
+      'ANTHROPIC_API_KEY',
+      'GEMINI_API_KEY',
+      'MY_MODEL_KEY',
+      'OTHER',
+    ]
+    for (const name of names) env[name] = `value-of-${name}`
+    const app = await createApp(
+      options([
+        {
+          toolCalls: [
+            ...names.map((name) => ({
+              id: `mcp-${name}`,
+              name: 'mcp__fake__env',
+              arguments: JSON.stringify({ name }),
+            })),
+            // The Windows shell is PowerShell; the variable syntax below is for bash.
+            ...(process.platform === 'win32'
+              ? []
+              : [
+                  {
+                    id: 'bash',
+                    name: 'bash',
+                    arguments: JSON.stringify({
+                      command: names.map((name) => `echo "${name}=[$${name}]"`).join('; '),
+                    }),
+                  },
+                ]),
+          ],
+        },
+        { text: 'done' },
+      ]),
+    )
+    const session = await app.newSession()
+    await app.run(session, 'show the environment')
+
+    const results = session
+      .messages()
+      .filter((message) => message.role === 'tool')
+      .map((message) => String(message.content))
+    expect(results.slice(0, 5)).toEqual([
+      '(unset)',
+      '(unset)',
+      '(unset)',
+      '(unset)',
+      'value-of-OTHER',
+    ])
+    if (process.platform !== 'win32') {
+      for (const name of names.slice(0, 4)) expect(results[5]).toContain(`${name}=[]`)
+      expect(results[5]).toContain('OTHER=[value-of-OTHER]')
+    }
+    await session.close()
+    await app.close()
+  })
 
   it('keeps the tools, the warnings and the session log in step with a server that comes back changed', async () => {
     await configure({ pagesByStart: [page('crash', 'cwd'), page('crash', 'echo')] })
@@ -858,5 +979,127 @@ describe('a subagent in a git worktree', () => {
     expect(git(['show', '--stat', '--format=', branch])).toContain('made.txt')
     await session.close()
     await app.close()
+  })
+})
+
+describe('thinking signatures', () => {
+  let server: FakeServer | undefined
+
+  afterEach(async () => {
+    await server?.close()
+    server = undefined
+  })
+
+  const sse = (events: unknown[]): string =>
+    events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')
+
+  /** Runs a tool-calling turn, then a second turn in a new app that reopened the session from its log. */
+  async function resumed(api: string, model: string, turns: string[]): Promise<any[]> {
+    server = await startFakeServer(turns.map((turn) => stream([turn])))
+    await writeFile(join(project, 'a.txt'), 'A\n')
+    await writeFile(
+      join(root, 'home', 'config.yaml'),
+      JSON.stringify({
+        provider: { api, model, baseUrl: server.url, apiKeyEnv: 'TEST_MODEL_KEY', thinking: 'low' },
+      }),
+    )
+    const appOptions: AppOptions = {
+      cwd: project,
+      env: { ...env, TEST_MODEL_KEY: 'test-key-0123456789' },
+      approver: staticApprover({ decision: 'deny' }),
+      overrides: { permissions: { mode: 'yolo' }, sandbox: { mode: 'off' } },
+    }
+    const first = await createApp(appOptions)
+    const session = await first.newSession()
+    await first.run(session, 'read a.txt')
+    await session.close()
+    await first.close()
+
+    const second = await createApp(appOptions)
+    const reopened = await second.sessions.open(session.meta.id)
+    await second.run(reopened, 'again')
+    await reopened.close()
+    await second.close()
+    return server.requests.map((request) => request.body)
+  }
+
+  it('an Anthropic session resumed from its log sends the same thinking blocks', async () => {
+    const event = (type: string, rest: object) => ({ type, ...rest })
+    const text = (value: string) =>
+      sse([
+        event('message_start', { message: { usage: { input_tokens: 1, output_tokens: 1 } } }),
+        event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+        event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: value } }),
+        event('content_block_stop', { index: 0 }),
+        event('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }),
+        event('message_stop', {}),
+      ])
+    const toolTurn = sse([
+      event('message_start', { message: { usage: { input_tokens: 1, output_tokens: 1 } } }),
+      event('content_block_start', {
+        index: 0,
+        content_block: { type: 'thinking', thinking: '', signature: '' },
+      }),
+      event('content_block_delta', {
+        index: 0,
+        delta: { type: 'thinking_delta', thinking: 'Look.' },
+      }),
+      event('content_block_delta', {
+        index: 0,
+        delta: { type: 'signature_delta', signature: 'SIG-1' },
+      }),
+      event('content_block_stop', { index: 0 }),
+      event('content_block_start', {
+        index: 1,
+        content_block: { type: 'tool_use', id: 'toolu_1', name: 'read', input: {} },
+      }),
+      event('content_block_delta', {
+        index: 1,
+        delta: { type: 'input_json_delta', partial_json: '{"path":"a.txt"}' },
+      }),
+      event('content_block_stop', { index: 1 }),
+      event('message_delta', { delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 1 } }),
+      event('message_stop', {}),
+    ])
+
+    const bodies = await resumed('anthropic', 'claude-test', [toolTurn, text('done'), text('ok')])
+
+    const turn = (body: any) =>
+      body.messages.find((message: any) => message.role === 'assistant').content
+    expect(turn(bodies[2])).toEqual([
+      { type: 'thinking', thinking: 'Look.', signature: 'SIG-1' },
+      { type: 'tool_use', id: 'toolu_1', name: 'read', input: { path: 'a.txt' } },
+    ])
+    expect(turn(bodies[2])).toEqual(turn(bodies[1]))
+  })
+
+  it('a Gemini session resumed from its log sends the same thought signatures', async () => {
+    const chunk = (parts: unknown[]) => ({
+      candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP', index: 0 }],
+      usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+    })
+    const toolTurn = sse([
+      chunk([
+        {
+          functionCall: { id: 'fc_1', name: 'read', args: { path: 'a.txt' } },
+          thoughtSignature: 'SIG-1',
+        },
+      ]),
+    ])
+
+    const bodies = await resumed('gemini', 'gemini-3-test', [
+      toolTurn,
+      sse([chunk([{ text: 'done' }])]),
+      sse([chunk([{ text: 'ok' }])]),
+    ])
+
+    const turn = (body: any) => body.contents.find((content: any) => content.role === 'model').parts
+    expect(turn(bodies[2])).toEqual([
+      {
+        functionCall: { id: 'fc_1', name: 'read', args: { path: 'a.txt' } },
+        thoughtSignature: 'SIG-1',
+      },
+    ])
+    expect(turn(bodies[2])).toEqual(turn(bodies[1]))
   })
 })

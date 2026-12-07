@@ -10,6 +10,7 @@ import {
 import { HarnessError } from './core/errors.ts'
 import {
   loadConfig,
+  PROVIDER_API_DEFAULTS,
   resolvePaths,
   type Config,
   type ConfigOverrides,
@@ -104,8 +105,9 @@ export interface App {
   compact(session: Session, signal?: AbortSignal): Promise<boolean>
   sandboxStatus(): Promise<SandboxStatus>
   /**
-   * Puts the workspace files back as they were before the latest turn not yet
-   * undone, and tells the model so in the session. Resolves `undefined` when
+   * Takes back the file changes of the latest turn not yet undone, keeping
+   * what was changed in the same files since, and tells the model so in the
+   * session. Throws, with no file changed, when the two do not merge. Resolves `undefined` when
    * there is no checkpoint to go back to. The conversation is not rewound.
    */
   undo(session: Session): Promise<UndoResult | undefined>
@@ -132,18 +134,25 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   const llm = options.llm ?? createProvider({ config: config.provider, env })
+  // Every built-in key variable, not only the active one: a key left set for another provider stays out of commands too.
+  const hiddenEnv = [
+    ...new Set([
+      config.provider.apiKeyEnv,
+      ...Object.values(PROVIDER_API_DEFAULTS).map((defaults) => defaults.apiKeyEnv),
+    ]),
+  ]
   const bashOptions: BashToolOptions = {
     bash: config.bash,
     sandbox: config.sandbox,
     projectRoot: paths.projectRoot,
     home: paths.home,
     env,
-    hiddenEnv: [config.provider.apiKeyEnv],
+    hiddenEnv,
   }
   const mcp = await connectMcp({
     config: config.mcp,
     env,
-    hiddenEnv: [config.provider.apiKeyEnv],
+    hiddenEnv,
     cwd: paths.projectRoot,
     client: { name: 'wanli-harness', version: options.version ?? '0.0.0' },
   })
@@ -172,7 +181,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const hooks = createHooks({
       config: config.hooks,
       env,
-      hiddenEnv: [config.provider.apiKeyEnv],
+      hiddenEnv,
       projectRoot: paths.projectRoot,
     })
     const webTools = createWebTools({
@@ -254,7 +263,7 @@ export async function createApp(options: AppOptions): Promise<App> {
               dir: join(`${paths.home}-worktrees`, basename(paths.projectStateDir)),
               home: paths.home,
               env,
-              hiddenEnv: [config.provider.apiKeyEnv],
+              hiddenEnv,
               // The same tools, rules and sandbox as the main agent, with the worktree as the project.
               scope: async (root, gitDir) => {
                 // The worktree is the project here, so nothing else guards the repository's hooks and config.
@@ -264,7 +273,7 @@ export async function createApp(options: AppOptions): Promise<App> {
                 const scopedHooks = createHooks({
                   config: config.hooks,
                   env,
-                  hiddenEnv: [config.provider.apiKeyEnv],
+                  hiddenEnv,
                   projectRoot: root,
                 })
                 return {
@@ -365,8 +374,8 @@ export async function createApp(options: AppOptions): Promise<App> {
             message: {
               role: 'user',
               content: [
-                'The user undid the file changes of your last turn: the files it changed are back as they were before it.',
-                `Files put back: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
+                'The user undid the file changes of your last turn: what it changed in the files was taken back. Changes made to the same files since then were kept.',
+                `Files changed by the undo: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
                 'Read a file again before you edit it. Do not redo the changes unless asked.',
               ].join('\n'),
             },
