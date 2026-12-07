@@ -141,6 +141,8 @@ export async function createApp(options: AppOptions): Promise<App> {
       ...Object.values(PROVIDER_API_DEFAULTS).map((defaults) => defaults.apiKeyEnv),
     ]),
   ]
+  // One for all worktree runs: it rewrites its file of remembered answers as a whole.
+  let worktreeAsProject: Promise<PermissionEngine> | undefined
   const bashOptions: BashToolOptions = {
     bash: config.bash,
     sandbox: config.sandbox,
@@ -293,18 +295,25 @@ export async function createApp(options: AppOptions): Promise<App> {
                     ...webTools,
                     ...mcpTools.values(),
                   ]),
+                  // Files of their own for remembered answers: an approval given for a worktree
+                  // must not allow the same thing in the workspace.
                   permissions: await createPermissionEngine({
-                    config: {
-                      ...config.permissions,
-                      rules: config.permissions.rules.flatMap((rule) =>
-                        readdressed(rule, paths.projectRoot, root),
-                      ),
-                    },
+                    config: config.permissions,
                     projectRoot: root,
                     home: paths.home,
-                    rememberedRulesFile: join(paths.projectStateDir, 'permissions.yaml'),
+                    rememberedRulesFile: join(paths.projectStateDir, 'worktree-permissions.yaml'),
                     writableRoots,
                   }),
+                  asProject: await (worktreeAsProject ??= createPermissionEngine({
+                    config: config.permissions,
+                    projectRoot: paths.projectRoot,
+                    home: paths.home,
+                    rememberedRulesFile: join(
+                      paths.projectStateDir,
+                      'worktree-project-permissions.yaml',
+                    ),
+                    writableRoots: [],
+                  })),
                   createContext: () => createContextLoader({ projectRoot: root, home: paths.home }),
                 }
               },
@@ -437,35 +446,6 @@ export async function createApp(options: AppOptions): Promise<App> {
 }
 
 /** Whether one of the two directories is or holds the other, links followed. A path that cannot be read counts as overlapping. */
-/**
- * A rule and, where it names the project by its absolute path, the same rule for the worktree,
- * which is a copy of the project. The copy follows its rule at once, so the order of the rules holds.
- */
-function readdressed<R extends { match: string }>(rule: R, projectRoot: string, root: string): R[] {
-  const spellings = [projectRoot]
-  try {
-    spellings.push(realpathExisting(projectRoot))
-  } catch {
-    // Only the spelling given is known then.
-  }
-  const match = [...new Set(spellings)]
-    .sort((a, b) => b.length - a.length)
-    .reduce(
-      (text, spelling) =>
-        text
-          .split(spelling)
-          .map((piece, i, pieces) =>
-            // Only where the path ends there: `/work/app2` is not below `/work/app`.
-            i === pieces.length - 1
-              ? piece
-              : piece + (/^($|[\\/])/.test(pieces[i + 1] ?? '') ? root : spelling),
-          )
-          .join(''),
-      rule.match,
-    )
-  return match === rule.match ? [rule] : [rule, { ...rule, match }]
-}
-
 function overlaps(a: string, b: string): boolean {
   try {
     const [left, right] = [realpathExisting(a), realpathExisting(b)]

@@ -1191,12 +1191,11 @@ describe('a subagent in a git worktree', () => {
     expect(existsSync(join(base, 'worktrees'))).toBe(false)
   })
 
-  it.each([
-    ['ask', 'bash ran', 0],
-    ['deny', 'Permission denied', 0],
-  ] as const)(
-    'takes over what the engine of the project denies, not what it asks (%s)',
-    async (decision, outcome, questions) => {
+  it('takes over only a denial from the engine of the main agent', async () => {
+    for (const [decision, outcome] of [
+      ['ask', 'bash ran'],
+      ['deny', 'Permission denied'],
+    ] as const) {
       const permissions = new StaticPermissions(decision)
       const h = isolated([{ toolCalls: [call('bash')] }, { text: 'Done.' }], {
         permissions,
@@ -1216,10 +1215,60 @@ describe('a subagent in a git worktree', () => {
       await h.run(WORK)
 
       expect(JSON.stringify(h.llm.requests[1]?.messages)).toContain(outcome)
-      expect(h.approver.asked).toHaveLength(questions)
+      expect(h.approver.asked).toHaveLength(0)
       expect(permissions.evaluated).toMatchObject([{ kind: 'exec', command: 'npm test' }])
-    },
-  )
+    }
+  })
+
+  it('judges each request as in the project too, and records the answer of a person in both engines', async () => {
+    const answers: PermissionRequest[] = []
+    const asProject = new StaticPermissions((request) =>
+      answers.some((given) => JSON.stringify(given) === JSON.stringify(request))
+        ? { decision: 'allow', reason: 'remembered', answered: true }
+        : { decision: 'ask', reason: 'a rule of the project' },
+    )
+    asProject.remember = async (request) => {
+      answers.push(request)
+    }
+    const scopePermissions = new StaticPermissions('allow')
+    const main = new StaticPermissions('ask')
+    const asked: PermissionRequest[] = []
+    let root = ''
+    const h = isolated(
+      [{ toolCalls: [call('read')] }, { toolCalls: [call('read')] }, { text: 'Done.' }],
+      {
+        permissions: main,
+        approver: {
+          async ask(request) {
+            asked.push(request)
+            return { decision: 'allow', remember: 'session' }
+          },
+        },
+        scope: (worktreeRoot) => {
+          root = worktreeRoot
+          return {
+            tools: new ToolRegistry([
+              fakeTool('read', {
+                requests: () => [{ kind: 'read', tool: 'read', path: join(worktreeRoot, 'a.txt') }],
+              }),
+            ]),
+            permissions: scopePermissions,
+            asProject,
+            createContext: () => ({ ...noContext }),
+          }
+        },
+      },
+    )
+
+    await h.run(WORK)
+
+    const inWorktree = { kind: 'read', tool: 'read', path: join(root, 'a.txt') }
+    const inProject = { kind: 'read', tool: 'read', path: join(project, 'a.txt') }
+    expect(asked).toEqual([inWorktree])
+    expect(scopePermissions.remembered).toMatchObject([{ request: inWorktree, scope: 'session' }])
+    expect(answers).toEqual([inProject])
+    expect(main.remembered).toEqual([])
+  })
 
   it('says so when the subagent changed nothing', async () => {
     const h = isolated([{ text: 'Nothing to do.' }])

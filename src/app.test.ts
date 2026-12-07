@@ -869,6 +869,40 @@ describe('a subagent in a git worktree', () => {
     },
   )
 
+  it('keeps an approval remembered for a worktree out of the answers of the workspace', async () => {
+    await commit()
+    const command = { command: 'touch made.txt' }
+    const llm = new ScriptedLLM([
+      task('say hello'),
+      { toolCalls: [{ id: 'c1', name: 'bash', arguments: JSON.stringify(command) }] },
+      { text: 'child done' },
+      task('say hello again'),
+      { toolCalls: [{ id: 'c2', name: 'bash', arguments: JSON.stringify(command) }] },
+      { text: 'child done' },
+      { toolCalls: [{ id: 'c3', name: 'bash', arguments: JSON.stringify(command) }] },
+      { text: 'done' },
+    ])
+    const approver = staticApprover({ decision: 'allow', remember: 'project' })
+    const app = await createApp({
+      ...options([]),
+      overrides: { permissions: { mode: 'default' }, sandbox: { mode: 'off' } },
+      approver,
+      llm,
+    })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    // Once for the two worktrees, and again in the workspace.
+    expect(approver.asked).toMatchObject([
+      { kind: 'exec', command: 'touch made.txt' },
+      { kind: 'exec', command: 'touch made.txt' },
+    ])
+    expect(JSON.stringify(approver.asked[0])).toContain('home-worktrees')
+    expect(JSON.stringify(approver.asked[1])).not.toContain('home-worktrees')
+    await session.close()
+    await app.close()
+  })
+
   it.skipIf(process.platform === 'win32')(
     'tells hooks that the worktree is the project',
     async () => {

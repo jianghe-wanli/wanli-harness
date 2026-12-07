@@ -52,6 +52,11 @@ export interface TaskToolOptions {
 export interface WorktreeScope {
   tools: ToolRegistry
   permissions: PermissionEngine
+  /**
+   * An engine of the worktree runs alone that has the project itself as its project. Each request is also
+   * judged there as if it were made in the project, and a person's answers are recorded there too.
+   */
+  asProject?: PermissionEngine
   createContext(): ContextLoader
 }
 
@@ -244,6 +249,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
         tools: pickTools(scoped.tools, (name) => name !== TASK_TOOL_NAME),
         permissions: asInProject(
           scoped.permissions,
+          scoped.asProject,
           options.deps.permissions,
           worktree.root,
           host.projectRoot,
@@ -403,15 +409,21 @@ function worktreeNote(changes: WorktreeChanges, projectRoot: string): string {
   return `[${[...lines, ...changes.problems].join('\n')}]`
 }
 
+const STRICTNESS = { allow: 0, ask: 1, deny: 2 } as const
+
 /**
  * The engine of a worktree run. A file of the worktree is a copy of a file of
- * the project, so what the project's engine denies for the project's file is
- * denied for the copy too. Its questions are not taken over: the answers go to
- * the worktree's engine, which has the rules of the project for itself.
+ * the project, so the rules that hold for the project's file hold for the copy:
+ * each request is also judged as if it were made in the project, and the
+ * stricter verdict counts. `asProject` does that and takes the answers of a
+ * person as well, so that it asks once; it belongs to the worktree runs, so
+ * those answers allow nothing in the workspace. Of the main agent's engine,
+ * which cannot be given them, only a denial is taken over.
  */
 function asInProject(
   scoped: PermissionEngine,
-  project: PermissionEngine,
+  asProject: PermissionEngine | undefined,
+  main: PermissionEngine,
   root: string,
   projectRoot: string,
 ): PermissionEngine {
@@ -443,10 +455,24 @@ function asInProject(
       const verdict = scoped.evaluate(request, approved)
       const mirrored = inProject(request)
       if (mirrored === undefined || verdict.decision === 'deny') return verdict
-      const there = project.evaluate(mirrored)
-      return there.decision === 'deny' ? there : verdict
+      const denied = main.evaluate(mirrored)
+      if (denied.decision === 'deny') return denied
+      if (asProject === undefined) return verdict
+      const there = asProject.evaluate(
+        mirrored,
+        approved?.map((given) => inProject(given) ?? given),
+      )
+      if (STRICTNESS[there.decision] > STRICTNESS[verdict.decision]) return there
+      // Allowed by both: a person's answer counts whichever of the two holds it.
+      return there.answered === true && verdict.decision === 'allow'
+        ? { ...verdict, answered: true }
+        : verdict
     },
-    remember: (request, decision, scope) => scoped.remember(request, decision, scope),
+    async remember(request, decision, scope) {
+      await scoped.remember(request, decision, scope)
+      const mirrored = inProject(request)
+      if (mirrored !== undefined) await asProject?.remember(mirrored, decision, scope)
+    },
   }
 }
 
