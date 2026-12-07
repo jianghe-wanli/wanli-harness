@@ -716,6 +716,13 @@ export class ProtocolServer {
     this.#closing = true
     this.#activity?.controller.abort()
     for (const settle of [...this.#pending.values()]) settle(DENY)
+    // Not after the wait below: whoever asked for the shutdown may kill this process before it is over.
+    const app = this.#app
+    const stopping = Promise.allSettled(
+      (app?.background() ?? [])
+        .filter((each) => each.state === 'running')
+        .map((each) => app?.stopBackground(each.id)),
+    )
 
     // Requests in flight end on their own once aborted; start-up cannot be aborted and is waited for.
     let timer: NodeJS.Timeout | undefined
@@ -740,6 +747,7 @@ export class ProtocolServer {
         this.#options.log(`could not close the session: ${errorMessage(error)}`)
       }
     }
+    await stopping
     if (this.#app !== undefined) {
       try {
         await this.#app.close()

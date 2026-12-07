@@ -684,6 +684,26 @@ describe('shutdown', () => {
     expect(world.appClosed).toBe(1)
   })
 
+  it('stops the background commands as soon as it is told to shut down', async () => {
+    const background: BackgroundCommandStatus[] = [
+      {
+        id: 'bg-1',
+        sessionId: 's1',
+        command: 'npm run dev',
+        state: 'running',
+        startedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]
+    const world = fakeWorld({ steps: [hang], background })
+    const server = startServer(world)
+    await server.start()
+    void server.request('turn/run', { input: 'think' }).catch(() => undefined)
+    await server.waitFor((line) => line.method === 'session/appended')
+    server.signal('SIGTERM')
+    expect(background[0]?.state).toBe('stopped')
+    expect(await server.exit).toBe(143)
+  })
+
   it('exits with 130 on SIGINT and ignores input that arrives afterwards', async () => {
     const world = fakeWorld()
     const server = startServer(world)
