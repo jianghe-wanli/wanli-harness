@@ -39,17 +39,17 @@ src/testing/      测试用内存替身
 
 所有类型定义在 [`src/core/types.ts`](../src/core/types.ts)，配置在 [`src/core/config.ts`](../src/core/config.ts)。要点：
 
-| 契约                           | 实现方               | 说明                                                                                                |
-| ------------------------------ | -------------------- | --------------------------------------------------------------------------------------------------- |
-| `LLMProvider`                  | llm                  | 一次模型请求，流式增量经 `onDelta` 回调，返回完整消息和用量                                         |
-| `Tool`（用 `defineTool` 构造） | tools/fs、tools/bash | `parse` 校验参数 → `permissions` 声明将要访问什么 → `execute` 执行                                  |
-| `PermissionEngine`             | permissions          | 同步 `evaluate` 给出 allow/ask/deny；`remember` 记住用户回答                                        |
-| `Approver`                     | cli                  | 仅在 `ask` 时被调用，向用户要答复                                                                   |
-| `SessionStore` / `Session`     | session              | 追加式事件日志；`messages()` 必须等于 `projectMessages(events())`                                   |
-| `Compactor`                    | session              | `shouldCompact` 轻量判断；`compact` 追加一条 `compaction` 事件                                      |
-| `ContextLoader`                | context              | 生成系统提示；工具访问路径后按需返回嵌套的上下文文件                                                |
-| `AgentEvent`                   | cli 消费             | 循环向界面层发出的流式事件                                                                          |
-| `Checkpointer`                 | checkpoint           | `save` 记录工作区文件并返回快照 id；`restore` 恢复到某个快照；`revert` 只还原几段快照之间改过的文件 |
+| 契约                           | 实现方               | 说明                                                                                                                                  |
+| ------------------------------ | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `LLMProvider`                  | llm                  | 一次模型请求，流式增量经 `onDelta` 回调，返回完整消息和用量                                                                           |
+| `Tool`（用 `defineTool` 构造） | tools/fs、tools/bash | `parse` 校验参数 → `permissions` 声明将要访问什么 → `execute` 执行                                                                    |
+| `PermissionEngine`             | permissions          | 同步 `evaluate` 给出 allow/ask/deny；`remember` 记住用户回答                                                                          |
+| `Approver`                     | cli                  | 仅在 `ask` 时被调用，向用户要答复                                                                                                     |
+| `SessionStore` / `Session`     | session              | 追加式事件日志；`messages()` 必须等于 `projectMessages(events())`                                                                     |
+| `Compactor`                    | session              | `shouldCompact` 轻量判断；`compact` 追加一条 `compaction` 事件                                                                        |
+| `ContextLoader`                | context              | 生成系统提示；工具访问路径后按需返回嵌套的上下文文件                                                                                  |
+| `AgentEvent`                   | cli 消费             | 循环向界面层发出的流式事件                                                                                                            |
+| `Checkpointer`                 | checkpoint           | `save` 记录工作区文件并返回快照 id；`restore` 恢复到某个快照；`revert` 只撤回几段快照之间做的改动（之后别人对同一文件的修改合并保留） |
 
 ### 循环（`src/core/loop.ts`）
 
@@ -73,7 +73,7 @@ src/testing/      测试用内存替身
 
 并行：工具默认一个接一个执行。工具可以声明 `concurrent(args)`；一步里有两个以上调用、且每一个都声明可并行时，循环同时执行它们，否则整步顺序执行（参数无法解析、未知工具也算不可并行）。并行时权限判定、审批和检查点仍然逐个进行；结果按调用顺序写入日志和发出 `tool_end`，与完成先后无关。`ToolContext.toolCallId` 是所属调用的 id。目前只有 `task` 的 `explore` 声明可并行。
 
-撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。撤销只还原这个回合改过的文件（`undoSpans`）：从一个 `beforeTools: true` 的快照到日志里的下一个快照是一段，段内有差异的文件恢复成该段开始时的样子，其余文件不动，所以别的会话或用户在模型作答时、等审批时、回合之后做的改动不受影响。后面没有快照的一段（进程在工具执行中被杀，结果还没来得及记）算到当前工作区为止；进程在等审批时被杀则没有段，因为什么都没执行。旧版本写的日志里快照不带 `beforeTools`（回合开始那条没有这个字段即按旧规则处理）：每批调用从它的结果之前最后一个快照算到下一个快照，会把两批之间别人的改动也算进来。`App.undo` 调 `checkpointer.revert`、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被恢复了。只恢复文件，不回退对话。
+撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。撤销只还原这个回合改过的文件（`undoSpans`）：从一个 `beforeTools: true` 的快照到日志里的下一个快照是一段，段内的改动被撤回，其余文件不动，所以别的会话或用户在模型作答时、等审批时、回合之后做的改动不受影响；同一个文件在段之后又被改过时做三方合并（见 checkpoint 的 `revert`），合并不了就整个拒绝、什么都不改，也不追加 `restore` 事件，这个回合仍然可以再撤销。后面没有快照的一段（进程在工具执行中被杀，结果还没来得及记）算到当前工作区为止；进程在等审批时被杀则没有段，因为什么都没执行。旧版本写的日志里快照不带 `beforeTools`（回合开始那条没有这个字段即按旧规则处理）：每批调用从它的结果之前最后一个快照算到下一个快照，会把两批之间别人的改动也算进来。`App.undo` 调 `checkpointer.revert`、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被撤销改动了、之后的修改保留着。只恢复文件，不回退对话。
 
 工具列表：发给模型的工具列表是 `projectTools(session.events())`，即日志里 `tools` 事件（`added` 为新增或描述、schema 变了的工具的完整 spec，`removed` 为不再提供的工具名）依次作用的结果。每次模型请求之前，循环把它和 `deps.tools.specs()` 比较（`diffTools`），不一致就先追加一条 `tools` 事件再发请求；所以会话的第一次请求之前记下完整列表，之后只在列表变化（MCP 重连、`list_changed`、恢复会话时配置变了）时记差异。任何一次请求带的工具列表都能从它之前的日志重建。`tools` 事件不产生消息，压缩不影响它。
 
@@ -124,6 +124,10 @@ src/testing/      测试用内存替身
 - 相对路径按 `ctx.cwd` 解析，支持 `~`。`permissions()` 返回的路径必须是绝对路径，并解析已存在部分的符号链接（防止经符号链接逃出项目被权限引擎漏判）。
 - 输出自行截断并说明如何取得剩余内容；错误信息告诉模型下一步怎么做。
 - 写入要原子（临时文件 + rename），保留文件权限位、换行风格（CRLF）和 BOM。
+- 检查和打开之间不留空子（#123）：`execute` 解析出真实路径并确认已获授权之后，路径上任何一段都可能被换成符号链接。`read`、`write`、`edit` 和 `grep` 的内置搜索都经 `handle.ts` 访问文件，发现被换就拒绝（“now leads to a different file…”），什么都不读不写。
+  - Linux（`anchored`）：用 `O_PATH | O_DIRECTORY | O_NOFOLLOW` 打开父目录，`readlink('/proc/self/fd/<fd>')` 必须等于已授权的真实目录（这说的是句柄本身，换路径骗不了它）；之后的 `lstat`、打开（`O_NOFOLLOW | O_NONBLOCK`）、建临时文件、`rename`、`unlink` 都走 `/proc/self/fd/<fd>/<名字>`，内容从文件句柄读。缺失的父目录逐级创建，每一级都相对上一级的句柄 `mkdir` 再打开。这条路上竞态是关死的。
+  - Windows、macOS、没有 procfs 的 Linux（`checked`）：Node 没有相对句柄的调用，Windows 上也没有 `O_NOFOLLOW`，只能缩小窗口：使用前和 `rename` 前重新确认目录仍解析为自身；读时先 `lstat` 拒绝链接，打开后要求句柄的身份（`fstat` 的 `dev`／`ino`）与 `lstat(path)` 一致，再从句柄读；写时对刚建好的空临时文件做同样的确认后才写内容，`rename` 后目标的身份必须是临时文件的身份，否则报错说明内容可能落在别处（无法撤销）。窗口没有消除。
+  - 不在此列：硬链接（身份相同）；`rg` 和 `git` 子进程自己打开文件；`glob`／`grep` 遍历目录时的列目录和读 `.gitignore`（只涉及文件名，结果仍逐个按路径过权限引擎）；`permissions()` 里为预览和“未读”提示做的读取（内容只有在哈希与本会话读过的内容一致时才会出现在预览里）。
 
 各工具：
 
@@ -289,7 +293,7 @@ src/testing/      测试用内存替身
 - `save()`：把工作区当前文件写成一个 tree（`git --git-dir=<storeDir> --work-tree=<projectRoot> add -A` + `write-tree`，或等价做法），返回 tree 的哈希作为快照 id。文件没变则 id 不变。遵守项目的 `.gitignore`；永不记录 `.git/`、`.wanli/`；超大文件（上限在实现里定）跳过并经 `onWarning` 报告一次。任何失败（没装 git、磁盘满）都 resolve `undefined` 并经 `onWarning` 报告一次，绝不 reject。
 - `restore(id)`：把工作区恢复成快照记录的样子，返回改动的相对路径：内容不同的文件写回，快照之后新建的（且未被忽略的）文件删除，快照里有而现在没有的文件恢复；保留权限位和符号链接。被忽略的文件、`.git/`、`.wanli/` 一概不动。未知 id 或失败抛 `HarnessError('checkpoint_failed')`。
 - 安全：工作区内容不可信。git 调用不得读取项目的 git 配置、钩子、属性过滤器（`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` 置空，影子目录自己的配置关掉 hooks、fsmonitor、过滤器），不得经符号链接写到项目之外；嵌套的 git 仓库（子模块或普通子目录里的 `.git`）要有明确且有测试的行为。git 子进程的环境不带模型 key。
-- `revert(spans)`：每段 `{ from, to }` 里有差异的文件恢复成第一个提到它的那段的 `from` 里的样子，其余文件不动；`to` 省略表示当前工作区。和 `restore` 一样拒绝毁掉未记录的文件，返回改动的相对路径。只写两段之间有差异的路径：别人在这期间改的其他文件不动；要还原的文件自己在这期间又被改了，或者回合之后有人在要还原的路径上建了文件或目录（挡住了位置），就报错且什么都不改。
+- `revert(spans)`：只撤回每段 `{ from, to }` 自己做的改动，其余文件不动；`to` 省略表示当前工作区。对段里改过的每个路径，记 `before` 为它在 `from` 里的样子、`after` 为它在 `to` 里的样子、`now` 为工作区里现在的样子：`now` 等于 `after`（之后没人动过）就恢复成 `before`；`now` 已经等于 `before` 就不动；三者都是普通文件而 `now` 和两者都不同，就按行做三方合并（`git merge-file`，基准 `after`，一侧 `now`，另一侧 `before`），合并干净就写入合并结果，可执行位同理。同一路径被多段改过时从最新一段往回逐段撤回。合并有冲突、文件是二进制、涉及符号链接、或者这个文件是段里新建/删除的而之后又被改了，都算冲突：只要有一个冲突就抛 `HarnessError('checkpoint_failed')`（列出冲突的文件和原因，说明怎么处理），一个文件都不写，工作区里也绝不写入冲突标记，没有「强行覆盖」的开关。合并在影子目录里的临时副本上做，和其他 git 调用一样不读项目的配置和 `.gitattributes`（合并驱动、过滤器都不生效），字节原样进出。和 `restore` 一样拒绝毁掉未记录的文件，返回改动的相对路径；计算期间文件又被改了，或者回合之后有人在要还原的路径上建了文件或目录（挡住了位置），也报错且什么都不改。
 - 并发的 `save`/`restore` 要串行化。影子目录按项目分开（调用方已按项目给出 `storeDir`），需要能长期使用（定期 `gc` 或说明增长方式）。
 - 测试：真实 git + 临时目录；覆盖新增/修改/删除/权限位/符号链接的往返、`.gitignore`、无 git 时降级、恶意 `.gitattributes`/钩子不被执行、不改动项目自己的 `.git`。
 
@@ -398,7 +402,7 @@ src/testing/      测试用内存替身
 
 - `src/core/paths.ts` 是各模块共用的路径原语。`pathProblem` 说明一个外来路径为什么必须拒绝；`pathKey`、`samePath`、`isPathUnder` 用于比较和做 map 的键（win32 上不分大小写、统一成 `/`）；`realpathExisting` 在 win32 上得到磁盘上的大小写并解开 8.3 短名（链接的处理见下）。POSIX 上这些函数不改变路径。
 - win32 上在工具边界和权限边界都拒绝：NUL、ADS、以点或空格结尾的路径段、设备命名空间（`\\.\`、`\\?\`、`\??\`）、保留设备名、盘符相对路径（`C:foo`）、没有盘符的根路径、一切 UNC／远程路径（`\\\\host\\share`、`//host/share`、`\\\\?\\UNC\\…`、`\\\\host@SSL\\…`）。访问 UNC 路径会让 Windows 向对方主机发起 SMB/WebDAV 连接并送出用户的 NTLM 凭据，所以权限引擎的路径函数对这类路径只做字面判断，绝不调用文件系统（`isNetworkPath`）；项目本身在 UNC 路径上时启动即拒绝，提示映射盘符或拷到本地。硬底线按 `/` 分隔、不分大小写匹配，`.GIT\config`、`GIT~1\config`、`C:\…\.git\config` 都命中。
-- 链接（#69）：win32 上 `realpathExisting` 不把整条路径交给系统去解析，而是逐段 `lstat`／`readlink` 自己跟随符号链接、junction 和挂载点，全部确认落在本地之后才调用 `realpathSync.native` 取磁盘上的大小写和长名。链接目标是网络路径时抛 `NetworkPathError`（`code: 'network_path'`，`target` 是它通向的共享路径，只当文本用）：文件工具在申请权限之前就拒绝，权限引擎在任何模式下 `deny`，都不会打开它。内核自己在审批之外读的文件同样处理（`leadsToNetwork`）：`AGENTS.md`、`SKILL.md` 跳过并给出警告，`.wanli/config.yaml` 报 `config_invalid`，遍历目录时不读这样的 `.gitignore`，找项目根时只看 `.git` 这一项本身。系统报告成网络路径而又对不上盘符的结果（比如没有盘符的卷）一律拒绝。检查和打开之间链接被换掉的竞态没有消除；ripgrep 和 git 自己读 `.gitignore` 等文件时不经过这层检查。
+- 链接（#69）：win32 上 `realpathExisting` 不把整条路径交给系统去解析，而是逐段 `lstat`／`readlink` 自己跟随符号链接、junction 和挂载点，全部确认落在本地之后才调用 `realpathSync.native` 取磁盘上的大小写和长名。链接目标是网络路径时抛 `NetworkPathError`（`code: 'network_path'`，`target` 是它通向的共享路径，只当文本用）：文件工具在申请权限之前就拒绝，权限引擎在任何模式下 `deny`，都不会打开它。内核自己在审批之外读的文件同样处理（`leadsToNetwork`）：`AGENTS.md`、`SKILL.md` 跳过并给出警告，`.wanli/config.yaml` 报 `config_invalid`，遍历目录时不读这样的 `.gitignore`，找项目根时只看 `.git` 这一项本身。系统报告成网络路径而又对不上盘符的结果（比如没有盘符的卷）一律拒绝。检查和打开之间链接被换掉的竞态在 win32 上只是缩小了（见 tools/fs，#123）：系统在打开时仍会跟随刚换上的链接，可能因此连到网络路径；ripgrep 和 git 自己读 `.gitignore` 等文件时不经过这层检查。
 - 映射的网络盘（`net use Z: \\host\share`）当作本地盘符对待：盘符是用户自己映射的，连接和凭据在映射时已经给出。`realpathSync.native` 会把 `Z:\dir` 报成 `\\host\share\dir`，`realpathExisting` 把它换回 `Z:\dir`，所以 `pathProblem` 里“映射一个盘符”的建议成立，项目也可以放在映射盘上。直接写 `\\host\share\…` 仍然拒绝。项目状态目录的 key 例外：它用 `volumePath`（系统对这个目录的叫法，映射盘上就是共享路径，只当文本用），所以盘符改映射到另一个共享时，原来记住的许可和检查点不会跟过去。
 - 文件身份：`pathKey` 对 win32 路径一律折叠大小写，而 NTFS 目录可以单独设成区分大小写（`fsutil file setCaseSensitiveInfo`，或由 WSL 创建），这时 `Notes.txt` 和 `notes.txt` 是两个文件。`fileIdentity` 取卷序列号加文件 ID（`stat` 的 `dev`／`ino`），`fileKey` 对存在的文件用它、对还不存在的文件退回 `pathKey`，`sameFile` 在两条路径 key 相同但都存在且身份不同时判为不同。`ReadTracker` 用 `fileKey`（每次调用现算：原子写会换文件 ID），记住的回答和 `stillAuthorised` 用 `sameFile`。`withPathLock`、会话 `cwd`、项目 key、上下文文件去重仍用 `pathKey`：它们折叠过头只会多串行化或多去重一次，不会放行什么。硬链接共用一个身份；ReFS 的 128 位文件 ID 被 Node 截成 64 位，理论上可能相撞，这时只是退回到与 `pathKey` 相同的判断。POSIX 上这些函数不碰文件系统，行为不变。
 - 原生 Windows 默认没有沙箱后端：bash 工具拒绝执行（fail closed），不退化成无沙箱，请在 WSL2 里运行。用户可以另行开启 MXC 原生后端（见「tools/bash（原生 Windows：MXC 后端）」）。hooks 需要 POSIX shell，在原生 Windows 上同样不可用。
@@ -417,7 +421,7 @@ src/testing/      测试用内存替身
 - `mcp/reconnect`：用户发起的 MCP 重连（`app.reconnectMcp(server?)`），可指定一个服务器，回重连之后的 `mcp` 状态和 `warnings`。只需要 `initialize`，回合进行中也可以发；服务器仍然连不上不算错误，体现在状态里。桌面端 MCP 列表里失败服务器的「重试」发的就是它，不再重启整个进程。
 - `background/stop`、`background/changed`（#124，增量，不提升协议版本）：`ServerInfo.background` 和 `status/get` 的 `background` 是模型启动的后台命令列表；列表变化时发 `background/changed`（整个列表）；`background/stop {id}` 是用户发起的停止，回 `stopped` 和新列表，只需要 `initialize`，回合进行中也可以发。
 - `skill/list`、`skill/expand`（#105）：界面列出可以当命令运行的 skill（名称、描述、`scope`、`SKILL.md` 路径、参数提示），以及把 `{ name, arguments? }` 展开成一回合的输入 `{ input, skill }`。和 `memory/*` 一样只需要 `initialize`、不需要打开会话，不往任何日志里写东西；`name` 只能是 skill 名（不是路径），未知字段拒绝。界面随后用 `turn/run` 把 `input` 原样发出去，所以模型看到的就是日志里的那条用户消息。这是协议的增量扩展，`PROTOCOL_VERSION` 不变；旧内核回 `unknown_method`，界面就不提供 skill 命令。
-- `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
+- `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败（包括某个回合的改动和之后的修改合并不了）时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
 - stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
 - 测试用 `src/testing` 的替身和内存流，覆盖每个方法、审批往返、中止、断开、坏输入。
 
@@ -461,7 +465,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
   3. 用和真实命令完全相同的策略在容器里跑一段检查脚本：node、git（宿主机上有的话）能启动；项目之外读不了、写不了；每个受保护路径及其大写写法改不了；`read-only` 模式下项目写不了；被隐藏的路径读不了；连不上宿主机 `127.0.0.1` 上临时开的监听（宿主机一侧也确认没有连接进来）；`hiddenEnv` 的变量和探测期间放进 harness 环境的一个哨兵变量在容器里都不存在。
   4. 再起一个容器，等它输出后杀掉，确认在限定时间内结束：中止和超时靠的就是这个。
   5. 探测可以被中止：`SandboxBackend.probe(request, signal)` 收到本回合的中止信号后杀掉正在跑的容器并马上返回。被中止的探测算拒绝，从不算通过（哪怕容器已经输出了全部结果），也不记成一次拒绝：bash 工具回报「检查沙箱时被中断，命令没有运行」，下一条命令重新探测。
-- 命令脚本：命令写进一个 `.ps1`，前面是 harness 的几行准备（按名字加载两个模块、UTF-8 输出），后面把最后一条语句的状态变成退出码。命令开头的 `using namespace` / `using module` / `using assembly` 语句（`leadingUsings`）原样挪到准备之前，因为 PowerShell 只接受它们出现在脚本最前面；权限分析对 `using` 语句仍然是「看不懂就问」。退出码：最后一条语句失败时，只有在程序设置 `$LASTEXITCODE` 之后没有新的错误记录时才用它（准备里给 `$LASTEXITCODE` 挂了一个记下当时最新错误的校验属性），否则是 1——先有程序失败、后有 cmdlet 失败时，报的是 1 而不是那个程序的退出码。
+- 命令脚本：命令写进一个 `.ps1`，前面是 harness 的几行准备（按名字加载两个模块、UTF-8 输出），后面把最后一条语句的状态变成退出码。命令开头的 `using namespace` / `using module` / `using assembly` 语句（`leadingUsings`）原样挪到准备之前，因为 PowerShell 只接受它们出现在脚本最前面；权限分析对 `using` 语句仍然是「看不懂就问」。这些开头的语句里指向文件的相对路径改写成以命令工作目录为准的绝对路径（`using module` 里带反斜杠的路径、`using assembly` 里带分隔符或以 `.dll`／`.exe` 结尾的相对路径（没有的是按名字找的已安装程序集）；只改脚本文件，不改给权限分析和日志看的命令原文）：PowerShell 5.1 按脚本文件所在目录找它们，而脚本是个临时文件。正斜杠写法、模块名、哈希表写法、带盘符或以分隔符开头的路径、含 `` ` `` 或 `$` 的路径不动。指到可读目录之外的路径照旧读不到。退出码：最后一条语句失败时，只有在程序设置 `$LASTEXITCODE` 之后没有新的错误记录时才用它（准备里给 `$LASTEXITCODE` 挂了一个记下当时最新错误的校验属性），否则是 1——先有程序失败、后有 cmdlet 失败时，报的是 1 而不是那个程序的退出码。
 - 中止和超时：`MxcProcess.kill()` 结束容器里的整棵进程树；另把略长于工具超时的 `timeoutMs` 交给 MXC 兜底。容器还在启动时（每个会话的第一个容器要几秒）中止不等它：先返回，等它启动出来立即杀掉。输出上限、截断和落盘与 Linux 相同（`OutputCollector`）。
 - 状态：`SandboxStatus.native` / 协议的 `SandboxInfo.native`（只在 harness 本身运行在 Windows 上时出现）给出 `requested`、`acknowledged`、`active`、未启用时的 `reason` 和 `fallback: 'wsl2'`，桌面端（#66）据此显示开关、告知和回退原因。CLI 启动信息在配置了 `mxc` 却没有确认时给出警告；`wanli native-sandbox status [--json]` 给出配置和确认状态。
 - 依赖：`@microsoft/mxc-sdk@1.1.0` 是可选的、只在 Windows 上用的依赖，**不写进 `package.json`**，只在要用原生模式的 Windows 上执行 `npm install --no-save @microsoft/mxc-sdk@1.1.0`（版本号在 `MXC_SDK_VERSION`）。原因：这个包自己没有声明 `os`，里面带着所有平台的二进制（解包 114 MB），列为 `optionalDependencies` 会让每个 Linux 安装和桌面端自带的运行环境都多出这些；列为可选 peer 依赖则 npm 会把它当作已满足，在本仓库里反而装不上。代码里用运行时拼出的模块名动态加载，类型自己声明（`MxcSdk`），没装时探测失败并给出安装命令。
@@ -507,8 +511,8 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - **会话锁只在同一台机器上能判断持有者是否还活着。** 锁文件记录的主机名不同，或无法判断时，一律当作仍被持有；网络文件系统上的行为没有测过。
 - **MCP 服务器不在沙箱里。** stdio 服务器是以你的身份在宿主机上启动的进程（环境里不带模型密钥），HTTP 服务器由 harness 进程直接访问；约束它们的只有 `mcp` 权限审批。服务器只能在用户级配置里添加。连接断开后不在后台重连，而是在下一次调用或用户执行 `/mcp`（桌面端点「重试」）时重连；连接断开时已经发出的调用不会重发，服务器可能已经执行过它。工具列表会在重连或服务器通知后变化，系统提示里的工具说明不随之更新。配置里直接写的 `env`、`headers` 值短于 8 个字符时不做脱敏（否则 `1`、`info` 这类值会把输出改得面目全非）；密钥请用 `${环境变量}` 引用，引用的值 3 个字符起就脱敏。
 - **快照不含被忽略的文件。** `.gitignore` 忽略的文件、`.git/`、`.wanli/`、超过 10 MB 或读不了的文件不记录也不恢复；空目录记录不了；权限位只保留可执行位。恢复会覆盖未记录内容时拒绝执行，不会强行覆盖。
-- **`/undo` 按文件还原，不做合并。** 被撤销的回合改过的文件会整个恢复成回合改它之前的样子，之后别人对同一个文件的修改也会被盖掉（撤销前的状态记在 `restore` 事件的 `before` 快照里）；别的会话在这个回合的工具调用运行期间改的文件也会算进来。
-- **回退（`/rewind`、`session/fork` 带 `restoreFiles`）是「撤销若干回合 + 分叉」，不是原子操作。** 撤销到一半失败时不会建新会话，已经撤销的回合和 `/undo` 做的一样记在原会话里。文件的恢复范围和限制同 `/undo`；新会话的对话里没有被回退的回合，原会话则被告知文件已恢复。
+- **`/undo` 的合并按行、不问人。** 被撤销的回合改过的文件，之后别人又改了同一个文件时做三方合并；改到了同样的行、文件是二进制或符号链接、或者文件是这个回合新建/删除的，就拒绝撤销并列出文件，由人自己处理后再撤销，没有逐个文件选择或强行覆盖的办法。合并干净不代表语义正确（撤销前的状态记在 `restore` 事件的 `before` 快照里）。别的会话在这个回合的工具调用运行期间改的内容会算作这个回合的改动。
+- **回退（`/rewind`、`session/fork` 带 `restoreFiles`）是「撤销若干回合 + 分叉」，不是原子操作。** 撤销到一半失败（例如较早的一个回合合并冲突）时不会建新会话，已经撤销的回合和 `/undo` 做的一样记在原会话里。文件的恢复范围和限制同 `/undo`；新会话的对话里没有被回退的回合，原会话则被告知文件已恢复。
 - **`fetch` 发出去的网址本身可以带数据。** 批准一个主机就是允许模型向它发任意路径和查询串的 GET；按主机记住之后不再逐个网址确认。不要对你不信任的主机选「总是允许」。`fetch` 由 harness 进程直接发起，不经过 bash 沙箱，`sandbox.allowedDomains` 管不到它（它有自己的地址底线和按主机的权限）。返回的网页内容是不可信输入，标注只是提醒模型，挡不住提示注入。
 - **`/undo` 不回退对话，也管不到工作区之外。** bash 命令在项目外造成的改动、MCP 工具造成的外部影响都不会被撤销。
 - **只有只读子 agent 并行。** 一步里的多个 `explore` 调用同时运行；`general` 子 agent 仍然一次一个，等工作树隔离。子 agent 用的是同一份价格表，模型不同时费用标为近似值。

@@ -1150,6 +1150,24 @@ describe('revert', () => {
     expect(ws.exists('b.txt')).toBe(false)
   })
 
+  it('refuses when a later file the turn also edited is in the way of files to put back', async () => {
+    ws.write('d/x.txt', 'x')
+    const checkpointer = ws.checkpointer()
+    const first = (await checkpointer.save()) as string
+    ws.remove('d')
+    const second = (await checkpointer.save()) as string
+    // Made by somebody else between two tool batches of the turn, then edited by the turn.
+    ws.write('d', 'theirs')
+    const third = (await checkpointer.save()) as string
+    ws.write('d', 'theirs, edited by the turn')
+
+    const error = await failure(checkpointer.revert([{ from: first, to: second }, { from: third }]))
+
+    expect(error.code).toBe('checkpoint_failed')
+    expect(error.message).toMatch(/d was made after the turn and is in the way/)
+    expect(ws.read('d')).toBe('theirs, edited by the turn')
+  })
+
   it('refuses, changing nothing, when a later file is in the way of one to put back', async () => {
     ws.write('a', 'file')
     ws.write('d/x.txt', 'x')
@@ -1241,5 +1259,207 @@ describe('revert', () => {
     const error = await failure(checkpointer.revert([{ from: 'f'.repeat(40) }]))
     expect(error.code).toBe('checkpoint_failed')
     expect(ws.read('a.txt')).toBe('two')
+  })
+})
+
+describe('revert of files changed since', () => {
+  const lines = (...items: string[]): string => items.map((item) => `${item}\n`).join('')
+
+  it('takes the span out of a file and keeps what was changed elsewhere in it since', async () => {
+    ws.write('a.txt', lines('one', 'two', 'three', 'four', 'five'))
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.write('a.txt', lines('one', 'TURN', 'three', 'four', 'five'))
+    const after = (await checkpointer.save()) as string
+    ws.write('a.txt', lines('one', 'TURN', 'three', 'four', 'five', 'later'))
+
+    expect(await checkpointer.revert([{ from: before, to: after }])).toEqual(['a.txt'])
+
+    expect(ws.read('a.txt')).toBe(lines('one', 'two', 'three', 'four', 'five', 'later'))
+  })
+
+  it('refuses, changing nothing, when the same lines were changed since', async () => {
+    ws.write('clash.txt', lines('one', 'two', 'three'))
+    ws.write('clean.txt', 'one')
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.write('clash.txt', lines('one', 'TURN', 'three'))
+    ws.write('clean.txt', 'two')
+    const after = (await checkpointer.save()) as string
+    ws.write('clash.txt', lines('one', 'LATER', 'three'))
+
+    const error = await failure(checkpointer.revert([{ from: before, to: after }]))
+
+    expect(error.code).toBe('checkpoint_failed')
+    expect(error.message).toMatch(/clash\.txt/)
+    expect(error.message).toMatch(/Nothing was changed/)
+    expect(error.message).not.toMatch(/clean\.txt/)
+    expect(ws.read('clash.txt')).toBe(lines('one', 'LATER', 'three'))
+    expect(ws.read('clean.txt')).toBe('two')
+    expect(readdirSync(ws.storeDir).filter((name) => name.startsWith('wanli-merge-'))).toEqual([])
+    // Once the file is as the span left it, the same revert goes through.
+    ws.write('clash.txt', lines('one', 'TURN', 'three'))
+    expect((await checkpointer.revert([{ from: before, to: after }])).sort()).toEqual([
+      'clash.txt',
+      'clean.txt',
+    ])
+    expect(ws.read('clash.txt')).toBe(lines('one', 'two', 'three'))
+  })
+
+  it('leaves a file alone that is already as it was before the span', async () => {
+    ws.write('a.txt', 'one')
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.write('a.txt', 'two')
+    const after = (await checkpointer.save()) as string
+    ws.write('a.txt', 'one')
+
+    expect(await checkpointer.revert([{ from: before, to: after }])).toEqual([])
+    expect(ws.read('a.txt')).toBe('one')
+  })
+
+  it('refuses to remove a file the span made once it was changed since', async () => {
+    const checkpointer = ws.checkpointer()
+    ws.write('keep.txt', 'keep')
+    const before = (await checkpointer.save()) as string
+    ws.write('made.txt', 'made')
+    const after = (await checkpointer.save()) as string
+    ws.write('made.txt', 'made, then worked on')
+
+    const error = await failure(checkpointer.revert([{ from: before, to: after }]))
+
+    expect(error.message).toMatch(/made\.txt \(the turn made it and it was changed since\)/)
+    expect(ws.read('made.txt')).toBe('made, then worked on')
+  })
+
+  it('refuses to bring back a file the span removed once another stands there', async () => {
+    ws.write('gone.txt', 'old')
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.remove('gone.txt')
+    const after = (await checkpointer.save()) as string
+    ws.write('gone.txt', 'somebody else made this')
+
+    const error = await failure(checkpointer.revert([{ from: before, to: after }]))
+
+    expect(error.message).toMatch(/gone\.txt/)
+    expect(ws.read('gone.txt')).toBe('somebody else made this')
+  })
+
+  it('refuses when a file the span changed was removed since', async () => {
+    ws.write('a.txt', 'one')
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.write('a.txt', 'two')
+    const after = (await checkpointer.save()) as string
+    ws.remove('a.txt')
+
+    const error = await failure(checkpointer.revert([{ from: before, to: after }]))
+
+    expect(error.message).toMatch(/a\.txt \(the turn changed it and it was removed since\)/)
+    expect(ws.exists('a.txt')).toBe(false)
+  })
+
+  it('refuses a file that is not text and was changed since', async () => {
+    const bytes = (last: number): Buffer => Buffer.from([0, 1, 2, 0, 255, last])
+    writeFileSync(join(ws.root, 'data.bin'), bytes(1))
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    writeFileSync(join(ws.root, 'data.bin'), bytes(2))
+    const after = (await checkpointer.save()) as string
+    writeFileSync(join(ws.root, 'data.bin'), bytes(3))
+
+    const error = await failure(checkpointer.revert([{ from: before, to: after }]))
+
+    expect(error.message).toMatch(/data\.bin/)
+    expect(readFileSync(join(ws.root, 'data.bin'))).toEqual(bytes(3))
+  })
+
+  it('keeps bytes as they are when merging: line endings and text that is not UTF-8', async () => {
+    const text = (second: string, tail = ''): Buffer =>
+      Buffer.from(`caf\xe9\r\n${second}\r\nthree\r\nfour\r\n${tail}`, 'latin1')
+    writeFileSync(join(ws.root, 'a.txt'), text('two'))
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    writeFileSync(join(ws.root, 'a.txt'), text('TURN'))
+    const after = (await checkpointer.save()) as string
+    writeFileSync(join(ws.root, 'a.txt'), text('TURN', 'later\xff\r\n'))
+
+    await checkpointer.revert([{ from: before, to: after }])
+
+    expect(readFileSync(join(ws.root, 'a.txt'))).toEqual(text('two', 'later\xff\r\n'))
+  })
+
+  it('takes several spans out of one file, and keeps what was changed between them', async () => {
+    ws.write('a.txt', lines('1', '2', '3', '4', '5', '6', '7', '8', '9'))
+    const checkpointer = ws.checkpointer()
+    const s1 = (await checkpointer.save()) as string
+    ws.write('a.txt', lines('FIRST', '2', '3', '4', '5', '6', '7', '8', '9'))
+    const s2 = (await checkpointer.save()) as string
+    // Somebody else, while the model was answering.
+    ws.write('a.txt', lines('FIRST', '2', '3', '4', 'between', '6', '7', '8', '9'))
+    const s3 = (await checkpointer.save()) as string
+    ws.write('a.txt', lines('FIRST', '2', '3', '4', 'between', '6', '7', '8', 'SECOND'))
+    const s4 = (await checkpointer.save()) as string
+
+    await checkpointer.revert([
+      { from: s1, to: s2 },
+      { from: s3, to: s4 },
+    ])
+
+    expect(ws.read('a.txt')).toBe(lines('1', '2', '3', '4', 'between', '6', '7', '8', '9'))
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'takes back a change of the executable bit and keeps the content changed since',
+    async () => {
+      ws.write('run.sh', lines('one', 'two', 'three'))
+      const checkpointer = ws.checkpointer()
+      const before = (await checkpointer.save()) as string
+      chmodSync(join(ws.root, 'run.sh'), 0o755)
+      const after = (await checkpointer.save()) as string
+      ws.write('run.sh', lines('one', 'two', 'three', 'later'))
+
+      await checkpointer.revert([{ from: before, to: after }])
+
+      expect(ws.read('run.sh')).toBe(lines('one', 'two', 'three', 'later'))
+      expect(mode('run.sh') & 0o111).toBe(0)
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a symbolic link that was pointed elsewhere since',
+    async () => {
+      symlinkSync('one', join(ws.root, 'link'))
+      const checkpointer = ws.checkpointer()
+      const before = (await checkpointer.save()) as string
+      ws.remove('link')
+      symlinkSync('two', join(ws.root, 'link'))
+      const after = (await checkpointer.save()) as string
+      ws.remove('link')
+      symlinkSync('three', join(ws.root, 'link'))
+
+      const error = await failure(checkpointer.revert([{ from: before, to: after }]))
+
+      expect(error.message).toMatch(/link \(a symbolic link cannot be merged\)/)
+      expect(readlinkSync(join(ws.root, 'link'))).toBe('three')
+    },
+  )
+
+  it('does not let .gitattributes of the workspace choose how files are merged', async () => {
+    ws.write('.gitattributes', '* merge=union\n*.txt binary\n')
+    ws.write('a.txt', lines('one', 'two', 'three'))
+    const checkpointer = ws.checkpointer()
+    const before = (await checkpointer.save()) as string
+    ws.write('a.txt', lines('one', 'TURN', 'three'))
+    const after = (await checkpointer.save()) as string
+    ws.write('a.txt', lines('one', 'LATER', 'three'))
+
+    await failure(checkpointer.revert([{ from: before, to: after }]))
+    expect(ws.read('a.txt')).toBe(lines('one', 'LATER', 'three'))
+
+    ws.write('a.txt', lines('one', 'TURN', 'three', 'later'))
+    await checkpointer.revert([{ from: before, to: after }])
+    expect(ws.read('a.txt')).toBe(lines('one', 'two', 'three', 'later'))
   })
 })

@@ -1,5 +1,4 @@
 import { readFileSync, statSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
 import { ToolInputError } from '../../core/errors.ts'
 import { asObject, defineTool, optionalBoolean, requireString } from '../../core/tool.ts'
 import type { Tool } from '../../core/types.ts'
@@ -7,6 +6,7 @@ import { withPathLock, writeFileAtomic } from './atomic.ts'
 import {
   describeFsError,
   fail,
+  fsFailure,
   isNotFound,
   MAX_FILE_BYTES,
   ok,
@@ -19,6 +19,7 @@ import {
   type FsEnv,
 } from './common.ts'
 import { invisibleChange, truncateDiff, unifiedDiff } from './diff.ts'
+import { readVerified } from './handle.ts'
 import { planEdit, type EditPlan } from './match.ts'
 import { freshnessError } from './state.ts'
 import { decodeText, encodeText, isBinary, plural } from './text.ts'
@@ -134,22 +135,24 @@ export function createEditTool(env: FsEnv): Tool {
       return withPathLock(path, async () => {
         let bytes: Buffer
         try {
-          const stats = await stat(path)
-          if (stats.isDirectory()) return fail(describeFsError({ code: 'EISDIR' }, shown))
-          if (!stats.isFile()) return fail(`${shown} is not a regular file and cannot be edited.`)
-          if (stats.size > MAX_FILE_BYTES) {
+          const found = await readVerified(path, MAX_FILE_BYTES)
+          if (found.kind === 'directory') return fail(describeFsError({ code: 'EISDIR' }, shown))
+          if (found.kind === 'special') {
+            return fail(`${shown} is not a regular file and cannot be edited.`)
+          }
+          if (found.kind === 'large') {
             return fail(
-              `${shown} is too large to edit (${stats.size} bytes). Use bash (sed, perl).`,
+              `${shown} is too large to edit (${found.size} bytes). Use bash (sed, perl).`,
             )
           }
-          bytes = await readFile(path)
+          bytes = found.bytes
         } catch (error) {
           if (isNotFound(error)) {
             return fail(
               `${shown} does not exist. Use write to create it, or glob to find the file.`,
             )
           }
-          return fail(describeFsError(error, shown))
+          return fsFailure(error, shown)
         }
         if (isBinary(bytes)) return fail(`${shown} is a binary file and cannot be edited as text.`)
 
@@ -174,7 +177,7 @@ export function createEditTool(env: FsEnv): Tool {
         try {
           await writeFileAtomic(path, next)
         } catch (error) {
-          return fail(describeFsError(error, shown))
+          return fsFailure(error, shown)
         }
         env.tracker.record(ctx.sessionId, path, next)
 

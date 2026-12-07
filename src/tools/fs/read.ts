@@ -1,10 +1,10 @@
-import { readFile, stat } from 'node:fs/promises'
 import { ToolInputError } from '../../core/errors.ts'
 import { asObject, defineTool, optionalInteger, requireString } from '../../core/tool.ts'
 import type { Tool } from '../../core/types.ts'
 import {
   describeFsError,
   fail,
+  fsFailure,
   MAX_FILE_BYTES,
   movedTarget,
   ok,
@@ -12,6 +12,7 @@ import {
   target,
   type FsEnv,
 } from './common.ts'
+import { readVerified } from './handle.ts'
 import { clipLine, decodeText, isBinary, MAX_OUTPUT_CHARS, splitLines } from './text.ts'
 
 export const DEFAULT_READ_LINES = 2000
@@ -61,21 +62,21 @@ export function createReadTool(env: FsEnv): Tool {
       if (!stillAuthorised(ctx, 'read', 'read', path)) return movedTarget(shown)
       let bytes: Buffer
       try {
-        const stats = await stat(path)
-        if (stats.isDirectory()) return fail(describeFsError({ code: 'EISDIR' }, shown))
-        if (!stats.isFile()) {
+        const found = await readVerified(path, MAX_FILE_BYTES, ctx.signal)
+        if (found.kind === 'directory') return fail(describeFsError({ code: 'EISDIR' }, shown))
+        if (found.kind === 'special') {
           return fail(`${shown} is not a regular file. Use bash if you need to inspect it.`)
         }
-        if (stats.size > MAX_FILE_BYTES) {
+        if (found.kind === 'large') {
           return fail(
-            `${shown} is too large to read (${stats.size} bytes). ` +
+            `${shown} is too large to read (${found.size} bytes). ` +
               `Use grep to find the relevant lines, or bash (head, tail, sed -n) to view a slice.`,
           )
         }
-        bytes = await readFile(path, { signal: ctx.signal })
+        bytes = found.bytes
       } catch (error) {
         if (ctx.signal.aborted) throw error
-        return fail(describeFsError(error, shown))
+        return fsFailure(error, shown)
       }
       if (isBinary(bytes)) {
         return fail(
