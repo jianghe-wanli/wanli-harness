@@ -357,6 +357,8 @@ function UsageSection(props: { live: Live }) {
               : server.state === 'failed'
                 ? '连接失败'
                 : '已停用'}
+            {server.state !== 'disabled' && server.sandbox === 'sandboxed' && ' · 沙箱内'}
+            {server.state !== 'disabled' && server.sandbox === 'unconfined' && ' · 不受沙箱限制'}
           </span>
           {server.state === 'failed' && <McpRetry server={server.name} />}
         </div>

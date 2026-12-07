@@ -93,7 +93,13 @@ export function mcpStatusLines(app: App, style: Style): string[] {
     const name = visible(oneLine(server.name, 60)).padEnd(nameWidth)
     if (server.state === 'connected') {
       const count = server.tools.length
-      return `  ${name}  ${style.green('connected')}  ${count} tool${count === 1 ? '' : 's'}`
+      const confined =
+        server.sandbox === 'sandboxed'
+          ? `  ${style.dim('sandboxed')}`
+          : server.sandbox === 'unconfined'
+            ? `  ${style.red('unconfined (trusted in the user config)')}`
+            : ''
+      return `  ${name}  ${style.green('connected')}  ${count} tool${count === 1 ? '' : 's'}${confined}`
     }
     if (server.state === 'disabled') return `  ${name}  ${style.dim('disabled')}`
     const reason = visible(oneLine(server.error ?? 'no reason given', 300))

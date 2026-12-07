@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { McpServerConfig } from '../core/config.ts'
+import { defaultMcpSandbox, type McpServerConfig } from '../core/config.ts'
 import { runTurn } from '../core/loop.ts'
 import { ToolRegistry } from '../core/tool.ts'
 import {
@@ -45,6 +45,8 @@ function fake(
     headers: {},
     enabled: true,
     timeoutMs: 15_000,
+    // These tests are about the protocol; `sandbox.test.ts` covers confinement.
+    sandbox: { ...defaultMcpSandbox(), enabled: false },
     ...extra,
   }
 }
@@ -134,7 +136,7 @@ describe('handshake', () => {
     expect(messages[1]).not.toHaveProperty('id')
 
     expect(hub.status()).toEqual([
-      { name: 'files', state: 'connected', tools: ['mcp__files__echo'] },
+      { name: 'files', state: 'connected', tools: ['mcp__files__echo'], sandbox: 'unconfined' },
     ])
     expect(hub.tools.map((entry) => entry.spec)).toEqual([
       {
@@ -180,7 +182,9 @@ describe('handshake', () => {
   it('does not ask a server without the tools capability for tools', async () => {
     const log = join(dir, 'log')
     const hub = await connect({ bare: fake({ log, noToolsCapability: true }) })
-    expect(hub.status()).toEqual([{ name: 'bare', state: 'connected', tools: [] }])
+    expect(hub.status()).toEqual([
+      { name: 'bare', state: 'connected', tools: [], sandbox: 'unconfined' },
+    ])
     expect(logged(log).map((message) => message.method)).not.toContain('tools/list')
   })
 
@@ -371,6 +375,7 @@ describe('a server that exits', () => {
         error: expect.stringMatching(
           /disconnected: .*exited with code 3.*the fake server crashed.*reconnected on the next call/,
         ),
+        sandbox: 'unconfined',
       },
     ])
   })

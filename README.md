@@ -96,9 +96,15 @@ pricing: # 每百万 token 的价格；不填就只显示 token 数
   currency: USD
 mcp:
   servers:
-    files: # stdio 服务器；在宿主机上运行，不在沙箱里
+    files: # stdio 服务器；在沙箱里运行：项目只读、只能写自己的数据目录（$WANLI_MCP_DATA）、默认断网
       command: npx
       args: ['-y', '@modelcontextprotocol/server-everything']
+      sandbox: # 可选，只在这个用户级文件里有效；沙箱用不了时服务器不启动
+        allowedDomains: [registry.npmjs.org] # 只放行这些域名；network: true 则放开整个网络
+        # projectWritable: true     # 允许写项目
+        # writableRoots: [/data/x]  # 额外可写目录（绝对路径）
+        # readableRoots: [/home/me/.config/x] # 默认被遮住、需要读的目录
+        # enabled: false            # 信任它：不受沙箱限制，以你的身份运行
     remote: # HTTP 服务器
       url: https://example.com/mcp
 ```

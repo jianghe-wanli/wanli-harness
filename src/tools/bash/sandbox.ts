@@ -15,6 +15,10 @@ export interface SandboxLayout {
   spillDir?: string
   /** The user's home directory; the credential paths in it are hidden. Nothing is hidden there when omitted. */
   userHome?: string
+  /** Keeps the project read-only in `workspace-write`: only `sandbox.writableRoots` are writable. */
+  projectReadOnly?: boolean
+  /** A directory the process may write wherever it lies, the harness home included. */
+  privateDir?: string
 }
 
 /**
@@ -32,7 +36,10 @@ export function cacheEnv(
   )
   if (chosen || layout.userHome === undefined) return {}
   const cache = join(layout.userHome, '.npm')
-  const writable = [layout.projectRoot, ...layout.sandbox.writableRoots]
+  const writable = [
+    ...(layout.projectReadOnly === true ? [] : [layout.projectRoot]),
+    ...layout.sandbox.writableRoots,
+  ]
   // A root that does not exist is not mounted, so it makes nothing writable.
   const usable =
     layout.sandbox.mode === 'workspace-write' &&
@@ -60,7 +67,7 @@ export type BwrapArgs =
 type Mount =
   | { path: string; rank: 0; kind: 'bind' }
   | { path: string; rank: 1; kind: 'dev' | 'proc' | 'tmpfs' }
-  | { path: string; rank: 2; kind: 'ro-bind' | 'mask' | 'blank' }
+  | { path: string; rank: 2; kind: 'ro-bind' | 'mask' | 'blank' | 'bind' }
   | { path: string; rank: 2; kind: 'symlink'; target: string }
 
 /** Resolves symlinks in the part of `path` that exists; the rest is kept as written. */
@@ -187,7 +194,7 @@ export function buildBwrapArgs(
 
   if (sandbox.mode === 'workspace-write') {
     const projectRoot = resolveExisting(layout.projectRoot)
-    const writable = [projectRoot]
+    const writable = layout.projectReadOnly === true ? [] : [projectRoot]
     for (const root of sandbox.writableRoots) {
       if (typeof root !== 'string' || !isAbsolute(root)) {
         return {
@@ -309,6 +316,13 @@ export function buildBwrapArgs(
 
   if (layout.spillDir !== undefined && isDirectory(layout.spillDir)) {
     mounts.push({ path: resolveExisting(layout.spillDir), rank: 2, kind: 'ro-bind' })
+  }
+
+  if (layout.privateDir !== undefined) {
+    const dir = resolveExisting(layout.privateDir)
+    if (!isDirectory(dir)) return { ok: false, reason: `${dir} is not a directory` }
+    // Deeper than whatever hides or protects the directory it lies in, so it wins.
+    mounts.push({ path: dir, rank: 2, kind: 'bind' })
   }
 
   mounts.sort((a, b) => depth(a.path) - depth(b.path) || a.rank - b.rank)

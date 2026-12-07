@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { HarnessError } from './errors.ts'
 import { hostPathFlavour, isNetworkPath, leadsToNetwork, pathKey, volumePath } from './paths.ts'
@@ -115,6 +115,22 @@ export interface SubagentsConfig {
   maxConcurrent: number
 }
 
+/** What a stdio MCP server process is confined to. Only the user-level file can set it, like the server itself. */
+export interface McpSandboxConfig {
+  /** `false` marks the server as trusted: it runs unconfined, as the user. */
+  enabled: boolean
+  /** Makes the project writable (its git hooks and config and `.wanli` stay read-only). */
+  projectWritable: boolean
+  /** `true` gives the server the full network. */
+  network: boolean
+  /** Hosts the server may reach through the filtering proxy while `network` is false. */
+  allowedDomains: string[]
+  /** Extra absolute directories the server may write, besides its own data directory. */
+  writableRoots: string[]
+  /** Extra absolute directories kept readable where the sandbox hides paths by default. */
+  readableRoots: string[]
+}
+
 /** One MCP server: a local program spoken to over stdio (`command`) or a streamable HTTP endpoint (`url`). */
 export interface McpServerConfig {
   command?: string
@@ -127,6 +143,8 @@ export interface McpServerConfig {
   enabled: boolean
   /** Limit for connecting and for each request. */
   timeoutMs: number
+  /** Confinement of a stdio server; the defaults (no writes, no network) when absent. */
+  sandbox?: McpSandboxConfig
 }
 
 export interface McpConfig {
@@ -429,7 +447,7 @@ function applyRaw(
         continue
       }
       if (section === 'mcp' && key === 'servers') {
-        // An MCP server is a program the harness starts outside the sandbox: only the user may name one.
+        // An MCP server is a program the harness starts, and its own entry decides how confined: only the user may name one.
         if (trust === 'project') {
           warnings.push(`${where}.servers: ignored, not settable from the project file`)
           continue
@@ -534,7 +552,11 @@ function parseMcpServers(raw: unknown, where: string): Record<string, McpServerC
     }
     const object = expectObject(entry, at)
     for (const key of Object.keys(object)) {
-      if (!['command', 'args', 'env', 'url', 'headers', 'enabled', 'timeoutMs'].includes(key)) {
+      if (
+        !['command', 'args', 'env', 'url', 'headers', 'enabled', 'timeoutMs', 'sandbox'].includes(
+          key,
+        )
+      ) {
         throw new HarnessError('config_invalid', `${at}: unknown key "${key}"`)
       }
     }
@@ -561,9 +583,60 @@ function parseMcpServers(raw: unknown, where: string): Record<string, McpServerC
     if ((server.command === undefined) === (server.url === undefined)) {
       throw new HarnessError('config_invalid', `${at}: set exactly one of "command" and "url"`)
     }
+    if (object.sandbox !== undefined && server.command === undefined) {
+      throw new HarnessError(
+        'config_invalid',
+        `${at}.sandbox only applies to a server started with "command"`,
+      )
+    }
+    if (server.command !== undefined) server.sandbox = parseMcpSandbox(object.sandbox, at)
     servers[name] = server
   }
   return servers
+}
+
+const MCP_SANDBOX_KEYS = {
+  enabled: 'boolean',
+  projectWritable: 'boolean',
+  network: 'boolean',
+  allowedDomains: 'string[]',
+  writableRoots: 'string[]',
+  readableRoots: 'string[]',
+} as const
+
+/** The confinement of one stdio server: everything closed unless the user opened it. */
+export function defaultMcpSandbox(): McpSandboxConfig {
+  return {
+    enabled: true,
+    projectWritable: false,
+    network: false,
+    allowedDomains: [],
+    writableRoots: [],
+    readableRoots: [],
+  }
+}
+
+function parseMcpSandbox(raw: unknown, server: string): McpSandboxConfig {
+  const sandbox = defaultMcpSandbox()
+  if (raw === undefined) return sandbox
+  const at = `${server}.sandbox`
+  const object = expectObject(raw, at)
+  const target = sandbox as unknown as Record<string, unknown>
+  for (const [key, value] of Object.entries(object)) {
+    const kind = (MCP_SANDBOX_KEYS as Record<string, 'boolean' | 'string[]'>)[key]
+    if (!Object.hasOwn(MCP_SANDBOX_KEYS, key) || kind === undefined) {
+      throw new HarnessError('config_invalid', `${at}: unknown key "${key}"`)
+    }
+    target[key] = coerce(value, kind, `${at}.${key}`)
+  }
+  for (const key of ['writableRoots', 'readableRoots'] as const) {
+    for (const root of sandbox[key]) {
+      if (!isAbsolute(root)) {
+        throw new HarnessError('config_invalid', `${at}.${key}: "${root}" is not an absolute path`)
+      }
+    }
+  }
+  return sandbox
 }
 
 function parseHooks(raw: unknown, where: string): Partial<HooksConfig> {

@@ -4,6 +4,7 @@
  */
 import { spawn } from 'node:child_process'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { createInterface } from 'node:readline'
 
 interface Scenario {
@@ -88,6 +89,21 @@ function callTool(id: unknown, name: unknown, args: Record<string, unknown>): vo
       return reply(id, text(process.env[String(args.name)] ?? '(unset)'))
     case 'cwd':
       return reply(id, text(process.cwd()))
+    case 'write_file':
+      try {
+        writeFileSync(String(args.path), 'written by the fake server')
+        return reply(id, text('written'))
+      } catch (error) {
+        return reply(id, text(`refused: ${(error as NodeJS.ErrnoException).code ?? 'unknown'}`))
+      }
+    case 'read_file':
+      try {
+        return reply(id, text(readFileSync(String(args.path), 'utf8')))
+      } catch (error) {
+        return reply(id, text(`refused: ${(error as NodeJS.ErrnoException).code ?? 'unknown'}`))
+      }
+    case 'fetch':
+      return fetchUrl(String(args.url), (answer) => reply(id, text(answer)))
     case 'hang':
       return
     case 'change_tools':
@@ -110,6 +126,27 @@ function callTool(id: unknown, name: unknown, args: Record<string, unknown>): vo
     default:
       return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool` } })
   }
+}
+
+/** Asks for `url` the way a well-behaved program does: through `HTTP_PROXY` when it is set. */
+function fetchUrl(url: string, done: (answer: string) => void): void {
+  const proxy = process.env.HTTP_PROXY ?? process.env.http_proxy
+  const target = new URL(proxy ?? url)
+  const outgoing = request(
+    {
+      host: target.hostname,
+      port: target.port,
+      path: proxy === undefined ? new URL(url).pathname : url,
+      headers: { host: new URL(url).host, connection: 'close' },
+    },
+    (response) => {
+      let body = ''
+      response.on('data', (chunk) => (body += String(chunk)))
+      response.on('end', () => done(`${response.statusCode ?? 0} ${body}`))
+    },
+  )
+  outgoing.on('error', (error) => done(`unreachable: ${error.message}`))
+  outgoing.end()
 }
 
 const lines = createInterface({ input: process.stdin })

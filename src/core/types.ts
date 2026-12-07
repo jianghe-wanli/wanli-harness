@@ -483,6 +483,11 @@ export interface McpServerStatus {
   tools: string[]
   /** Why the server is not connected. */
   error?: string
+  /**
+   * How a stdio server's process is confined: `sandboxed`, or `unconfined` where the user marked
+   * it as trusted. Absent for an HTTP server, which is no process of the harness.
+   */
+  sandbox?: 'sandboxed' | 'unconfined'
 }
 
 // ───────────────────────── Context ─────────────────────────
