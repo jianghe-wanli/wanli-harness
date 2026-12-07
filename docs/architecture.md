@@ -423,6 +423,19 @@ src/testing/      测试用内存替身
 - stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
 - 测试用 `src/testing` 的替身和内存流，覆盖每个方法、审批往返、中止、断开、坏输入。
 
+### server/acp（`src/server/acp/`）
+
+`wanli acp`：ACP v1 的 agent，和 `serve` 同属 server 模块（只有 cli 和 server 可以引用 `src/app.ts`），复用它的分行、参数解析和退出方式。没有改动内核契约，也没有新依赖。
+
+- `acp(argv, io)`：stdout 只写 JSON-RPC 2.0 的行；`initialize` 之前的请求回 `-32600`；总是回答协议版本 1。
+- 每个 ACP 会话有自己的 `App`（按 `session/new`、`session/load`、`session/resume` 给的 `cwd` 创建，所以配置、权限引擎、沙箱都和在那个目录里跑 CLI 一样）。`Approver.ask` 不带会话 id，一个会话一个 App 才能把审批对应到会话。一个连接上可以有多个会话，每个会话同时只跑一个回合。
+- `session/load` 先把日志回放成 `session/update`（用户/助手消息、思考、工具调用及其结果）再回应；只能用会话创建时的目录加载，并立刻 `claim()`。`cwd` 是网络路径、或者经由链接绕开了它真实所在的项目（项目配置按 `cwd` 的上级目录查找）时拒绝。
+- 事件映射：`text_delta`→`agent_message_chunk`，`reasoning_delta`→`agent_thought_chunk`，`tool_start`→`tool_call`，`tool_end`→`tool_call_update`，`assistant_message`→`usage_update`；子代理的工具调用以 `父调用id/子调用id` 上报，它的文字不上报。回合结束原因映射为 `end_turn`、`max_tokens`、`max_turn_requests`、`cancelled`。
+- 审批：`ask` 变成 `session/request_permission`，选项对应 `ApprovalAnswer`（一次 / `session` / `project` / 拒绝）。`cancelled`、未知选项、错误回应、格式不对（包括同时带 `result` 和 `error`、不是 JSON-RPC 2.0）、回合中止、客户端断开都按拒绝处理。
+- 取消：`session/cancel` 和指向进行中 `session/prompt` 的 `$/cancel_request` 中止回合，`session/prompt` 回 `stopReason: cancelled` 而不是错误。
+- 客户端传来的 `mcpServers` 不启动（MCP 在沙箱外运行，只取自用户级配置），在 stderr 记一行；不调用客户端的 `fs/*`、`terminal/*`。
+- 提示词里的 `text`、`resource_link`、文本 `resource` 合成一条用户消息写进日志；图片、音频、二进制资源回 `-32602`。以 `/技能名` 开头时按技能展开。
+
 ### tools/bash（第三轮）
 
 - 把 bubblewrap 相关代码整理到一个 `SandboxBackend` 接口之后（探测、为一次命令生成启动参数、名字），`createBashTool` 和 `sandboxStatus` 只通过接口使用它。对外行为、导出的工厂签名、错误措辞都不变。后端由平台决定，不加配置项。
