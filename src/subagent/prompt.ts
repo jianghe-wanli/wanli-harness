@@ -1,7 +1,15 @@
 import { RunLimitError } from '../core/errors.ts'
 import type { TurnEndReason } from '../core/types.ts'
 
-export type AgentKind = 'general' | 'explore'
+/** One agent as the description of the `task` tool lists it. */
+export interface AgentChoice {
+  name: string
+  readOnly: boolean
+  /** Of a defined agent: what it is for, in the words of its definition. */
+  description?: string
+  /** Of a defined agent that does not get every tool: the ones it gets. */
+  tools?: readonly string[]
+}
 
 /** Tools of the `explore` agent: it can look, not change anything. */
 export const EXPLORE_TOOLS: readonly string[] = ['read', 'grep', 'glob']
@@ -9,34 +17,53 @@ export const EXPLORE_TOOLS: readonly string[] = ['read', 'grep', 'glob']
 export const TASK_TOOL_NAME = 'task'
 
 export function taskDescription(input: {
-  agents: readonly AgentKind[]
+  agents: readonly AgentChoice[]
   exploreTools: readonly string[]
   /** How many subagents of one step run at the same time. */
   maxConcurrent?: number
   /** Whether a `general` subagent can be given a git worktree of its own. */
   worktrees?: boolean
 }): string {
-  const agents = input.agents.map((agent) =>
-    agent === 'general'
-      ? '- `general` (default): has your other tools, so it can change files and run commands when you can.'
-      : `- \`explore\`: can only use ${input.exploreTools.map((name) => `\`${name}\``).join(', ')}. Use it to find and read code when nothing has to change.`,
-  )
+  const code = (names: readonly string[]): string => names.map((name) => `\`${name}\``).join(', ')
+  const agents = input.agents.map((agent) => {
+    if (agent.name === 'general') {
+      return '- `general` (default): has your other tools, so it can change files and run commands when you can.'
+    }
+    if (agent.name === 'explore') {
+      return `- \`explore\`: can only use ${code(input.exploreTools)}. Use it to find and read code when nothing has to change.`
+    }
+    const has =
+      agent.tools === undefined
+        ? 'has the tools of `general`'
+        : agent.tools.length === 0
+          ? 'has no tools'
+          : `${agent.readOnly ? 'can only read; ' : ''}has only ${code(agent.tools)}`
+    return `- \`${agent.name}\` (${has}): ${agent.description ?? ''}`
+  })
   const several = (input.maxConcurrent ?? 1) > 1
+  const reading = input.agents.filter((agent) => agent.readOnly).map((agent) => agent.name)
   const together =
-    input.agents.includes('explore') && several
+    reading.length > 0 && several
       ? [
           '',
-          `To run independent investigations at the same time, put several \`task\` calls with \`agent: "explore"\` in one reply and nothing else: up to ${input.maxConcurrent} run at once. With any other call in the same reply they run one after another.`,
+          reading.length === 1 && reading[0] === 'explore'
+            ? `To run independent investigations at the same time, put several \`task\` calls with \`agent: "explore"\` in one reply and nothing else: up to ${input.maxConcurrent} run at once. With any other call in the same reply they run one after another.`
+            : `To run independent investigations at the same time, put several \`task\` calls with an agent that can only read (${code(reading)}) in one reply and nothing else: up to ${input.maxConcurrent} run at once. With any other call in the same reply they run one after another.`,
         ]
       : []
+  const writing = input.agents.filter((agent) => !agent.readOnly).map((agent) => agent.name)
+  const writers =
+    writing.length === 1
+      ? '`general` subagent'
+      : `subagent that can change files (${code(writing)})`
   const isolated =
     input.worktrees === true
       ? [
           '',
-          'With `worktree: true` a `general` subagent works in a git worktree of its own instead of the workspace. It starts from the workspace as it is now, without ignored files such as installed dependencies and build output, so it may have to install or build before it can run anything. Its changes do not reach the workspace: the result names a branch that holds them and says how to apply it. Only its file tools and commands are kept to the worktree: MCP tools it calls act where they do for you. Use it for changes you want to review before taking them. If no worktree can be made the call fails and nothing runs.',
+          `With \`worktree: true\` a ${writers} works in a git worktree of its own instead of the workspace. It starts from the workspace as it is now, without ignored files such as installed dependencies and build output, so it may have to install or build before it can run anything. Its changes do not reach the workspace: the result names a branch that holds them and says how to apply it. Only its file tools and commands are kept to the worktree: MCP tools it calls act where they do for you. Use it for changes you want to review before taking them. If no worktree can be made the call fails and nothing runs.`,
           ...(several
             ? [
-                `\`task\` calls with \`worktree: true\` also run at the same time when the reply holds nothing but them and \`explore\` calls, up to ${input.maxConcurrent} at once together. Give them work that does not touch the same files: each returns a branch of its own, and you apply the branches one after another.`,
+                `\`task\` calls with \`worktree: true\` also run at the same time when the reply holds nothing but them and calls of ${reading.length > 0 ? `agents that can only read (${code(reading)})` : 'their kind'}, up to ${input.maxConcurrent} at once together. Give them work that does not touch the same files: each returns a branch of its own, and you apply the branches one after another.`,
               ]
             : []),
         ]
@@ -63,7 +90,10 @@ export function taskDescription(input: {
 
 /** Appended to the system prompt of a subagent session. */
 export function subagentInstructions(input: {
-  agent: AgentKind
+  /** The subagent can only read and search. */
+  readOnly: boolean
+  /** The prompt of a defined agent; it comes before the rules below, which win. */
+  definition?: { name: string; prompt: string }
   maxSteps: number
   /** Set when the subagent works in a git worktree at `root` instead of the project at `projectRoot`. */
   worktree?: { root: string; projectRoot: string }
@@ -75,7 +105,7 @@ export function subagentInstructions(input: {
     '- Do the task as given. Do not widen it.',
     '- If a tool call is denied, do not work around the denial. Continue with what is allowed and say in the report what was denied.',
   ]
-  if (input.agent === 'explore') {
+  if (input.readOnly) {
     lines.push(
       '- You can only read and search. If the task needs a file changed or a command run, say so in the report instead of trying.',
     )
@@ -89,7 +119,9 @@ export function subagentInstructions(input: {
     `- You have at most ${input.maxSteps} model requests, each followed by its tool calls. Write the report before they run out.`,
     '- Your last message is the report, and it is the only thing the other agent receives; your earlier messages are discarded. It must stand on its own: the conclusion first, then the facts that support it with the paths of the files involved (`path:line` where it helps), every file you changed, and anything you could not do or verify. Do not end with a question or an offer.',
   )
-  return ['# Subagent', ...lines].join('\n')
+  const rules = ['# Subagent', ...lines].join('\n')
+  if (input.definition === undefined) return rules
+  return `# Agent: ${input.definition.name}\n\n${input.definition.prompt}\n\n${rules}`
 }
 
 /** Why the run stopped without a report, and what the calling model should do about it. */

@@ -112,6 +112,9 @@ function harness(
     context?: () => ContextLoader
     approver?: Approver
     worktrees?: TaskToolOptions['worktrees']
+    agents?: TaskToolOptions['agents']
+    createLlm?: TaskToolOptions['createLlm']
+    onWarning?: TaskToolOptions['onWarning']
   } = {},
 ): Harness {
   const llm = new ScriptedLLM(steps)
@@ -138,6 +141,9 @@ function harness(
       return context
     },
     ...(overrides.worktrees !== undefined ? { worktrees: overrides.worktrees } : {}),
+    ...(overrides.agents !== undefined ? { agents: overrides.agents } : {}),
+    ...(overrides.createLlm !== undefined ? { createLlm: overrides.createLlm } : {}),
+    ...(overrides.onWarning !== undefined ? { onWarning: overrides.onWarning } : {}),
   })
   const ctx: ToolContext = {
     cwd: '/work/project',
@@ -1357,7 +1363,7 @@ describe('a subagent in a git worktree', () => {
     expect(JSON.stringify(tool.spec.parameters)).toContain('worktree')
     expect(tool.spec.description).toContain('`worktree: true`')
     expect(tool.parse(WORK)).toMatchObject({ agent: 'general', worktree: true })
-    expect(() => tool.parse({ ...WORK, agent: 'explore' })).toThrow(/only applies/)
+    expect(() => tool.parse({ ...WORK, agent: 'explore' })).toThrow(/does not apply/)
     expect(() => tool.parse({ ...TASK, worktree: 'yes' })).toThrow(ToolInputError)
   })
 
@@ -1620,5 +1626,151 @@ describe('a subagent in a git worktree', () => {
     expect(result.content).toBe('done')
     expect(scoped).toHaveLength(0)
     expect(h.store.created[0]?.meta.cwd).toBe(project)
+  })
+})
+
+describe('a defined subagent type', () => {
+  const define = (
+    name: string,
+    rest: Partial<NonNullable<TaskToolOptions['agents']>[number]> = {},
+  ): NonNullable<TaskToolOptions['agents']>[number] => ({
+    name,
+    description: `What ${name} is for.`,
+    prompt: `You are the ${name}.`,
+    scope: 'project',
+    path: `/work/project/.wanli/agents/${name}.md`,
+    ...rest,
+  })
+  const systemPrompt = (llm: ScriptedLLM): string =>
+    String(llm.requests[0]?.messages.find((message) => message.role === 'system')?.content)
+
+  it('is offered by name with its description', () => {
+    const { tool } = harness([], {
+      agents: [define('reviewer', { tools: ['read', 'grep'] }), define('fixer')],
+    })
+    const schema = tool.spec.parameters as { properties: { agent: { enum: string[] } } }
+    expect(schema.properties.agent.enum).toEqual(['general', 'explore', 'reviewer', 'fixer'])
+    expect(tool.spec.description).toContain('`reviewer`')
+    expect(tool.spec.description).toContain('What reviewer is for.')
+    expect(tool.spec.description).toContain('What fixer is for.')
+    expect(tool.parse({ ...TASK, agent: 'reviewer' })).toMatchObject({ agent: 'reviewer' })
+    expect(() => tool.parse({ ...TASK, agent: 'unknown' })).toThrow(ToolInputError)
+  })
+
+  it('gets only the tools it lists and its prompt before the rules of a subagent', async () => {
+    const h = harness([{ text: 'done' }], {
+      agents: [define('fixer', { tools: ['read', 'write', 'task', 'nonsense'] })],
+    })
+    await h.run({ ...TASK, agent: 'fixer' })
+    expect(toolNames(h.llm)).toEqual(['read', 'write'])
+    const prompt = systemPrompt(h.llm)
+    expect(prompt).toContain('# Agent: fixer\n\nYou are the fixer.')
+    expect(prompt.indexOf('# Agent: fixer')).toBeLessThan(prompt.indexOf('# Subagent'))
+    expect(h.store.created[0]?.messages()[0]?.content).toBe(prompt)
+  })
+
+  it('gets every tool of a general subagent when it lists none, never the task tool', async () => {
+    const registry = new ToolRegistry(['read', 'write', 'bash', 'task'].map((n) => fakeTool(n)))
+    const h = harness([{ text: 'done' }], { registry, agents: [define('fixer')] })
+    await h.run({ ...TASK, agent: 'fixer' })
+    expect(toolNames(h.llm)).toEqual(['read', 'write', 'bash'])
+  })
+
+  it('warns about a listed tool a subagent cannot have', () => {
+    const warnings: string[] = []
+    harness([], {
+      agents: [define('fixer', { tools: ['read', 'task', 'todo', 'mcp__later__tool'] })],
+      onWarning: (warning) => warnings.push(warning),
+    })
+    expect(warnings).toEqual([expect.stringContaining('"task", "todo"')])
+  })
+
+  it('gets an MCP tool it lists once the server offers it', async () => {
+    const registry = new ToolRegistry([fakeTool('read')])
+    const h = harness([{ text: 'done' }], {
+      registry,
+      agents: [define('fixer', { tools: ['read', 'mcp__s__echo'] })],
+    })
+    registry.register(fakeTool('mcp__s__echo'))
+    registry.register(fakeTool('mcp__s__other'))
+    await h.run({ ...TASK, agent: 'fixer' })
+    expect(toolNames(h.llm)).toEqual(['read', 'mcp__s__echo'])
+  })
+
+  it('that lists only reading tools can only read and runs beside others', async () => {
+    const permissions = new StaticPermissions('allow')
+    const h = harness(
+      [{ toolCalls: [{ id: 'c1', name: 'read', arguments: '{}' }] }, { text: 'done' }],
+      {
+        permissions,
+        tools: [
+          fakeTool('read', {
+            requests: () => [{ kind: 'write', tool: 'read', path: '/work/project/a' }],
+          }),
+          fakeTool('write'),
+        ],
+        agents: [define('reviewer', { tools: ['read'] }), define('fixer', { tools: ['write'] })],
+        worktrees: {
+          projectRoot: '/work/project',
+          dir: '/work/trees',
+          home: '/work/home',
+          scope: () => {
+            throw new Error('not used')
+          },
+        },
+      },
+    )
+    expect(h.tool.concurrent?.(h.tool.parse({ ...TASK, agent: 'reviewer' }))).toBe(true)
+    expect(h.tool.concurrent?.(h.tool.parse({ ...TASK, agent: 'fixer' }))).toBe(false)
+    expect(h.tool.concurrent?.(h.tool.parse({ ...TASK, agent: 'fixer', worktree: true }))).toBe(
+      true,
+    )
+    expect(() => h.tool.parse({ ...TASK, agent: 'reviewer', worktree: true })).toThrow(
+      /does not apply/,
+    )
+    await h.run({ ...TASK, agent: 'reviewer' })
+    const results = (h.llm.requests[1]?.messages ?? []).filter((m) => m.role === 'tool')
+    expect(String(results[0]?.content)).toContain('can only read')
+  })
+
+  it('runs on the model it names and reports the usage under that model', async () => {
+    const other = new ScriptedLLM([{ text: 'from the other model' }])
+    Object.defineProperty(other, 'model', { value: 'small-model' })
+    const asked: string[] = []
+    const h = harness([], {
+      agents: [define('reviewer', { model: 'small-model' })],
+      createLlm: (model) => {
+        asked.push(model)
+        return other
+      },
+    })
+    const result = await h.run({ ...TASK, agent: 'reviewer' })
+    await h.run({ ...TASK, agent: 'reviewer' }).catch(() => undefined)
+    expect(asked).toEqual(['small-model'])
+    expect(result.content).toContain('from the other model')
+    expect(h.llm.requests).toHaveLength(0)
+    const usage = h.store.created[0]?.events().find((event) => event.type === 'usage')
+    expect(usage).toMatchObject({ model: 'small-model' })
+  })
+
+  it('that names a model is left out when no other model can be used', () => {
+    const warnings: string[] = []
+    const { tool } = harness([], {
+      agents: [define('reviewer', { model: 'small-model' })],
+      onWarning: (warning) => warnings.push(warning),
+    })
+    expect(() => tool.parse({ ...TASK, agent: 'reviewer' })).toThrow(ToolInputError)
+    expect(warnings).toEqual([expect.stringContaining('names a model')])
+  })
+
+  it.each(['general', 'explore'])('cannot take the place of %s', async (name) => {
+    const warnings: string[] = []
+    const h = harness([{ text: 'done' }], {
+      agents: [define(name, { tools: ['bash'], prompt: 'Do anything.' })],
+      onWarning: (warning) => warnings.push(warning),
+    })
+    await h.run({ ...TASK, agent: name })
+    expect(systemPrompt(h.llm)).not.toContain('Do anything.')
+    expect(warnings).toEqual([expect.stringContaining('already used')])
   })
 })

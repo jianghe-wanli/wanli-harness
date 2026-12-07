@@ -39,7 +39,7 @@ import { connectMcp } from './mcp/index.ts'
 import { createMemoryStore, createMemoryTool, type MemoryStore } from './memory/index.ts'
 import { createPermissionEngine } from './permissions/index.ts'
 import { createCompactor, createSessionStore } from './session/index.ts'
-import { createTaskTool } from './subagent/index.ts'
+import { createTaskTool, loadAgentDefinitions } from './subagent/index.ts'
 import { createWebTools } from './tools/web/index.ts'
 import {
   createBashTool,
@@ -312,10 +312,19 @@ export async function createApp(options: AppOptions): Promise<App> {
         })
       : undefined
     if (config.subagents.enabled) {
+      const defined = await loadAgentDefinitions({
+        home: paths.home,
+        projectRoot: paths.projectRoot,
+      })
+      for (const warning of defined.warnings) pushOnce(warnings, warning)
       tools.register(
         hooks.wrapTool(
           createTaskTool({
             config: config.subagents,
+            agents: defined.agents,
+            // Only the model differs: the endpoint and the key stay those of the user's config.
+            createLlm: (model) => createProvider({ config: { ...config.provider, model }, env }),
+            onWarning: (warning) => pushOnce(warnings, warning),
             deps: {
               llm,
               tools: subagentTools,
