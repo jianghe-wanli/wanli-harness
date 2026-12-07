@@ -67,7 +67,9 @@ export function summarizeUsage(
     const price = costOf(event.usage, pricing, event.model)
     if (price !== undefined) cost = (cost ?? 0) + price
   }
-  cost ??= costOf(total, pricing, model)
+  // Nothing used yet: a zero in the currency when the model has a price. Requests that have no
+  // price stay without one; the current model's list is not theirs.
+  if (events.length === 0) cost = costOf(total, pricing, model)
   return { total, subagent, compaction, cost, otherModels: [...otherModels] }
 }
 
