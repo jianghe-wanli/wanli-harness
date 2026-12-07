@@ -351,9 +351,9 @@ const TRAILER = [
 ].join('\n')
 
 const BLANK = /^(?:[ \t\r\n;]+|#[^\r\n]*|<#[\s\S]*?#>)/
-// A `#` inside a bare word is part of the word; it opens a comment only after a blank.
+// A `#` right after a quoted word opens a comment; inside a bare word it is part of the word.
 const USING =
-  /^using[ \t]+(?:namespace|module|assembly)[ \t]+(?:'[^'\r\n]*'|"[^"\r\n]*"|[^\s;#'"][^\s;'"]*)(?=[ \t]*(?:[\r\n;]|$)|[ \t]+#)[ \t]*/i
+  /^using[ \t]+(?:namespace|module|assembly)[ \t]+(?:(?:'[^'\r\n]*'|"[^"\r\n]*")(?=[ \t]*(?:[\r\n;#]|$))|[^\s;#'"][^\s;'"]*(?=[ \t]*(?:[\r\n;]|$)|[ \t]+#))[ \t]*/i
 
 /**
  * Where the `using` statements a command opens with end. PowerShell accepts them only before

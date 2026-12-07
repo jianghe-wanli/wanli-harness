@@ -236,6 +236,9 @@ describe.runIf(real)('bash in the real MXC process container', () => {
       expect(fromRoot.content).toMatch(/greeting-from-project/)
       expect(fromRoot.content).toMatch(/Exit code: 0/)
 
+      const commented = await ps("using module '.\\tools\\greet.psm1'#the greeting\nGet-Greeting")
+      expect(commented.content).toMatch(/greeting-from-project/)
+
       const fromSub = await run(tool, join(root, 'pkg', 'app'), {
         command:
           "using module ..\\..\\tools\\greet.psm1; using module '.\\my mod.psm1'\nGet-Greeting; Get-Near",
@@ -258,7 +261,7 @@ describe.runIf(real)('bash in the real MXC process container', () => {
       const byName = await ps(
         'using assembly System.Windows.Forms\n[System.Windows.Forms.Keys]::Enter',
       )
-      expect(byName.content).toMatch(/Enter/)
+      expect(byName.content).toMatch(/Return/)
 
       writeFileSync(join(root, 'tools', 'a#b.psm1'), "function Get-Hash { 'hash-in-name' }")
       expect((await ps('using module .\\tools\\a#b.psm1\nGet-Hash')).content).toMatch(
