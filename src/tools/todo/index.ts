@@ -160,7 +160,8 @@ export function todoDenied(rules: readonly PermissionRule[]): boolean {
       continue
     }
     if (rule.action === 'deny') denied = true
-    else if (rule.fromProject !== true) denied = false
+    // Only an allow lifts a deny: the tool cannot ask, so an `ask` rule must not open it.
+    else if (rule.action === 'allow' && rule.fromProject !== true) denied = false
   }
   return denied
 }

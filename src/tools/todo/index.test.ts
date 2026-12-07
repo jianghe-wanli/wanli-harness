@@ -94,6 +94,7 @@ describe('todo items', () => {
     expect(todoDenied([deny, allow])).toBe(false)
     expect(todoDenied([allow, deny])).toBe(true)
     expect(todoDenied([deny, { ...allow, fromProject: true }])).toBe(true)
+    expect(todoDenied([deny, { action: 'ask', tool: 'todo', match: '**' }])).toBe(true)
   })
 })
 
