@@ -538,14 +538,35 @@ function QuestionCard(props: { question: PendingQuestion }) {
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent): void => {
-      if (e.isComposing) return
+      if (
+        e.isComposing ||
+        store.state.settingsOpen ||
+        store.state.searchOpen ||
+        store.state.memory ||
+        store.state.undoConfirm ||
+        store.state.rewindConfirm ||
+        store.state.popover
+      )
+        return
+      const target = e.target
+      // Keys typed into another field (search, a setting) are not an answer.
+      if (
+        target instanceof HTMLElement &&
+        target !== input.current &&
+        (target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'INPUT' ||
+          target.isContentEditable)
+      )
+        return
       const typed = text.trim()
       // A digit typed into the box is the start of an answer, not a choice.
-      const typing = e.target === input.current
+      const typing = target === input.current
+      const onButton = target instanceof HTMLElement && target.tagName === 'BUTTON'
       if (e.key === 'Escape') {
         e.preventDefault()
         answer(undefined)
-      } else if (e.key === 'Enter' && typed !== '') {
+      } else if (e.key === 'Enter' && typed !== '' && !onButton) {
         e.preventDefault()
         answer(typed)
       } else if (!typing && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -599,6 +620,14 @@ function QuestionCard(props: { question: PendingQuestion }) {
           onClick={() => answer(undefined)}
         >
           不回答<kbd>Esc</kbd>
+        </button>
+        <button
+          type="button"
+          className="btn g"
+          title="停止这一轮"
+          onClick={() => void store.abort()}
+        >
+          停止
         </button>
         <span style={{ flex: 1 }} />
         <button
@@ -673,7 +702,10 @@ export function Dock(props: { live: Live }) {
           </>
         ) : view.question ? (
           <>
-            <QuestionCard question={view.question} />
+            <QuestionCard
+              key={`${live.summary.meta.id}:${view.question.requestId}`}
+              question={view.question}
+            />
             <div className="under">{chips}</div>
           </>
         ) : (
