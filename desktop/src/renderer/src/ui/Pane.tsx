@@ -375,105 +375,111 @@ function UsageSection(props: { live: Live }) {
   const idle = !state.view.running && app.busy === undefined
   return (
     <>
-      <div className="sec-t">本会话用量</div>
-      <div className="kv">
-        <span>输入</span>
-        <b>{formatCount(usage.input)}</b>
+      <div className="pane-card">
+        <div className="sec-t">本会话用量</div>
+        <div className="kv">
+          <span>输入</span>
+          <b>{formatCount(usage.input)}</b>
+        </div>
+        <div className="kv">
+          <span>其中缓存命中</span>
+          <b>{formatCount(usage.cached)}</b>
+        </div>
+        <div className="kv">
+          <span>输出</span>
+          <b>{formatCount(usage.output)}</b>
+        </div>
+        <div className="kv">
+          <span>子 agent</span>
+          <b>{formatCount(usage.subagent)}</b>
+        </div>
+        <div className="kv">
+          <span>费用</span>
+          <b>{usage.cost === undefined ? '未配置单价' : formatCost(usage.cost, usage.currency)}</b>
+        </div>
+        <div className="kv">
+          <span />
+          <button type="button" className="lnk" onClick={() => void store.openPricing()}>
+            {usage.cost === undefined ? '设置单价' : '修改单价'}
+          </button>
+        </div>
+        <div className="kv" style={{ marginTop: 6 }}>
+          <span>上下文</span>
+          <b>
+            {formatCount(usage.contextUsed)} / {formatCount(usage.contextWindow)}
+          </b>
+        </div>
+        <div className="meter">
+          <i style={{ width: `${(usage.contextRatio * 100).toFixed(1)}%` }} />
+        </div>
       </div>
-      <div className="kv">
-        <span>其中缓存命中</span>
-        <b>{formatCount(usage.cached)}</b>
-      </div>
-      <div className="kv">
-        <span>输出</span>
-        <b>{formatCount(usage.output)}</b>
-      </div>
-      <div className="kv">
-        <span>子 agent</span>
-        <b>{formatCount(usage.subagent)}</b>
-      </div>
-      <div className="kv">
-        <span>费用</span>
-        <b>{usage.cost === undefined ? '未配置单价' : formatCost(usage.cost, usage.currency)}</b>
-      </div>
-      <div className="kv">
-        <span />
-        <button type="button" className="lnk" onClick={() => void store.openPricing()}>
-          {usage.cost === undefined ? '设置单价' : '修改单价'}
-        </button>
-      </div>
-      <div className="kv" style={{ marginTop: 6 }}>
-        <span>上下文</span>
-        <b>
-          {formatCount(usage.contextUsed)} / {formatCount(usage.contextWindow)}
-        </b>
-      </div>
-      <div className="meter">
-        <i style={{ width: `${(usage.contextRatio * 100).toFixed(1)}%` }} />
-      </div>
-      <div className="sep" />
       <BackgroundSection jobs={info.background} />
-      <div className="sec-t">MCP 服务器</div>
-      {info.mcp.length === 0 && <div className="warns">这个项目没有配置 MCP 服务器。</div>}
-      {info.mcp.map((server) => (
-        <div
-          className="srv"
-          key={server.name}
-          title={[server.error, server.hint].filter(Boolean).join('\n') || server.tools.join('\n')}
-        >
-          <i
-            className={
-              server.state === 'connected' ? 'dot' : server.state === 'failed' ? 'dot r' : 'dot a'
+      <div className="pane-card">
+        <div className="sec-t">MCP 服务器</div>
+        {info.mcp.length === 0 && <div className="warns">这个项目没有配置 MCP 服务器。</div>}
+        {info.mcp.map((server) => (
+          <div
+            className="srv"
+            key={server.name}
+            title={
+              [server.error, server.hint].filter(Boolean).join('\n') || server.tools.join('\n')
             }
-          />
-          <span className="nm">{server.name}</span>
-          <span className="rt">
-            {server.state === 'connected'
-              ? `${server.tools.length} 个工具 · ${info.permissionMode === 'yolo' ? '直接调用' : info.permissionMode === 'read-only' ? '只读模式下拒绝' : '调用前询问'}`
-              : server.state === 'failed'
-                ? '连接失败'
-                : '已停用'}
-            {server.state !== 'disabled' && server.sandbox === 'sandboxed' && ' · 沙箱内'}
-            {server.state !== 'disabled' && server.sandbox === 'unconfined' && ' · 不受沙箱限制'}
-          </span>
-          {server.state === 'failed' && <McpRetry server={server.name} />}
+          >
+            <i
+              className={
+                server.state === 'connected' ? 'dot' : server.state === 'failed' ? 'dot r' : 'dot a'
+              }
+            />
+            <span className="nm">{server.name}</span>
+            <span className="rt">
+              {server.state === 'connected'
+                ? `${server.tools.length} 个工具 · ${info.permissionMode === 'yolo' ? '直接调用' : info.permissionMode === 'read-only' ? '只读模式下拒绝' : '调用前询问'}`
+                : server.state === 'failed'
+                  ? '连接失败'
+                  : '已停用'}
+              {server.state !== 'disabled' && server.sandbox === 'sandboxed' && ' · 沙箱内'}
+              {server.state !== 'disabled' && server.sandbox === 'unconfined' && ' · 不受沙箱限制'}
+            </span>
+            {server.state === 'failed' && <McpRetry server={server.name} />}
+          </div>
+        ))}
+        {info.mcp.some((s) => s.state === 'failed' && s.error) && (
+          <div className="warns">
+            {info.mcp
+              .filter((s) => s.state === 'failed' && s.error)
+              .map((s) => (
+                <div key={s.name}>
+                  {s.name}：{s.error}
+                  {s.hint && <div>提示：{s.hint}</div>}
+                </div>
+              ))}
+          </div>
+        )}
+      </div>
+      <div className="pane-card">
+        <div className="sec-t">运行环境</div>
+        <div className="kv">
+          <span>权限模式</span>
+          <b>{MODE_TEXT[info.permissionMode].name}</b>
         </div>
-      ))}
-      {info.mcp.some((s) => s.state === 'failed' && s.error) && (
-        <div className="warns">
-          {info.mcp
-            .filter((s) => s.state === 'failed' && s.error)
-            .map((s) => (
-              <div key={s.name}>
-                {s.name}：{s.error}
-                {s.hint && <div>提示：{s.hint}</div>}
-              </div>
-            ))}
+        <div className="kv">
+          <span>沙箱</span>
+          <b>
+            {info.sandbox.active
+              ? `${info.sandbox.native?.active ? '原生 MXC' : info.sandbox.backend} · ${networkText(info.sandbox).short}`
+              : info.sandbox.native?.requested && info.sandbox.mode !== 'off'
+                ? '原生 MXC 未启用，命令被拒绝'
+                : '未启用'}
+          </b>
         </div>
-      )}
-      <div className="sep" />
-      <div className="sec-t">运行环境</div>
-      <div className="kv">
-        <span>权限模式</span>
-        <b>{MODE_TEXT[info.permissionMode].name}</b>
-      </div>
-      <div className="kv">
-        <span>沙箱</span>
-        <b>
-          {info.sandbox.active
-            ? `${info.sandbox.native?.active ? '原生 MXC' : info.sandbox.backend} · ${networkText(info.sandbox).short}`
-            : info.sandbox.native?.requested && info.sandbox.mode !== 'off'
-              ? '原生 MXC 未启用，命令被拒绝'
-              : '未启用'}
-        </b>
-      </div>
-      <div className="kv">
-        <span>模型</span>
-        <b>{info.provider.model}</b>
-      </div>
-      <div className="kv">
-        <span>Wanli</span>
-        <b>{info.version}</b>
+        <div className="kv">
+          <span>模型</span>
+          <b>{info.provider.model}</b>
+        </div>
+        <div className="kv">
+          <span>Wanli</span>
+          <b>{info.version}</b>
+        </div>
       </div>
     </>
   )

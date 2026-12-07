@@ -4,7 +4,7 @@ import type { ServerInfo } from '../../../../../src/core/protocol.ts'
 import type { PermissionRequest } from '../../../../../src/core/types.ts'
 import { DOCK_MODES, type Live } from '../app/store.ts'
 import type { SandboxEngine } from '../../../shared/api.ts'
-import { engineText, networkText, relativePath } from '../state/format.ts'
+import { engineText, formatAge, networkText, relativePath } from '../state/format.ts'
 import type { Approval, PendingQuestion } from '../state/view.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { memoryAsk, SCOPE_NAME, type MemoryAsk } from '../state/memory.ts'
@@ -720,6 +720,9 @@ function Todos(props: { todos: TodoItem[] }) {
         {!open && active && <span className="cur">{active.content}</span>}
         <Icon name="chevron" size="xs" className={open ? 'chev open' : 'chev'} />
       </button>
+      <div className="todos-bar" aria-hidden="true">
+        <i style={{ width: `${Math.round((done / Math.max(1, todos.length)) * 100)}%` }} />
+      </div>
       {open && (
         <ul>
           {todos.map((item, index) => (
@@ -892,6 +895,7 @@ export function Home() {
           正在启动…
         </div>
       )}
+      <RecentSessions projectId={project.id} />
       <div className="keys">
         <span>
           <kbd>Ctrl N</kbd>新会话
@@ -905,6 +909,97 @@ export function Home() {
         <span>
           <kbd>Ctrl Z</kbd>撤销上一回合的改动
         </span>
+      </div>
+    </div>
+  )
+}
+
+function RecentSessions(props: { projectId: string }) {
+  const store = useStore()
+  const app = useApp()
+  const byId = new Map<
+    string,
+    {
+      id: string
+      title: string
+      updatedAt: string
+      sortTs: number
+      waiting: boolean
+      running: boolean
+    }
+  >()
+  for (const session of app.sessions[props.projectId] ?? []) {
+    if (session.title === '') continue
+    const live = app.live[session.meta.id]
+    const waiting =
+      live?.state.view.approval !== undefined || live?.state.view.question !== undefined
+    const running = live?.state.view.running === true
+    byId.set(session.meta.id, {
+      id: session.meta.id,
+      title: session.title,
+      updatedAt: session.updatedAt,
+      sortTs: Date.parse(session.updatedAt) || 0,
+      waiting,
+      running,
+    })
+  }
+  for (const live of Object.values(app.live)) {
+    if (live.projectId !== props.projectId) continue
+    const id = live.summary.meta.id
+    const title = live.state.view.turns[0]?.user.trim() || live.summary.title
+    if (title === '') continue
+    const waiting = live.state.view.approval !== undefined || live.state.view.question !== undefined
+    const running = live.state.view.running === true
+    const existing = byId.get(id)
+    const liveTs = Date.parse(live.summary.updatedAt) || 0
+    const sortTs = Math.max(existing?.sortTs ?? 0, liveTs) || (waiting || running ? app.now : 0)
+    const updatedAt =
+      existing && existing.sortTs >= liveTs
+        ? existing.updatedAt
+        : live.summary.updatedAt || new Date(app.now).toISOString()
+    byId.set(id, {
+      id,
+      title: existing?.title || title,
+      updatedAt,
+      sortTs,
+      waiting,
+      running,
+    })
+  }
+  const items = [...byId.values()]
+    .sort(
+      (a, b) =>
+        Number(b.waiting) - Number(a.waiting) ||
+        Number(b.running) - Number(a.running) ||
+        b.sortTs - a.sortTs,
+    )
+    .slice(0, 3)
+  if (items.length === 0) return null
+  return (
+    <div className="home-recents" aria-label="最近会话">
+      <div className="home-rec-h">最近会话</div>
+      <div className="home-rec-grid">
+        {items.map((session) => (
+          <button
+            type="button"
+            key={session.id}
+            className="home-rec"
+            onClick={() => void store.openSession(session.id)}
+          >
+            <span className="home-rec-t">{session.title}</span>
+            <span className="home-rec-m">
+              {session.waiting ? (
+                <span className="tag-a">
+                  <i className="dot a" />
+                  待处理
+                </span>
+              ) : session.running ? (
+                <i className="spin" />
+              ) : null}
+              <span>{formatAge(session.updatedAt, app.now)}</span>
+            </span>
+          </button>
+        ))}
       </div>
     </div>
   )
