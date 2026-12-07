@@ -8,6 +8,8 @@ import { MAX_SPILL_BYTES } from './output.ts'
 import { runProcess, type RunOutcome } from './run.ts'
 
 /** Background commands running at once in one harness process. */
+const END_SIGNALS = ['SIGTERM', 'SIGHUP'] as const
+
 export const MAX_RUNNING = 8
 /** Ended background commands kept so that their output can still be read. */
 export const MAX_ENDED = 16
@@ -239,6 +241,7 @@ export class BackgroundCommands {
   #next = 1
   #closed = false
   #exitHook: (() => void) | undefined
+  #signalHook: ((signal: NodeJS.Signals) => void) | undefined
 
   constructor(limits: BackgroundLimits = {}) {
     this.#limits = {
@@ -380,11 +383,13 @@ export class BackgroundCommands {
     }
   }
 
-  // The harness going away without `close` (a crash, `process.exit`) must not leave the groups behind.
+  // The harness going away without `close` (a crash, `process.exit`, a closed terminal) must not
+  // leave the groups behind. Node runs no `exit` listener for a signal nobody handles, so the
+  // signals that end a process are watched too and passed on when nobody else handles them.
   #watchExit(): void {
     const needed = this.#running().length > 0
     if (needed && this.#exitHook === undefined) {
-      this.#exitHook = () => {
+      const killAll = (): void => {
         for (const each of this.#running()) {
           if (each.pid === undefined) continue
           try {
@@ -394,10 +399,23 @@ export class BackgroundCommands {
           }
         }
       }
-      process.on('exit', this.#exitHook)
+      const onSignal = (signal: NodeJS.Signals): void => {
+        killAll()
+        if (process.listenerCount(signal) > 1) return
+        process.removeListener(signal, onSignal)
+        process.kill(process.pid, signal)
+      }
+      this.#exitHook = killAll
+      this.#signalHook = onSignal
+      process.on('exit', killAll)
+      for (const signal of END_SIGNALS) process.on(signal, onSignal)
     } else if (!needed && this.#exitHook !== undefined) {
       process.removeListener('exit', this.#exitHook)
+      if (this.#signalHook !== undefined) {
+        for (const signal of END_SIGNALS) process.removeListener(signal, this.#signalHook)
+      }
       this.#exitHook = undefined
+      this.#signalHook = undefined
     }
   }
 }
