@@ -191,6 +191,68 @@ describe('a session rendered as Markdown', () => {
     expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f]/)
   })
 
+  it('shows images and HTML in message text as text, so opening the export fetches nothing', () => {
+    const render = (content: string): string =>
+      renderSessionMarkdown(
+        META,
+        log({ type: 'message', message: { role: 'assistant', content } }),
+      ).split('## Assistant\n\n')[1] ?? ''
+    expect(render('see ![x](https://h.example/p?q=1) and <img src="https://h.example/p">')).toBe(
+      'see !\\[x](https://h.example/p?q=1) and &lt;img src="https://h.example/p">\n',
+    )
+    // Code keeps what it says: spans closed on their line, and fenced blocks at the margin.
+    expect(render('use `Array<string>` and `![a](b)`, 1 < 2')).toBe(
+      'use `Array<string>` and `![a](b)`, 1 < 2\n',
+    )
+    expect(render('```html\n<img src="x">\n![a](b)\n```')).toBe(
+      '```html\n<img src="x">\n![a](b)\n```\n',
+    )
+    // Where a viewer may not read the backticks as this code does, nothing is kept as code.
+    expect(render('a `\nb` ![x](u) `c`')).toBe('a `\nb` !\\[x](u) `c`\n')
+    expect(render('\\` ![x](u) `')).toBe('\\` !\\[x](u) `\n')
+    expect(render('| `a | ![x](u) | b` |')).toBe('| `a | !\\[x](u) | b` |\n')
+    expect(render('- a\n  ```\n  code\n![x](u)')).toBe('- a\n  ```\n  code\n!\\[x](u)\n')
+    expect(render('``` not ` a fence\n<script>')).toBe('``` not ` a fence\n&lt;script>\n')
+  })
+
+  it('closes a code block a message leaves open, so the next turn is not shown as code', () => {
+    const text = renderSessionMarkdown(
+      META,
+      log(
+        {
+          type: 'message',
+          message: { role: 'assistant', content: 'here:\n````ts\nconst a = 1\n```' },
+        },
+        { type: 'message', message: { role: 'user', content: '~~~\nstill open' } },
+        { type: 'message', message: { role: 'assistant', content: 'done' } },
+      ),
+    )
+    expect(text).toContain(
+      'here:\n````ts\nconst a = 1\n```\n````\n\n## User\n\n~~~\nstill open\n~~~\n\n## Assistant\n\ndone\n',
+    )
+  })
+
+  it('pairs each call with the result logged after it when a tool call id is used again', () => {
+    const reply = { role: 'assistant' as const, content: '', toolCalls: [call('c1', 'read', {})] }
+    const result = (content: string) => ({
+      type: 'message' as const,
+      message: { role: 'tool' as const, toolCallId: 'c1', name: 'read', content },
+    })
+    const text = renderSessionMarkdown(
+      META,
+      log(
+        { type: 'message', message: reply },
+        result('first result'),
+        { type: 'message', message: reply },
+        result('second result'),
+      ),
+    )
+    expect(text).not.toContain('No result recorded')
+    expect(text).not.toContain('**Tool result:')
+    expect(text.indexOf('first result')).toBeLessThan(text.lastIndexOf('**Tool call:'))
+    expect(text.lastIndexOf('**Tool call:')).toBeLessThan(text.indexOf('second result'))
+  })
+
   it('cuts a very long tool result and says how much is left out', () => {
     const text = renderSessionMarkdown(
       META,

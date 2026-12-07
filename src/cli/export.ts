@@ -47,6 +47,97 @@ function quoted(text: string): string {
     .join('\n')
 }
 
+/** Outside code: no image is fetched and no HTML runs when the export is opened in a viewer. */
+function inert(text: string): string {
+  return text.replace(/!\[/g, '!\\[').replace(/<(?=[A-Za-z/!?])/g, '&lt;')
+}
+
+/**
+ * One line of message text outside a fenced block. Code spans that open and
+ * close on the line are kept as written, everything else is made inert.
+ * `open` says a backtick run above in the same paragraph has no partner, or
+ * the line may be a table row: a viewer may then read the spans differently,
+ * so nothing on the line is kept as code.
+ */
+function inertLine(line: string, open: boolean): { text: string; open: boolean } {
+  let out = ''
+  let plain = ''
+  let unpaired = false
+  let i = 0
+  while (i < line.length) {
+    const char = line.charAt(i)
+    if (char === '\\') {
+      plain += line.slice(i, i + 2)
+      i += 2
+      continue
+    }
+    if (char !== '`') {
+      plain += char
+      i += 1
+      continue
+    }
+    let end = i
+    while (line.charAt(end) === '`') end += 1
+    const run = line.slice(i, end)
+    let close = -1
+    for (const match of line.slice(end).matchAll(/`+/g)) {
+      if (match[0].length === run.length) {
+        close = end + match.index
+        break
+      }
+    }
+    if (close === -1) {
+      unpaired = true
+      plain += run
+      i = end
+      continue
+    }
+    out += inert(plain) + line.slice(i, close + run.length)
+    plain = ''
+    i = close + run.length
+  }
+  if (open || unpaired || line.includes('|')) return { text: inert(line), open: open || unpaired }
+  return { text: out + inert(plain), open: false }
+}
+
+/**
+ * Message text as it goes into the export. It stays Markdown, but images and
+ * HTML outside code are made inert, and a fenced block the text leaves open
+ * is closed so that it cannot take in what follows. Only fences that start at
+ * the left margin count as code; an indented one is treated as text.
+ */
+function messageText(text: string): string {
+  const lines: string[] = []
+  let fence: { char: string; length: number } | undefined
+  let open = false
+  for (const line of text.trim().split('\n')) {
+    if (fence !== undefined) {
+      lines.push(line)
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1]
+      if (closing?.startsWith(fence.char) === true && closing.length >= fence.length) {
+        fence = undefined
+      }
+      continue
+    }
+    const opening = /^(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line)
+    const marker = opening?.[1] ?? opening?.[2]
+    if (marker !== undefined) {
+      fence = { char: marker.charAt(0), length: marker.length }
+      open = false
+      lines.push(line)
+    } else if (line.trim() === '') {
+      open = false
+      lines.push(line)
+    } else {
+      const result = inertLine(line, open)
+      open = result.open
+      lines.push(result.text)
+    }
+  }
+  if (fence !== undefined) lines.push(fence.char.repeat(fence.length))
+  return lines.join('\n')
+}
+
 function inlineCode(text: string): string {
   const flat = oneLine(text, 120).replaceAll('`', "'")
   return `\`${flat === '' ? '?' : flat}\``
@@ -72,16 +163,22 @@ function resultBlock(result: ToolMessage): string {
  * The session log as Markdown: user and assistant messages, each tool call
  * with its result, compaction and undo markers. The system prompt and the
  * bookkeeping events (usage, permissions, checkpoints, hooks, tool lists) are
- * left out. Terminal control characters are removed.
+ * left out. Terminal control characters are removed; images and HTML in
+ * message text are shown as text, so opening the export fetches nothing.
  */
 export function renderSessionMarkdown(meta: SessionMeta, events: readonly SessionEvent[]): string {
-  const results = new Map<string, ToolMessage>()
-  for (const event of events) {
-    if (event.type === 'message' && event.message.role === 'tool') {
-      if (!results.has(event.message.toolCallId)) {
-        results.set(event.message.toolCallId, event.message)
-      }
-    }
+  const results = new Map<string, { at: number; message: ToolMessage }[]>()
+  events.forEach((event, at) => {
+    if (event.type !== 'message' || event.message.role !== 'tool') return
+    const queue = results.get(event.message.toolCallId) ?? []
+    queue.push({ at, message: event.message })
+    results.set(event.message.toolCallId, queue)
+  })
+  /** The first result logged after the call; an id may be used again by a later reply. */
+  const resultOf = (id: string, at: number): ToolMessage | undefined => {
+    const queue = results.get(id) ?? []
+    while (queue[0] !== undefined && queue[0].at < at) queue.shift()
+    return queue.shift()?.message
   }
   const shown = new Set<ToolMessage>()
   const parts: string[] = [
@@ -94,12 +191,12 @@ export function renderSessionMarkdown(meta: SessionMeta, events: readonly Sessio
     ].join('\n'),
   ]
 
-  for (const event of events) {
+  for (const [at, event] of events.entries()) {
     if (event.type === 'compaction') {
       parts.push(
         '---',
         `**Context compacted** (${event.ts}): the conversation above was replaced, for the model, by this summary.`,
-        quoted(event.summary),
+        quoted(messageText(event.summary)),
         '---',
       )
     } else if (event.type === 'restore') {
@@ -111,16 +208,19 @@ export function renderSessionMarkdown(meta: SessionMeta, events: readonly Sessio
     if (event.type !== 'message') continue
     const { message } = event
     if (message.role === 'user') {
-      parts.push('## User', message.content.trim() === '' ? '_(empty)_' : message.content.trim())
+      parts.push(
+        '## User',
+        message.content.trim() === '' ? '_(empty)_' : messageText(message.content),
+      )
     } else if (message.role === 'assistant') {
       parts.push('## Assistant')
       const reasoning = message.reasoning?.trim() ?? ''
-      if (reasoning !== '') parts.push('**Reasoning**', quoted(reasoning))
-      if (message.content.trim() !== '') parts.push(message.content.trim())
+      if (reasoning !== '') parts.push('**Reasoning**', quoted(messageText(reasoning)))
+      if (message.content.trim() !== '') parts.push(messageText(message.content))
       for (const call of message.toolCalls ?? []) {
         parts.push(`**Tool call: ${inlineCode(call.name)}**`, argumentsBlock(call))
-        const result = results.get(call.id)
-        if (result === undefined || shown.has(result)) {
+        const result = resultOf(call.id, at)
+        if (result === undefined) {
           parts.push('_No result recorded._')
         } else {
           shown.add(result)
