@@ -361,8 +361,9 @@ describe('a server the sandbox starts itself', () => {
 
 describe('a server without network that did not start or did not last', () => {
   const HINT =
-    /Hint: this server runs without network\. If it needs the network \(npx -y downloads packages, for example\), set mcp\.servers\.files\.sandbox\.network: true or mcp\.servers\.files\.sandbox\.allowedDomains: \[registry\.npmjs\.org\] in the user config/
+    /^This server runs without network\. If it needs the network \(npx -y downloads packages, for example\), set mcp\.servers\.files\.sandbox\.network: true or mcp\.servers\.files\.sandbox\.allowedDomains: \[registry\.npmjs\.org\] in the user config\.$/
   const error = (hub: McpHub): string => hub.status()[0]?.error ?? ''
+  const hint = (hub: McpHub): string | undefined => hub.status()[0]?.hint
 
   it('says how to give it the network when it exits while it is started', async () => {
     const hub = await connect(
@@ -371,7 +372,7 @@ describe('a server without network that did not start or did not last', () => {
     )
 
     expect(hub.status()[0]?.state).toBe('failed')
-    expect(error(hub)).toMatch(HINT)
+    expect(hint(hub)).toMatch(HINT)
   })
 
   it('says so when it goes soon after it connected', async () => {
@@ -383,7 +384,7 @@ describe('a server without network that did not start or did not last', () => {
     await call(hub, 'mcp__files__crash')
 
     expect(hub.status()[0]?.state).toBe('failed')
-    expect(error(hub)).toMatch(HINT)
+    expect(hint(hub)).toMatch(HINT)
   })
 
   it('does not say so when the server has the network or a list of hosts', async () => {
@@ -393,7 +394,7 @@ describe('a server without network that did not start or did not last', () => {
         { launch: fakeSandbox().launch },
       )
       expect(hub.status()[0]?.state).toBe('failed')
-      expect(error(hub)).not.toMatch(/Hint/)
+      expect(hint(hub)).toBeUndefined()
     }
   })
 
@@ -405,8 +406,8 @@ describe('a server without network that did not start or did not last', () => {
     const trusted = await connect({ files: server({ initialize: 'exit' }, { enabled: false }) })
 
     expect(error(refused)).toMatch(/sandbox cannot be applied/)
-    expect(error(refused)).not.toMatch(/Hint/)
+    expect(hint(refused)).toBeUndefined()
     expect(trusted.status()[0]?.state).toBe('failed')
-    expect(error(trusted)).not.toMatch(/Hint/)
+    expect(hint(trusted)).toBeUndefined()
   })
 })

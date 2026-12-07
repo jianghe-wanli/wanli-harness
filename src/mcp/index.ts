@@ -334,12 +334,13 @@ class ServerLink implements Server {
     }
     if (this.#connection === undefined) {
       const error = this.#connectError ?? 'not connected'
-      const hint = this.#connectError === undefined ? '' : this.#networkHint(error)
+      const hint = this.#connectError === undefined ? {} : this.#networkHint(error)
       return {
         name,
         state: 'failed',
         tools,
-        error: `${error}${this.#retryHint()}${hint}`,
+        error: `${error}${this.#retryHint()}`,
+        ...hint,
         ...confinement,
       }
     }
@@ -349,10 +350,9 @@ class ServerLink implements Server {
     if (this.#connectError !== undefined) error += `; reconnecting failed: ${this.#connectError}`
     const early =
       (this.#connection.rpc.closedAt ?? 0) - this.#connection.connectedAt < EARLY_DISCONNECT_MS
-    if (early || this.#connectError !== undefined) {
-      error += this.#networkHint(this.#connectError ?? '')
-    }
-    return { name, state: 'failed', tools, error, ...confinement }
+    const hint =
+      early || this.#connectError !== undefined ? this.#networkHint(this.#connectError ?? '') : {}
+    return { name, state: 'failed', tools, error, ...hint, ...confinement }
   }
 
   /** Empty for a server that never connected and offers nothing to call: only the user can retry it. */
@@ -360,13 +360,14 @@ class ServerLink implements Server {
    * What to try when a server without network did not start or did not last. A guess, said as
    * one: the harness cannot see why a server gave up.
    */
-  #networkHint(reason: string): string {
+  #networkHint(reason: string): Pick<McpServerStatus, 'hint'> {
     const { command, sandbox } = this.#config
-    if (command === undefined || !isSandboxed(this.#config)) return ''
-    if (sandbox?.network === true || (sandbox?.allowedDomains.length ?? 0) > 0) return ''
-    if (reason.includes(NOT_STARTED)) return ''
+    if (command === undefined || !isSandboxed(this.#config)) return {}
+    if (sandbox?.network === true || (sandbox?.allowedDomains.length ?? 0) > 0) return {}
+    if (reason.includes(NOT_STARTED)) return {}
     const key = `mcp.servers.${this.#name}.sandbox`
-    return `. Hint: this server runs without network. If it needs the network (npx -y downloads packages, for example), set ${key}.network: true or ${key}.allowedDomains: [registry.npmjs.org] in the user config`
+    const hint = `This server runs without network. If it needs the network (npx -y downloads packages, for example), set ${key}.network: true or ${key}.allowedDomains: [registry.npmjs.org] in the user config.`
+    return { hint }
   }
 
   #retryHint(): string {

@@ -89,7 +89,7 @@ export function mcpStatusLines(app: App, style: Style): string[] {
   const servers = app.mcpStatus()
   if (servers.length === 0) return ['No MCP servers configured (mcp.servers in the user config).']
   const nameWidth = Math.min(30, Math.max(...servers.map((server) => server.name.length)))
-  return servers.map((server) => {
+  return servers.flatMap((server) => {
     const name = visible(oneLine(server.name, 60)).padEnd(nameWidth)
     if (server.state === 'connected') {
       const count = server.tools.length
@@ -104,6 +104,12 @@ export function mcpStatusLines(app: App, style: Style): string[] {
     if (server.state === 'disabled') return `  ${name}  ${style.dim('disabled')}`
     const reason = visible(oneLine(server.error ?? 'no reason given', 300))
     const count = server.tools.length
-    return `  ${name}  ${style.red('failed')}     ${count} tool${count === 1 ? '' : 's'} — ${reason}`
+    const line = `  ${name}  ${style.red('failed')}     ${count} tool${count === 1 ? '' : 's'} — ${reason}`
+    // On its own line: a long reason is cut, and what to try must not go with it.
+    if (server.hint === undefined) return [line]
+    return [
+      line,
+      `  ${' '.repeat(nameWidth)}  ${style.dim(`Hint: ${visible(oneLine(server.hint, 400))}`)}`,
+    ]
   })
 }

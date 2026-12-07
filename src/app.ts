@@ -171,7 +171,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           .filter((server) => server.state === 'failed')
           .map(
             (server) =>
-              `MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}`,
+              `MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}${server.hint === undefined ? '' : `. Hint: ${server.hint}`}`,
           ),
         ...mcp
           .status()
