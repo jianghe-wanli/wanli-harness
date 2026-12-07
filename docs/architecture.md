@@ -39,17 +39,17 @@ src/testing/      测试用内存替身
 
 所有类型定义在 [`src/core/types.ts`](../src/core/types.ts)，配置在 [`src/core/config.ts`](../src/core/config.ts)。要点：
 
-| 契约                           | 实现方               | 说明                                                                                                |
-| ------------------------------ | -------------------- | --------------------------------------------------------------------------------------------------- |
-| `LLMProvider`                  | llm                  | 一次模型请求，流式增量经 `onDelta` 回调，返回完整消息和用量                                         |
-| `Tool`（用 `defineTool` 构造） | tools/fs、tools/bash | `parse` 校验参数 → `permissions` 声明将要访问什么 → `execute` 执行                                  |
-| `PermissionEngine`             | permissions          | 同步 `evaluate` 给出 allow/ask/deny；`remember` 记住用户回答                                        |
-| `Approver`                     | cli                  | 仅在 `ask` 时被调用，向用户要答复                                                                   |
-| `SessionStore` / `Session`     | session              | 追加式事件日志；`messages()` 必须等于 `projectMessages(events())`                                   |
-| `Compactor`                    | session              | `shouldCompact` 轻量判断；`compact` 追加一条 `compaction` 事件                                      |
-| `ContextLoader`                | context              | 生成系统提示；工具访问路径后按需返回嵌套的上下文文件                                                |
-| `AgentEvent`                   | cli 消费             | 循环向界面层发出的流式事件                                                                          |
-| `Checkpointer`                 | checkpoint           | `save` 记录工作区文件并返回快照 id；`restore` 恢复到某个快照；`revert` 只还原几段快照之间改过的文件 |
+| 契约                           | 实现方               | 说明                                                                                                                                  |
+| ------------------------------ | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `LLMProvider`                  | llm                  | 一次模型请求，流式增量经 `onDelta` 回调，返回完整消息和用量                                                                           |
+| `Tool`（用 `defineTool` 构造） | tools/fs、tools/bash | `parse` 校验参数 → `permissions` 声明将要访问什么 → `execute` 执行                                                                    |
+| `PermissionEngine`             | permissions          | 同步 `evaluate` 给出 allow/ask/deny；`remember` 记住用户回答                                                                          |
+| `Approver`                     | cli                  | 仅在 `ask` 时被调用，向用户要答复                                                                                                     |
+| `SessionStore` / `Session`     | session              | 追加式事件日志；`messages()` 必须等于 `projectMessages(events())`                                                                     |
+| `Compactor`                    | session              | `shouldCompact` 轻量判断；`compact` 追加一条 `compaction` 事件                                                                        |
+| `ContextLoader`                | context              | 生成系统提示；工具访问路径后按需返回嵌套的上下文文件                                                                                  |
+| `AgentEvent`                   | cli 消费             | 循环向界面层发出的流式事件                                                                                                            |
+| `Checkpointer`                 | checkpoint           | `save` 记录工作区文件并返回快照 id；`restore` 恢复到某个快照；`revert` 只撤回几段快照之间做的改动（之后别人对同一文件的修改合并保留） |
 
 ### 循环（`src/core/loop.ts`）
 
@@ -73,7 +73,7 @@ src/testing/      测试用内存替身
 
 并行：工具默认一个接一个执行。工具可以声明 `concurrent(args)`；一步里有两个以上调用、且每一个都声明可并行时，循环同时执行它们，否则整步顺序执行（参数无法解析、未知工具也算不可并行）。并行时权限判定、审批和检查点仍然逐个进行；结果按调用顺序写入日志和发出 `tool_end`，与完成先后无关。`ToolContext.toolCallId` 是所属调用的 id。目前只有 `task` 的 `explore` 声明可并行。
 
-撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。撤销只还原这个回合改过的文件（`undoSpans`）：从一个 `beforeTools: true` 的快照到日志里的下一个快照是一段，段内有差异的文件恢复成该段开始时的样子，其余文件不动，所以别的会话或用户在模型作答时、等审批时、回合之后做的改动不受影响。后面没有快照的一段（进程在工具执行中被杀，结果还没来得及记）算到当前工作区为止；进程在等审批时被杀则没有段，因为什么都没执行。旧版本写的日志里快照不带 `beforeTools`（回合开始那条没有这个字段即按旧规则处理）：每批调用从它的结果之前最后一个快照算到下一个快照，会把两批之间别人的改动也算进来。`App.undo` 调 `checkpointer.revert`、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被恢复了。只恢复文件，不回退对话。
+撤销（`undoTarget`，`src/core/undo.ts`）：撤销的目标是「最近一个尚未撤销的回合」开始前的快照；每条 `restore` 事件撤回它指向的回合及其后的回合，所以连续撤销是一回合一回合往回退。撤销只还原这个回合改过的文件（`undoSpans`）：从一个 `beforeTools: true` 的快照到日志里的下一个快照是一段，段内的改动被撤回，其余文件不动，所以别的会话或用户在模型作答时、等审批时、回合之后做的改动不受影响；同一个文件在段之后又被改过时做三方合并（见 checkpoint 的 `revert`），合并不了就整个拒绝、什么都不改，也不追加 `restore` 事件，这个回合仍然可以再撤销。后面没有快照的一段（进程在工具执行中被杀，结果还没来得及记）算到当前工作区为止；进程在等审批时被杀则没有段，因为什么都没执行。旧版本写的日志里快照不带 `beforeTools`（回合开始那条没有这个字段即按旧规则处理）：每批调用从它的结果之前最后一个快照算到下一个快照，会把两批之间别人的改动也算进来。`App.undo` 调 `checkpointer.revert`、追加 `restore` 事件，并追加一条 user 消息告诉模型哪些文件被撤销改动了、之后的修改保留着。只恢复文件，不回退对话。
 
 工具列表：发给模型的工具列表是 `projectTools(session.events())`，即日志里 `tools` 事件（`added` 为新增或描述、schema 变了的工具的完整 spec，`removed` 为不再提供的工具名）依次作用的结果。每次模型请求之前，循环把它和 `deps.tools.specs()` 比较（`diffTools`），不一致就先追加一条 `tools` 事件再发请求；所以会话的第一次请求之前记下完整列表，之后只在列表变化（MCP 重连、`list_changed`、恢复会话时配置变了）时记差异。任何一次请求带的工具列表都能从它之前的日志重建。`tools` 事件不产生消息，压缩不影响它。
 
@@ -289,7 +289,7 @@ src/testing/      测试用内存替身
 - `save()`：把工作区当前文件写成一个 tree（`git --git-dir=<storeDir> --work-tree=<projectRoot> add -A` + `write-tree`，或等价做法），返回 tree 的哈希作为快照 id。文件没变则 id 不变。遵守项目的 `.gitignore`；永不记录 `.git/`、`.wanli/`；超大文件（上限在实现里定）跳过并经 `onWarning` 报告一次。任何失败（没装 git、磁盘满）都 resolve `undefined` 并经 `onWarning` 报告一次，绝不 reject。
 - `restore(id)`：把工作区恢复成快照记录的样子，返回改动的相对路径：内容不同的文件写回，快照之后新建的（且未被忽略的）文件删除，快照里有而现在没有的文件恢复；保留权限位和符号链接。被忽略的文件、`.git/`、`.wanli/` 一概不动。未知 id 或失败抛 `HarnessError('checkpoint_failed')`。
 - 安全：工作区内容不可信。git 调用不得读取项目的 git 配置、钩子、属性过滤器（`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` 置空，影子目录自己的配置关掉 hooks、fsmonitor、过滤器），不得经符号链接写到项目之外；嵌套的 git 仓库（子模块或普通子目录里的 `.git`）要有明确且有测试的行为。git 子进程的环境不带模型 key。
-- `revert(spans)`：每段 `{ from, to }` 里有差异的文件恢复成第一个提到它的那段的 `from` 里的样子，其余文件不动；`to` 省略表示当前工作区。和 `restore` 一样拒绝毁掉未记录的文件，返回改动的相对路径。只写两段之间有差异的路径：别人在这期间改的其他文件不动；要还原的文件自己在这期间又被改了，或者回合之后有人在要还原的路径上建了文件或目录（挡住了位置），就报错且什么都不改。
+- `revert(spans)`：只撤回每段 `{ from, to }` 自己做的改动，其余文件不动；`to` 省略表示当前工作区。对段里改过的每个路径，记 `before` 为它在 `from` 里的样子、`after` 为它在 `to` 里的样子、`now` 为工作区里现在的样子：`now` 等于 `after`（之后没人动过）就恢复成 `before`；`now` 已经等于 `before` 就不动；三者都是普通文件而 `now` 和两者都不同，就按行做三方合并（`git merge-file`，基准 `after`，一侧 `now`，另一侧 `before`），合并干净就写入合并结果，可执行位同理。同一路径被多段改过时从最新一段往回逐段撤回。合并有冲突、文件是二进制、涉及符号链接、或者这个文件是段里新建/删除的而之后又被改了，都算冲突：只要有一个冲突就抛 `HarnessError('checkpoint_failed')`（列出冲突的文件和原因，说明怎么处理），一个文件都不写，工作区里也绝不写入冲突标记，没有「强行覆盖」的开关。合并在影子目录里的临时副本上做，和其他 git 调用一样不读项目的配置和 `.gitattributes`（合并驱动、过滤器都不生效），字节原样进出。和 `restore` 一样拒绝毁掉未记录的文件，返回改动的相对路径；计算期间文件又被改了，或者回合之后有人在要还原的路径上建了文件或目录（挡住了位置），也报错且什么都不改。
 - 并发的 `save`/`restore` 要串行化。影子目录按项目分开（调用方已按项目给出 `storeDir`），需要能长期使用（定期 `gc` 或说明增长方式）。
 - 测试：真实 git + 临时目录；覆盖新增/修改/删除/权限位/符号链接的往返、`.gitignore`、无 git 时降级、恶意 `.gitattributes`/钩子不被执行、不改动项目自己的 `.git`。
 
@@ -415,7 +415,7 @@ src/testing/      测试用内存替身
 - `memory/list`、`memory/read`、`memory/write`、`memory/delete`（`src/server/memory.ts`）：界面替用户查看和修改长期记忆，等同于 CLI 的 `/memory`，是用户自己的动作，所以不经过模型的审批。只需要 `initialize`，不需要打开会话；参数只有 `scope`（`user`/`project`）和可选的 `topic`，没有路径，未知字段一律拒绝；读写全部交给 `MemoryStore`（主题名校验、预算、凭据检查、不跟随符号链接都在那里）。`memory/read` 带回内容的 SHA-256 作为 `revision`，写和删可以带 `ifRevision`，对不上就回 `memory_conflict`、不动文件。这些请求不往任何会话日志里写东西，也不改变已打开会话的系统提示：改动只对之后新开的会话生效，而新会话看到的记忆照旧记在它自己的系统消息里（模型可见 ⟺ 已记录不变）。
 - `mcp/reconnect`：用户发起的 MCP 重连（`app.reconnectMcp(server?)`），可指定一个服务器，回重连之后的 `mcp` 状态和 `warnings`。只需要 `initialize`，回合进行中也可以发；服务器仍然连不上不算错误，体现在状态里。桌面端 MCP 列表里失败服务器的「重试」发的就是它，不再重启整个进程。
 - `skill/list`、`skill/expand`（#105）：界面列出可以当命令运行的 skill（名称、描述、`scope`、`SKILL.md` 路径、参数提示），以及把 `{ name, arguments? }` 展开成一回合的输入 `{ input, skill }`。和 `memory/*` 一样只需要 `initialize`、不需要打开会话，不往任何日志里写东西；`name` 只能是 skill 名（不是路径），未知字段拒绝。界面随后用 `turn/run` 把 `input` 原样发出去，所以模型看到的就是日志里的那条用户消息。这是协议的增量扩展，`PROTOCOL_VERSION` 不变；旧内核回 `unknown_method`，界面就不提供 skill 命令。
-- `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
+- `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败（包括某个回合的改动和之后的修改合并不了）时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
 - stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
 - 测试用 `src/testing` 的替身和内存流，覆盖每个方法、审批往返、中止、断开、坏输入。
 
@@ -491,8 +491,8 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - **会话锁只在同一台机器上能判断持有者是否还活着。** 锁文件记录的主机名不同，或无法判断时，一律当作仍被持有；网络文件系统上的行为没有测过。
 - **MCP 服务器不在沙箱里。** stdio 服务器是以你的身份在宿主机上启动的进程（环境里不带模型密钥），HTTP 服务器由 harness 进程直接访问；约束它们的只有 `mcp` 权限审批。服务器只能在用户级配置里添加。连接断开后不在后台重连，而是在下一次调用或用户执行 `/mcp`（桌面端点「重试」）时重连；连接断开时已经发出的调用不会重发，服务器可能已经执行过它。工具列表会在重连或服务器通知后变化，系统提示里的工具说明不随之更新。配置里直接写的 `env`、`headers` 值短于 8 个字符时不做脱敏（否则 `1`、`info` 这类值会把输出改得面目全非）；密钥请用 `${环境变量}` 引用，引用的值 3 个字符起就脱敏。
 - **快照不含被忽略的文件。** `.gitignore` 忽略的文件、`.git/`、`.wanli/`、超过 10 MB 或读不了的文件不记录也不恢复；空目录记录不了；权限位只保留可执行位。恢复会覆盖未记录内容时拒绝执行，不会强行覆盖。
-- **`/undo` 按文件还原，不做合并。** 被撤销的回合改过的文件会整个恢复成回合改它之前的样子，之后别人对同一个文件的修改也会被盖掉（撤销前的状态记在 `restore` 事件的 `before` 快照里）；别的会话在这个回合的工具调用运行期间改的文件也会算进来。
-- **回退（`/rewind`、`session/fork` 带 `restoreFiles`）是「撤销若干回合 + 分叉」，不是原子操作。** 撤销到一半失败时不会建新会话，已经撤销的回合和 `/undo` 做的一样记在原会话里。文件的恢复范围和限制同 `/undo`；新会话的对话里没有被回退的回合，原会话则被告知文件已恢复。
+- **`/undo` 的合并按行、不问人。** 被撤销的回合改过的文件，之后别人又改了同一个文件时做三方合并；改到了同样的行、文件是二进制或符号链接、或者文件是这个回合新建/删除的，就拒绝撤销并列出文件，由人自己处理后再撤销，没有逐个文件选择或强行覆盖的办法。合并干净不代表语义正确（撤销前的状态记在 `restore` 事件的 `before` 快照里）。别的会话在这个回合的工具调用运行期间改的内容会算作这个回合的改动。
+- **回退（`/rewind`、`session/fork` 带 `restoreFiles`）是「撤销若干回合 + 分叉」，不是原子操作。** 撤销到一半失败（例如较早的一个回合合并冲突）时不会建新会话，已经撤销的回合和 `/undo` 做的一样记在原会话里。文件的恢复范围和限制同 `/undo`；新会话的对话里没有被回退的回合，原会话则被告知文件已恢复。
 - **`fetch` 发出去的网址本身可以带数据。** 批准一个主机就是允许模型向它发任意路径和查询串的 GET；按主机记住之后不再逐个网址确认。不要对你不信任的主机选「总是允许」。`fetch` 由 harness 进程直接发起，不经过 bash 沙箱，`sandbox.allowedDomains` 管不到它（它有自己的地址底线和按主机的权限）。返回的网页内容是不可信输入，标注只是提醒模型，挡不住提示注入。
 - **`/undo` 不回退对话，也管不到工作区之外。** bash 命令在项目外造成的改动、MCP 工具造成的外部影响都不会被撤销。
 - **只有只读子 agent 并行。** 一步里的多个 `explore` 调用同时运行；`general` 子 agent 仍然一次一个，等工作树隔离。子 agent 用的是同一份价格表，模型不同时费用标为近似值。

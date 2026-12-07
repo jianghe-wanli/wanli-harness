@@ -520,7 +520,7 @@ export function UndoConfirmDialog(props: { confirm: UndoConfirm }) {
         </div>
         <div className="dlg-b">
           <p className="dlg-lead">
-            会还原最近 <b>{confirm.steps}</b> 个回合的文件改动，将工作区恢复到该快照保存时的状态。
+            会撤销最近 <b>{confirm.steps}</b> 个回合对文件做的改动；这之后别人对文件做的修改会保留。
           </p>
           <div className="dlg-card">
             <div className="dlg-card-t">
@@ -534,7 +534,7 @@ export function UndoConfirmDialog(props: { confirm: UndoConfirm }) {
           </div>
           <p className="dlg-note">
             恢复只还原工作区文件，不回退对话记录；恢复后会在对话里告知模型哪些文件被还原了。
-            被撤销回合改动过的文件会直接覆盖恢复，且无法在界面中重做。
+            同一个文件之后又被改过时会合并；合并不了就不撤销，任何文件都不会被改动。撤销无法在界面中重做。
           </p>
         </div>
         <div className="dlg-f">
@@ -629,7 +629,7 @@ export function RewindConfirmDialog(props: { confirm: RewindConfirm }) {
                 <b>回退：恢复文件并回到这里</b>
                 <small>
                   {confirm.restorable
-                    ? `先撤销之后 ${confirm.turns} 个回合的文件改动，再从这里继续。被改动过的文件会直接覆盖恢复。`
+                    ? `先撤销之后 ${confirm.turns} 个回合的文件改动，再从这里继续。之后别人改过的内容会保留；合并不了时停下，不新建会话。`
                     : snapshotsOff
                       ? '这个项目没有开启快照，文件无法恢复，只能分叉对话。'
                       : '这之后有回合没有留下快照，文件无法完整恢复，所以不提供；只能分叉对话。'}
