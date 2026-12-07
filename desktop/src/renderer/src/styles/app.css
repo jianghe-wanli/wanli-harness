@@ -1027,12 +1027,15 @@ html.mock .shade {
   width: clamp(440px, 50%, 740px);
 }
 .pane-card {
-  background: var(--surface);
+  background: var(--surface-2);
   border: 1px solid var(--line);
-  border-radius: 11px;
-  padding: 8px 6px;
+  border-radius: 14px;
+  padding: 10px 8px;
   margin-bottom: 12px;
   box-shadow: var(--card-shadow);
+}
+.light .pane-card {
+  background: var(--surface);
 }
 .file {
   margin-bottom: 12px;
@@ -2182,8 +2185,17 @@ button.mem-file:hover {
 .act-list {
   position: relative;
   margin-left: 7px;
-  padding-left: 14px;
-  border-left: 1.5px solid var(--line2);
+  padding-left: 15px;
+}
+.act-list::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 1.5px;
+  border-radius: 99px;
+  background: linear-gradient(180deg, transparent, var(--line2) 14%, var(--line2) 86%, transparent);
 }
 .act-list .row {
   margin-left: -6px;
@@ -2194,8 +2206,8 @@ button.mem-file:hover {
 .set-sec {
   background: var(--surface-2);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 13px 15px 14px;
+  border-radius: 14px;
+  padding: 15px 16px 16px;
   margin-bottom: 12px;
 }
 .set-sec:last-child {
@@ -2217,32 +2229,35 @@ button.mem-file:hover {
 .theme-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  border-radius: 10px;
-  border: 1px solid var(--line2);
+  gap: 9px;
+  padding: 9px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
   background: var(--surface);
   text-align: left;
   transition:
-    border-color 140ms var(--ease),
-    background 140ms var(--ease),
-    box-shadow 140ms var(--ease);
+    border-color 160ms var(--ease),
+    background 160ms var(--ease),
+    box-shadow 160ms var(--ease),
+    transform 140ms var(--ease);
 }
 .theme-card:hover {
-  border-color: var(--line-hi);
+  border-color: var(--line2);
+  transform: translateY(-1px);
 }
 .theme-card.on {
-  border-color: var(--accent);
+  border-color: var(--accent-line);
   background: var(--accent-bg);
   box-shadow: var(--accent-glow);
 }
 .theme-prev {
-  height: 54px;
-  border-radius: 7px;
-  border: 1px solid var(--line2);
+  height: 58px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
   overflow: hidden;
   display: grid;
   grid-template-columns: 30% 70%;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .theme-prev .tp-s {
   display: block;
@@ -2250,8 +2265,8 @@ button.mem-file:hover {
 .theme-prev .tp-m {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 9px 8px;
+  gap: 6px;
+  padding: 11px 10px;
 }
 .theme-prev .tp-m b {
   display: block;
@@ -2263,37 +2278,37 @@ button.mem-file:hover {
 }
 .theme-prev .tp-m b:last-child {
   width: 44%;
-  opacity: 0.55;
+  opacity: 0.5;
 }
 .theme-card.t-dark .theme-prev {
-  background: #191d25;
+  background: linear-gradient(150deg, #1d222c, #14171e);
 }
 .theme-card.t-dark .tp-s {
-  background: #13161c;
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  background: #101319;
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
 }
 .theme-card.t-dark .tp-m b {
-  background: #60a5fa;
+  background: #6ea8fe;
 }
 .theme-card.t-light .theme-prev {
-  background: #ffffff;
+  background: linear-gradient(150deg, #ffffff, #f6f8fc);
 }
 .theme-card.t-light .tp-s {
-  background: #eceff5;
-  border-right: 1px solid rgba(15, 23, 42, 0.08);
+  background: #edf0f7;
+  border-right: 1px solid rgba(15, 23, 42, 0.06);
 }
 .theme-card.t-light .tp-m b {
-  background: #1d6ce0;
+  background: #2b74e4;
 }
 .theme-card.t-system .theme-prev {
-  background: linear-gradient(90deg, #ffffff 50%, #191d25 50%);
+  background: linear-gradient(135deg, #f8fafd 49.5%, #161a22 50.5%);
 }
 .theme-card.t-system .tp-s {
-  background: linear-gradient(180deg, #eceff5 50%, #13161c 50%);
-  border-right: 1px solid rgba(128, 128, 128, 0.25);
+  background: rgba(120, 132, 156, 0.14);
+  border-right: 1px solid rgba(120, 132, 156, 0.18);
 }
 .theme-card.t-system .tp-m b {
-  background: linear-gradient(90deg, #1d6ce0 50%, #60a5fa 50%);
+  background: linear-gradient(90deg, #3b82f6, #6ea8fe);
 }
 .theme-lbl {
   display: flex;
@@ -2317,41 +2332,43 @@ button.mem-file:hover {
 .home-recents {
   width: 760px;
   max-width: calc(100% - 48px);
-  margin-top: 22px;
+  margin-top: 24px;
 }
 .home-rec-h {
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.03em;
   color: var(--text3);
-  margin-bottom: 9px;
+  margin-bottom: 10px;
   padding-left: 2px;
 }
 .home-rec-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 11px;
 }
 .home-rec {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 10px;
-  padding: 11px 13px;
-  border-radius: 11px;
+  gap: 11px;
+  padding: 13px 15px;
+  border-radius: 14px;
   border: 1px solid var(--line);
   background: var(--surface-2);
   text-align: left;
   box-shadow: var(--card-shadow);
   transition:
-    border-color 140ms var(--ease),
-    background 140ms var(--ease),
-    transform 120ms var(--ease);
+    border-color 160ms var(--ease),
+    background 160ms var(--ease),
+    transform 150ms var(--ease),
+    box-shadow 160ms var(--ease);
 }
 .home-rec:hover {
-  border-color: var(--line-hi);
+  border-color: var(--line2);
   background: var(--raised);
-  transform: translateY(-1px);
+  transform: translateY(-2px);
+  box-shadow: var(--comp-shadow);
 }
 .home-rec-t {
   font-size: 12.5px;

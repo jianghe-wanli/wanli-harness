@@ -7,21 +7,21 @@
 
 :root {
   color-scheme: dark;
-  --mica: #13161c;
+  --mica: #111318;
   --mica-bg:
-    radial-gradient(960px 520px at 6% -12%, rgba(96, 165, 250, 0.095), transparent 60%),
-    radial-gradient(760px 460px at 94% 4%, rgba(139, 108, 246, 0.065), transparent 58%), #13161c;
-  --surface: #191d25;
-  --surface-2: #1e232d;
-  --raised: #242a36;
-  --inset: #11141a;
-  --pop-bg: rgba(31, 36, 48, 0.92);
-  --hover: rgba(255, 255, 255, 0.055);
-  --sel: rgba(255, 255, 255, 0.095);
-  --line: rgba(255, 255, 255, 0.07);
-  --line2: rgba(255, 255, 255, 0.13);
-  --line-hi: rgba(255, 255, 255, 0.22);
-  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+    radial-gradient(960px 540px at 8% -14%, rgba(96, 165, 250, 0.085), transparent 62%),
+    radial-gradient(760px 460px at 92% 4%, rgba(139, 108, 246, 0.06), transparent 60%), #111318;
+  --surface: #171a21;
+  --surface-2: #1c2029;
+  --raised: #222733;
+  --inset: #101319;
+  --pop-bg: rgba(28, 32, 42, 0.92);
+  --hover: rgba(255, 255, 255, 0.048);
+  --sel: rgba(255, 255, 255, 0.085);
+  --line: rgba(255, 255, 255, 0.052);
+  --line2: rgba(255, 255, 255, 0.095);
+  --line-hi: rgba(255, 255, 255, 0.17);
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.045);
   --text: #f0f3f9;
   --text2: #a5b0c2;
   --text3: #6f7b90;
@@ -58,8 +58,8 @@
   --pop:
     0 0 0 1px rgba(255, 255, 255, 0.1), 0 20px 50px rgba(0, 0, 0, 0.56),
     0 4px 14px rgba(0, 0, 0, 0.32);
-  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), var(--specular);
-  --comp-shadow: 0 10px 32px rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.18), var(--specular);
+  --card-shadow: 0 2px 10px rgba(0, 0, 0, 0.16), var(--specular);
+  --comp-shadow: 0 14px 38px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.16), var(--specular);
   --desk:
     radial-gradient(900px 620px at 78% 108%, #3566e0 0%, transparent 62%),
     radial-gradient(760px 560px at 18% -12%, #4a3db5 0%, transparent 60%),
@@ -71,21 +71,21 @@
 
 .light {
   color-scheme: light;
-  --mica: #eceff5;
+  --mica: #f1f3f8;
   --mica-bg:
-    radial-gradient(960px 560px at 6% -12%, rgba(99, 155, 255, 0.15), transparent 60%),
-    radial-gradient(780px 500px at 95% 4%, rgba(167, 139, 250, 0.11), transparent 58%), #eceff5;
+    radial-gradient(960px 560px at 8% -14%, rgba(99, 155, 255, 0.13), transparent 62%),
+    radial-gradient(780px 500px at 94% 4%, rgba(167, 139, 250, 0.09), transparent 60%), #f1f3f8;
   --surface: #ffffff;
   --surface-2: #f7f9fc;
   --raised: #ffffff;
   --inset: #f2f4f8;
   --pop-bg: rgba(255, 255, 255, 0.94);
-  --hover: rgba(15, 23, 42, 0.045);
-  --sel: rgba(15, 23, 42, 0.075);
-  --line: rgba(15, 23, 42, 0.08);
-  --line2: rgba(15, 23, 42, 0.14);
-  --line-hi: rgba(15, 23, 42, 0.24);
-  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --hover: rgba(15, 23, 42, 0.04);
+  --sel: rgba(15, 23, 42, 0.068);
+  --line: rgba(15, 23, 42, 0.058);
+  --line2: rgba(15, 23, 42, 0.1);
+  --line-hi: rgba(15, 23, 42, 0.19);
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
   --text: #111827;
   --text2: #4b5563;
   --text3: #7b8698;
@@ -163,18 +163,19 @@ svg.i {
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.65;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 svg.i.s {
   width: 14px;
   height: 14px;
+  stroke-width: 1.6;
 }
 svg.i.xs {
   width: 12px;
   height: 12px;
-  stroke-width: 1.9;
+  stroke-width: 1.75;
 }
 
 .mono,
@@ -568,12 +569,12 @@ kbd {
 .msg-u div {
   max-width: 84%;
   background: var(--raised);
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   box-shadow: var(--card-shadow);
-  border-radius: 16px 16px 5px 16px;
-  padding: 10px 16px;
+  border-radius: 18px 18px 6px 18px;
+  padding: 11px 17px;
   font-size: 14px;
-  line-height: 1.65;
+  line-height: 1.68;
 }
 .light .msg-u div {
   background: var(--surface-2);
@@ -674,9 +675,9 @@ kbd {
   padding: 4px 0 16px;
 }
 .ask {
-  border: 1px solid var(--amber-line);
+  border: 1px solid color-mix(in srgb, var(--amber-line) 75%, transparent);
   background: var(--surface-2);
-  border-radius: 15px;
+  border-radius: 18px;
   box-shadow: var(--amber-glow), var(--specular);
   overflow: hidden;
   position: relative;
@@ -747,9 +748,9 @@ kbd {
 
 /* Buttons & keycaps */
 .btn {
-  height: 33px;
-  padding: 0 14px;
-  border-radius: 8px;
+  height: 34px;
+  padding: 0 15px;
+  border-radius: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -800,7 +801,7 @@ kbd {
 .comp {
   border: 1px solid var(--line2);
   background: var(--raised);
-  border-radius: 16px;
+  border-radius: 18px;
   box-shadow: var(--comp-shadow);
   transition:
     border-color 160ms var(--ease),
@@ -1212,7 +1213,7 @@ y {
 /* Subagent + Markdown */
 .sub {
   border: 1px solid var(--line);
-  border-radius: 11px;
+  border-radius: 13px;
   margin: 8px 0 10px;
   overflow: hidden;
   background: var(--surface-2);
@@ -1281,7 +1282,7 @@ y {
 }
 .code {
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 13px;
   overflow: hidden;
   margin-bottom: 13px;
   box-shadow: var(--card-shadow);
@@ -1359,7 +1360,7 @@ y {
 }
 .home h1 {
   font-size: 28px;
-  font-weight: 650;
+  font-weight: 560;
   letter-spacing: -0.025em;
   margin-bottom: 28px;
   display: flex;
@@ -1373,10 +1374,10 @@ y {
   align-items: center;
   gap: 8px;
   color: var(--text);
-  background: var(--surface-2);
-  border: 1px solid var(--line2);
-  border-radius: 10px;
-  padding: 3px 13px;
+  background: color-mix(in srgb, var(--accent-bg) 55%, var(--surface-2));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 4px 14px;
   box-shadow: var(--card-shadow);
   transition:
     background 140ms var(--ease),
@@ -1410,13 +1411,12 @@ y {
 .keys kbd {
   opacity: 1;
   font-size: 11px;
-  background: var(--surface-2);
-  border: 1px solid var(--line2);
-  border-radius: 5px;
-  padding: 1.5px 6px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 7px;
   margin-right: 6px;
   color: var(--text2);
-  box-shadow: 0 1px 0 var(--line);
 }
 
 /* Popovers & menus */
