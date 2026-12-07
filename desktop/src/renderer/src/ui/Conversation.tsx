@@ -138,14 +138,17 @@ function Tools(props: { item: Extract<Item, { kind: 'tools' }>; actions: Markdow
           <Icon name="chevron" size="xs" className={open ? '' : 'shut'} />
         </button>
       )}
-      {(open || !item.header) &&
-        item.rows.map((row) =>
-          row.kind === 'task' ? (
-            <SubCard key={row.id} row={row} actions={props.actions} />
-          ) : (
-            <Row key={row.id} row={row} />
-          ),
-        )}
+      {(open || !item.header) && (
+        <div className={item.rows.length > 1 ? 'act-list' : undefined}>
+          {item.rows.map((row) =>
+            row.kind === 'task' ? (
+              <SubCard key={row.id} row={row} actions={props.actions} />
+            ) : (
+              <Row key={row.id} row={row} />
+            ),
+          )}
+        </div>
+      )}
     </div>
   )
 }
