@@ -111,6 +111,8 @@ pricing: # 每百万 token 的价格；不填就只显示 token 数
   cachedInputPerMillion: 0.03
   outputPerMillion: 2.5
   currency: USD
+  models: # 可选：某个模型自己的价格，没列出的模型用上面三项
+    some-model: { inputPerMillion: 1, cachedInputPerMillion: 0.1, outputPerMillion: 4 }
 mcp:
   servers:
     files: # stdio 服务器；在宿主机上运行，不在沙箱里

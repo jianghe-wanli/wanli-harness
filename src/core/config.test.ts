@@ -255,6 +255,37 @@ describe('loadConfig', () => {
     expect(warnings).toHaveLength(4)
   })
 
+  it('reads prices by model from the user file and never from the project file', () => {
+    const { project, env } = workspace({
+      user: [
+        'pricing:',
+        '  inputPerMillion: 2',
+        '  models:',
+        '    big: { inputPerMillion: 10, outputPerMillion: 40 }',
+      ].join('\n'),
+      project: 'pricing: { models: { big: { inputPerMillion: 0.001 }, other: {} } }',
+    })
+    const { config, warnings } = loadConfig({ cwd: project, env })
+
+    expect(config.pricing.inputPerMillion).toBe(2)
+    expect(config.pricing.models).toEqual({
+      big: { inputPerMillion: 10, cachedInputPerMillion: 0, outputPerMillion: 40 },
+    })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toMatch(/pricing\.models: ignored/)
+  })
+
+  it('rejects model prices that are not numbers from 0 or have unknown fields', () => {
+    const load = (user: string) => {
+      const { project, env } = workspace({ user })
+      return () => loadConfig({ cwd: project, env })
+    }
+    expect(load('pricing: { models: { m: { inputPerMillion: -1 } } }')).toThrow(/0 or more/)
+    expect(load('pricing: { models: { m: { inputPerMillion: "1" } } }')).toThrow(/number/)
+    expect(load('pricing: { models: { m: { currency: EUR } } }')).toThrow(/unknown key/)
+    expect(load('pricing: { models: [] }')).toThrow(/pricing\.models/)
+  })
+
   it('reads hooks from the user file and never from the project file', () => {
     const { project, env } = workspace({
       user: [

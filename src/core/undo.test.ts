@@ -49,6 +49,24 @@ describe('costOf', () => {
     const none = { ...pricing, inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0 }
     expect(costOf({ inputTokens: 10, outputTokens: 10 }, none)).toBeUndefined()
   })
+
+  it('prices a model by its own entry and any other model by the default list', () => {
+    const perModel = {
+      ...pricing,
+      models: { big: { inputPerMillion: 10, cachedInputPerMillion: 1, outputPerMillion: 40 } },
+    }
+    const usage = { inputTokens: 1_000_000, outputTokens: 1_000_000 }
+    expect(costOf(usage, perModel, 'big')).toBeCloseTo(50)
+    expect(costOf(usage, perModel, 'small')).toBeCloseTo(10)
+    expect(costOf(usage, perModel)).toBeCloseTo(10)
+    expect(costOf(usage, perModel, 'toString')).toBeCloseTo(10)
+  })
+
+  it('is unknown for a model whose own entry is all zero', () => {
+    const free = { inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0 }
+    const perModel = { ...pricing, models: { local: free } }
+    expect(costOf({ inputTokens: 10, outputTokens: 10 }, perModel, 'local')).toBeUndefined()
+  })
 })
 
 describe('undoSpans', () => {

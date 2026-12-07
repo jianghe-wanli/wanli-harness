@@ -158,6 +158,45 @@ describe('/status usage', () => {
     expect(await t.run(['--resume', session.meta.id], '/status\n/exit\n')).toBe(0)
     expect(t.out()).toMatch(/cost {5}550\.00 CNY \(approximate: .*other-model\)/)
   })
+
+  it('prices another model by its own entry, and then the cost is not approximate', async () => {
+    const t = cli({
+      config: (config) => {
+        priced(config)
+        config.pricing.models = {
+          'other-model': { inputPerMillion: 10, cachedInputPerMillion: 0, outputPerMillion: 0 },
+        }
+      },
+    })
+    const session = await t.world.store.create({ cwd: t.cwd })
+    await session.append({
+      type: 'usage',
+      usage: { inputTokens: 1_000_000, outputTokens: 0, cachedInputTokens: 500_000 },
+      model: 'other-model',
+    })
+    expect(await t.run(['--resume', session.meta.id], '/status\n/exit\n')).toBe(0)
+    expect(t.out()).toMatch(/cost {5}5\.00 CNY/)
+    expect(t.out()).not.toContain('approximate')
+  })
+
+  it('shows no cost when every logged request is of a model priced at zero', async () => {
+    const t = cli({
+      config: (config) => {
+        priced(config)
+        config.pricing.models = {
+          'free-model': { inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0 },
+        }
+      },
+    })
+    const session = await t.world.store.create({ cwd: t.cwd })
+    await session.append({
+      type: 'usage',
+      usage: { inputTokens: 1_000_000, outputTokens: 0 },
+      model: 'free-model',
+    })
+    expect(await t.run(['--resume', session.meta.id], '/status\n/exit\n')).toBe(0)
+    expect(t.out()).not.toMatch(/cost\s+\d/)
+  })
 })
 
 describe('headless usage summary', () => {
