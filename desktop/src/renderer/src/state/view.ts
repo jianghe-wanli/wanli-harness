@@ -14,6 +14,7 @@ import { parseDiff, type ParsedDiff } from './diff.ts'
 import { relativePath } from './format.ts'
 import { splitPlanNote, type PlanMark } from './plan.ts'
 import { splitSkillCommand } from './skills.ts'
+import { parseTodoArgs, TODO_NOTE_HEAD, TODO_TOOL_NAME, todosDone, type TodoItem } from './todos.ts'
 
 export type ToolKind =
   'bash' | 'read' | 'glob' | 'grep' | 'edit' | 'write' | 'task' | 'mcp' | 'other'
@@ -143,6 +144,8 @@ export interface View {
   running: boolean
   approval?: Approval
   approvalsWaiting: number
+  /** The todo list as the model last set it; empty when it keeps none. */
+  todos: TodoItem[]
   /** Changes of the latest turn plus what a pending approval would write. */
   files: FileChange[]
   commands: CommandRun[]
@@ -252,6 +255,10 @@ function makeRow(call: ToolCall, root: string): ToolRow {
       if (call.name === 'fetch') {
         label = '访问'
         code = str(args.url)
+        break
+      }
+      if (call.name === TODO_TOOL_NAME) {
+        label = '更新待办'
         break
       }
       label = '工具'
@@ -516,6 +523,8 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
   let reminded = false
   let restored: { key: string; files: Set<string>; turns: number; first?: number } | undefined
   let n = 0
+  let todos: TodoItem[] = []
+  const todoCalls = new Map<string, TodoItem[]>()
   let requests = 0
   let pricedRequests = 0
 
@@ -574,7 +583,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
       case 'message': {
         const message = event.message
         if (message.role === 'user') {
-          // Three user messages are written by the harness, not typed by the person.
+          // Four user messages are written by the harness, not typed by the person.
           const undoNote =
             previous?.type === 'restore' && message.content.startsWith(UNDO_NOTE_HEAD)
           const reminder =
@@ -584,7 +593,9 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
             message.content.startsWith(EMPTY_REMINDER_HEAD)
           // A person's turn follows its checkpoint; the note is logged in the middle of one.
           const stopNote = !checkpoint && message.content.startsWith(UNANSWERED_NOTE_HEAD)
-          if (undoNote || stopNote) break
+          const todoNote =
+            previous?.type === 'compaction' && message.content.startsWith(TODO_NOTE_HEAD)
+          if (undoNote || stopNote || todoNote) break
           if (reminder) {
             reminded = true
             break
@@ -605,7 +616,13 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
             t.items.push({ kind: 'text', key: key(t), text: message.content, live: false })
             t.answer = message.content
           }
-          for (const call of message.toolCalls ?? []) pushRow(t, makeRow(call, root))
+          for (const call of message.toolCalls ?? []) {
+            pushRow(t, makeRow(call, root))
+            if (call.name === TODO_TOOL_NAME) {
+              const list = parseTodoArgs(call.arguments)
+              if (list !== undefined) todoCalls.set(call.id, list)
+            }
+          }
         } else if (message.role === 'tool') {
           const t = current(event.ts)
           let row = t.rows.get(message.toolCallId)
@@ -614,6 +631,12 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
             pushRow(t, row)
           }
           applyResult(row, message.content, message.isError === true)
+          const list = todoCalls.get(message.toolCallId)
+          todoCalls.delete(message.toolCallId)
+          if (list !== undefined && message.name === TODO_TOOL_NAME && message.isError !== true) {
+            todos = list
+            row.summary = list.length === 0 ? '已清空' : `${todosDone(list)}/${list.length} 完成`
+          }
           if (previous && row.durationMs === undefined) {
             const ms = Date.parse(event.ts) - Date.parse(previous.ts)
             if (Number.isFinite(ms) && ms >= 0 && event.seq > 0) row.durationMs = ms
@@ -878,6 +901,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
     running: live.running,
     ...(approval ? { approval } : {}),
     approvalsWaiting: live.approvals.length,
+    todos,
     files,
     commands: last ? last.commands : [],
     added: files.reduce((sum, f) => sum + f.added, 0),

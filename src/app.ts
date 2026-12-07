@@ -46,6 +46,7 @@ import {
   type SandboxStatus,
 } from './tools/bash/index.ts'
 import { createFsTools } from './tools/fs/index.ts'
+import { createTodoTool, keepTodosAcrossCompaction, todoDenied } from './tools/todo/index.ts'
 
 // The interface layers may import only this file, so what they need of memory is handed on here.
 export { createMemoryStore, MemoryError } from './memory/index.ts'
@@ -56,6 +57,16 @@ export {
   readNativeSandboxAck,
   revokeNativeSandboxAck,
 } from './tools/bash/index.ts'
+
+// The session's todo list, for the interface layers to show.
+export {
+  createTodoTool,
+  currentTodos,
+  todosOfCall,
+  TODO_NOTE_HEAD,
+  TODO_TOOL_NAME,
+} from './tools/todo/index.ts'
+export type { TodoItem, TodoState, TodoStatus } from './tools/todo/index.ts'
 
 export { splitSkillCommand } from './context/index.ts'
 export type { Skill, SkillExpansion } from './context/index.ts'
@@ -212,6 +223,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     const ownsProject = (cwd: string): boolean =>
       samePath(resolvePaths({ cwd, env }).projectStateDir, paths.projectStateDir)
     tools.register(hooks.wrapTool(createMemoryTool(memory, { ownsProject })))
+    // Main agent only: a subagent's list would be shown to nobody.
+    if (!todoDenied(config.permissions.rules)) tools.register(hooks.wrapTool(createTodoTool()))
     const permissions: PermissionEngine = await createPermissionEngine({
       config: config.permissions,
       projectRoot: paths.projectRoot,
@@ -225,7 +238,8 @@ export async function createApp(options: AppOptions): Promise<App> {
       sessionsDir: paths.sessionsDir,
       onWarning: (warning) => pushOnce(warnings, warning),
     })
-    const compactor: Compactor = createCompactor({ config: config.compaction })
+    const subagentCompactor: Compactor = createCompactor({ config: config.compaction })
+    const compactor = keepTodosAcrossCompaction(subagentCompactor)
     const newContext = () =>
       createContextLoader({ projectRoot: paths.projectRoot, home: paths.home })
     const context = createContextLoader({
@@ -250,7 +264,7 @@ export async function createApp(options: AppOptions): Promise<App> {
               tools: subagentTools,
               permissions,
               approver: options.approver,
-              compactor,
+              compactor: subagentCompactor,
             },
             maxToolResultChars: config.limits.maxToolResultChars,
             sessions,

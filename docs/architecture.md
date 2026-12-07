@@ -407,6 +407,16 @@ Gemini（`gemini.ts`）：
 - **不随 `/undo`、`/rewind` 回退**：记忆在工作区之外，不在快照里。
 - 测试只用临时目录：存储与预算、符号链接、快照与转义、工具、权限（`..`、非 `.md`、符号链接文件、目录被换成符号链接、规则与记住的回答）、组装后的端到端（日志可重建、审批、只读、子 agent）、`/memory`。
 
+### tools/todo
+
+`createTodoTool(): Tool`、`currentTodos(events)`、`keepTodosAcrossCompaction(compactor)`。
+
+- `todo` 工具：唯一的参数 `todos` 是**整份**列表（`{content, status}`，`status` 取 `pending`、`in_progress`、`completed`），每次调用整份替换；空数组清空。最多 50 项、每项 300 字符、最多一项 `in_progress`，不认识的字段和状态都拒绝，错误信息说明怎么改。
+- 没有权限请求：不读写文件、不执行命令、不联网，所以任何权限模式（含只读和计划模式）和无界面模式下都可用。只注册给主 agent，子 agent 没有。
+- **状态只在会话日志里**：工具自己不保存任何东西。当前列表就是日志里最后一次成功的 `todo` 调用的参数（`currentTodos`，纯函数），所以恢复、分叉、回退之后看到的列表与日志一致，也不需要新的事件类型或协议方法。
+- 压缩：`app.ts` 用 `keepTodosAcrossCompaction` 包住主 agent 的压缩器。压缩把设定列表的那次调用摘要掉、而列表里还有未完成项时，紧跟 `compaction` 事件追加一条以 `[Todo list after compaction]` 开头的 user 消息，原样带上列表。它是 harness 写的（同撤销说明、空回复提醒），不算一个用户回合：`/rewind`、`/fork`、`session/fork` 和桌面端的回合列表都跳过紧跟在 `compaction` 事件之后的这条消息。
+- 界面：交互式 CLI 在每次成功更新后把列表打印在工具行下面，`/todos` 随时查看，恢复会话时有未完成项也会显示；条目文字是模型输出，过滤控制字符后显示。桌面端从 `session/open` 和 `session/appended` 的事件里算出列表（`desktop/src/renderer/src/state/todos.ts` 是 `parseTodos` 的镜像，有测试保证两边一致），有未完成项时显示在输入框上方，按纯文本渲染。
+
 ### cli（第二轮）
 
 - **用量和费用**：每个回合结束后显示一行本回合的 token 用量（含子 agent 和压缩），配置了 `pricing` 时同时显示费用（`costOf`）；`/status` 显示会话累计用量和费用，上下文占用只按不带 `source` 的 `usage` 事件算。无界面模式的最终摘要写 stderr；`--json` 不改变既有事件格式。
