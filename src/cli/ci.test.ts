@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { createApp, type App } from '../app.ts'
+import { defineTool } from '../core/tool.ts'
+import type { Tool } from '../core/types.ts'
 import { ScriptedLLM, type ScriptedStep } from '../testing/fakes.ts'
 import { UsageError, parseArgs } from './args.ts'
 import type { HeadlessResult } from './headless.ts'
@@ -19,7 +21,7 @@ class Capture extends Writable {
 }
 
 /** The CLI over the real app (config, permission engine, tools) with a scripted model. */
-function real(steps: ScriptedStep[], userConfig = '') {
+function real(steps: ScriptedStep[], userConfig = '', extraTools: Tool[] = []) {
   const cwd = tempDir()
   const home = tempDir()
   writeFileSync(join(home, 'config.yaml'), userConfig)
@@ -45,6 +47,7 @@ function real(steps: ScriptedStep[], userConfig = '') {
         env: { WANLI_HOME: home },
         createApp: async (options) => {
           const app = await createApp({ ...options, llm })
+          for (const tool of extraTools) app.tools.register(tool)
           apps.push(app)
           return app
         },
@@ -227,6 +230,33 @@ describe('flags that restrict a run', () => {
     expect(t.out()).toContain('Stopped because the --max-cost limit was reached before')
     expect(t.out()).not.toContain('Interrupted by the user')
     expect(t.err()).not.toContain('[interrupted]')
+  })
+
+  it('prices the replies of a running subagent with the rates of the model that made them', async () => {
+    let stopped: boolean | undefined
+    // Stands for a subagent on another model: one reply of 10 input tokens, not in the log yet.
+    const nested = defineTool<unknown>({
+      spec: { name: 'nested', description: 'Runs a nested agent.', parameters: { type: 'object' } },
+      parse: (raw) => raw,
+      permissions: () => [],
+      async execute(_args, ctx) {
+        ctx.emit?.({
+          type: 'assistant_message',
+          message: { role: 'assistant', content: 'inner' },
+          usage: { inputTokens: 10, outputTokens: 0 },
+          model: 'dear-model',
+        })
+        stopped = ctx.signal.aborted
+        return { content: 'nested ran' }
+      },
+    })
+    const priced = `${PRICED}  models:\n    dear-model:\n      inputPerMillion: 3000000\n      outputPerMillion: 0\n`
+    const t = real([{ toolCalls: [call('c1', 'nested', {})] }, { text: 'never' }], priced, [nested])
+    // 10 for the outer request, then 30 for the inner one: 20 at the outer model's rate would stay below 25.
+    expect(await t.run(['-p', 'go', '--json', '--max-cost', '25'])).toBe(3)
+    expect(stopped).toBe(true)
+    expect(t.llm.requests).toHaveLength(1)
+    expect(t.err()).toContain('of --max-cost 25; stopping]')
   })
 
   it('stops at a cost that only rounding keeps below --max-cost', async () => {

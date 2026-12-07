@@ -157,7 +157,10 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
       if (event.type === 'subagent') {
         const inner = innermost(event)
         if (inner.type !== 'assistant_message') return
-        const cost = (unlogged.get(event.call.id) ?? 0) + (costOf(inner.usage, pricing, model) ?? 0)
+        // A subagent may run on another model, which has prices of its own.
+        const cost =
+          (unlogged.get(event.call.id) ?? 0) +
+          (costOf(inner.usage, pricing, inner.model ?? model) ?? 0)
         unlogged.set(event.call.id, cost)
       } else if (event.type === 'tool_end') {
         unlogged.delete(event.call.id)
