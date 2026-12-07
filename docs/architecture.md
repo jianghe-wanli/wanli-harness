@@ -64,7 +64,7 @@ src/testing/      测试用内存替身
 计时与中止的约定：
 
 - `tool_end.durationMs` 只算 `tool.execute` 的时间，不含等人审批；没有执行的调用（被拒绝、参数无效、已中止）为 0。
-- 模型请求在流式输出途中被中止时，provider 抛 `RequestAbortedError`，带上到那时为止的用量：服务端已经报过用量就用它，否则按已发送和已收到的文本估算（`estimated: true`）。循环把它记成一条 usage 事件（`aborted: true`，估算的再带 `estimated: true`），计入回合用量和费用；这类事件不用于判断是否压缩（回复没有进入对话）。压缩器的摘要请求被中止时，由压缩器自己记一条 `source: 'compaction'` 的同类事件。响应头到达之前就中止的请求没有用量可记。
+- 模型请求在流式输出途中被中止时，provider 抛 `RequestAbortedError`，带上到那时为止的用量：服务端已经报过用量就用它，否则按已发送和已收到的文本估算（`estimated: true`；中日韩文字每字算 1 个 token，其余每 4 个字符算 1 个）。循环把它记成一条 usage 事件（`aborted: true`，估算的再带 `estimated: true`），计入回合用量和费用；这类事件不用于判断是否压缩（回复没有进入对话）。压缩器的摘要请求被中止时，由压缩器自己记一条 `source: 'compaction'` 的同类事件。响应头到达之前就中止的请求没有用量可记。
 - 中止信号的 `reason` 是 `RunLimitError` 时（无界面模式的 `--max-cost`），被打断的工具调用的结果写「Stopped because the --max-cost limit was reached …」，否则写「Interrupted by the user …」（`stoppedBy(signal)`）。
 
 快照：给了 `checkpointer` 时，回合开始前（user 消息之前）`save` 一次，追加带 `turnStart` 的 `checkpoint` 事件。工具调用真正开始执行之前（权限已经放行之后）再 `save` 一次，事件带 `beforeTools: true`；这一批执行完、或者中途要停下来等人审批之前 `save` 一次，带 `beforeTools: false`。id 没变也照记：撤销靠这些事件确定工具是在哪几段时间里运行的，模型作答和等人审批的时间不算在内。没有执行的调用（被拒绝、参数不合法、被打断）不产生快照。`save` 失败不影响回合。
@@ -107,7 +107,7 @@ src/testing/      测试用内存替身
 
 - 始终流式请求（`stream: true`，并请求 usage）；`max_tokens` 取请求的 `maxOutputTokens`，没有给就用 `provider.maxOutputTokens`（provider 把它作为 `maxOutputTokens` 暴露给调用方）；按 `index` 组装工具调用增量；缺失的工具调用 id 自行生成。
 - 消息映射：`toolCalls` ↔ `tool_calls`，`toolCallId` ↔ `tool_call_id`。`reasoning`（如 DeepSeek 的 `reasoning_content`）要采集并经 `onDelta` 发出；是否回传给模型按目标接口的现行文档决定，不改内核类型。带工具调用或带文本的 assistant 消息回传 `reasoning_content`；既无文本也无工具调用的 assistant 消息不回传（有的网关对这种消息返回 HTTP 400）。
-- 用量：`inputTokens` 为含缓存的提示 token 总数；`cachedInputTokens` 兼容 OpenAI（`prompt_tokens_details.cached_tokens`）和 DeepSeek（`prompt_cache_hit_tokens`）两种字段。流里没有 usage 时用 `estimateTokens` 估算。
+- 用量：`inputTokens` 为含缓存的提示 token 总数；`cachedInputTokens` 兼容 OpenAI（`prompt_tokens_details.cached_tokens`）和 DeepSeek（`prompt_cache_hit_tokens`）两种字段。流里没有 usage 时自己估算：中日韩文字（汉字、假名、谚文、全角标点）每字 1 个 token，其余每 4 个字符 1 个，每条消息另加 4 个；没有中日韩文字时与内核的 `estimateTokens` 结果相同。
 - 重试：网络错误、408、429、5xx，指数退避加抖动，遵守 `Retry-After`，最多 `maxRetries` 次。只在尚未发出任何增量时重试；已发出增量后中断则抛 `ProviderError`（`retryable: true`）。
 - 上下文溢出（错误码或错误信息可识别时）抛 `ContextOverflowError`；其他失败抛 `ProviderError`，带 HTTP 状态码，错误信息里不得包含 API key。
 - API key 从 `env[config.apiKeyEnv]` 读取；缺失时在第一次 `chat()` 抛 `HarnessError('missing_api_key')`，说明要设置哪个环境变量。

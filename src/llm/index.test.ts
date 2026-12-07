@@ -668,6 +668,36 @@ describe('abort and timeout', () => {
     expect(usage?.outputTokens).toBeGreaterThan(0)
   })
 
+  it('estimates Chinese text at a token per character, other text at one per four', async () => {
+    const usageOf = async (prompt: string, reply: string) => {
+      const { provider } = setup([streamOf([sse([delta({ content: reply })], false)], 'hang')])
+      const controller = new AbortController()
+      const error = await rejection(
+        provider.chat(
+          { messages: [{ role: 'user', content: prompt }], signal: controller.signal },
+          () => controller.abort(),
+        ),
+      )
+      expect(error).toMatchObject({ code: 'aborted', estimated: true })
+      return (error as unknown as RequestAbortedError).usage
+    }
+    // Each message carries 4 tokens of overhead.
+    expect(await usageOf('12345678', 'abcdefghijkl')).toEqual({ inputTokens: 6, outputTokens: 7 })
+    expect(await usageOf('请解释这段代码。', '好的，这是一个排序函数')).toEqual({
+      inputTokens: 12,
+      outputTokens: 15,
+    })
+    // Mixed text, and a character outside the basic plane counted once.
+    expect(await usageOf('修复 login 的 bug', '𠮷')).toEqual({ inputTokens: 10, outputTokens: 5 })
+    // Vertical punctuation and the rarer kana blocks count as CJK too.
+    expect(
+      await usageOf('\uFE10\uFE11\uFE12\uFE19', '\u{1AFF0}\u{1AFF1}\u{1AFF2}\u{1AFF3}'),
+    ).toEqual({
+      inputTokens: 8,
+      outputTokens: 8,
+    })
+  })
+
   it('carries the usage the provider reported before an aborted stream ended', async () => {
     const chunk = {
       ...delta({ content: 'par' }),
