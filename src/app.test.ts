@@ -474,6 +474,8 @@ describe('MCP servers', () => {
             fake: {
               command: process.execPath,
               args: [FAKE_MCP_SERVER, JSON.stringify({ pages: page('env') })],
+              // Not every host of the tests has a sandbox; what a server is handed is the same without.
+              sandbox: { enabled: false },
             },
           },
         },
