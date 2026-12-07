@@ -214,7 +214,7 @@ Gemini（`gemini.ts`）：
   - `/proc` 下 uid 0 不需要任何权能就能写的内核接口（`/proc/sys`、`/proc/sysrq-trigger`、`/proc/bus`、`/proc/irq`、`/proc/fs`、`/proc/acpi`、`/proc/scsi`、`/proc/dynamic_debug`、`/proc/latency_stats`、`/proc/mtrr`、`/proc/pressure`）只读挂载。这些文件按属主位放行，丢掉权能挡不住；`/proc/sys/kernel/core_pattern`、`modprobe` 这类设置能让内核在沙箱外以 root 启动程序。向 `/proc/sysrq-trigger` 写一个字符就能让整台机器重启。bubblewrap 自己只在调用者对 `/proc/sys` 写权限检查失败时才遮盖它，root 恰好通过。`/proc/pressure/{cpu,io,memory}` 权限是 0666，任何用户都能写：按内核文档 `Documentation/accounting/psi.rst`，写入 `<some|full> <阈值 us> <窗口 us>` 会在主机内核里注册一个 PSI 触发器（没有 `CAP_SYS_RESOURCE` 时窗口必须是 2 秒的整数倍），触发器随文件描述符关闭而注销。它不能让内核执行程序，但这是主机全局的内核状态，沙箱里的命令没有理由改它，所以同样只读；读取压力数据不受影响。探测时核对存在的每一项都在只读挂载上，不是就拒绝。
   - `off`：不加沙箱。
 - **失败即拒绝**：`mode` 不是 `off` 而沙箱无法启用（未安装、内核禁用用户命名空间、非 Linux）时，每次调用返回错误并说明原因和处理办法，绝不裸跑。已知沙箱不可用时（启动时的 `sandboxStatus` 或上一条命令的探测失败），权限引擎本来要问人的命令不再声明权限请求，直接返回同样的错误，不让人批准一条必然被拒的命令；策略拒绝的命令照旧报拒绝。这样的调用在执行时重新探测：仍不可用就返回原因；已经可用也不运行（没有人批准过），让模型重新调用，下一次照常询问。`sandboxStatus` 用一次真实探测给出状态。
-- v1 不做后台进程和持久 shell。
+- v1 不做持久 shell。后台命令见下面的「tools/bash（后台命令，#124）」。
 - 测试：用真实 bash；沙箱测试验证项目外写入被拒、断网生效、`.wanli` 只读、超时杀进程组。沙箱不可用的环境里跳过沙箱用例，但「失败即拒绝」的路径必须有不依赖 bwrap 的测试。
 
 ### permissions
@@ -336,6 +336,7 @@ Gemini（`gemini.ts`）：
   - 起点是工作区现在的样子：已跟踪文件连同未提交的改动，加上没被忽略的未跟踪文件（用临时 index 在 `HEAD` 上做一个快照提交，再 `git worktree add --detach`；项目的 index、`HEAD`、分支都不动）。被忽略的文件（依赖、构建产物）不在工作树里，子 agent 的系统提示里说明了这一点。已暂存的内容决定什么算已跟踪：用 `git add -f` 暂存的被忽略文件也在工作树里。
   - 作用域跟着工作树：这次运行的文件工具、bash 工具及其沙箱、权限引擎、上下文加载器都由 `options.worktrees.scope(root, gitDir)` 以工作树为项目根重新构造（`src/app.ts` 用和主 agent 相同的配置）。于是「项目内」指的是工作树，真正的工作区在项目之外：沙箱里写不了，权限引擎按项目外路径处理。项目的 git 目录加进沙箱的可读目录（`git status`/`diff`/`log` 可用），但不可写，所以子 agent 不能提交。MCP 工具是沙箱外的服务器，不跟目录绑定，照常可用、照常过权限，不受工作树隔离。三处收紧：(1) 工作树里的文件是项目文件的副本，所以对项目文件有效的规则对副本同样有效：每个 read/write/exec 请求除了交给工作树的权限引擎，还按「在原项目里的同一路径」交给另一个以原项目为项目根的引擎（`WorktreeScope.asProject`，所有工作树运行共用一个）再判一次，取更严的结果，人的回答两边都记，所以只问一次。这两个引擎只属于工作树运行，记住的答案存在各自的文件里（`worktree-permissions.yaml`、`worktree-project-permissions.yaml`），不写工作区的 `permissions.yaml`：为工作树记住的批准不会放行工作区里的同一操作，工作区里记住的批准也不带进工作树。主 agent 自己的引擎只接管 deny（记住的拒绝在工作树里照样有效）；(2) `sandbox.writableRoots` 里包含（或位于）项目 git 目录的条目，在这次运行的沙箱和权限引擎里都去掉，否则仓库的 hooks 和配置就没有任何东西保护；(3) 文件和 bash 工具的 hooks 另建一份，`WANLI_PROJECT_ROOT` 是工作树。会话的工作目录不在项目内时拒绝（工作树只能从启动 harness 的那个项目建）。 同一目录下别的工作树（同时运行的子 agent 的，或被杀进程留下的）里的文件也是项目文件的副本，对它们的请求同样映射回项目里的路径来判定。 命令是按文本把工作树路径换成项目路径再判定的；项目路径里有空格或其他 shell 会解释的字符（Windows 路径的反斜杠、冒号也算）时这样换会变成另一条命令，所以这时写了工作树完整路径的命令直接拒绝，并告诉模型改用相对路径。
   - 改动怎么回来：子 agent 结束时（提前停下也一样）harness 把工作树的状态提交到快照之上，建分支 `wanli/task-<id>`，然后删除工作树。工具结果 = 报告 + 一段说明（分支名、`--stat` 摘要、查看和应用的命令）；报告按 `maxToolResultChars` 减去留给说明的余量截断。工作区什么都不改：主 agent 用普通的 git 命令经 `bash` 应用（`git show --format= --binary <分支> | git apply`），照常过权限、审批和检查点。没有改动就不建分支。说明里写明这些 git 命令要在项目根目录运行（在子目录里 `git apply` 会跳过目录外的文件）。git 忽略的文件不会被收集，随工作树一起删除；子 agent 的系统提示里说了。
+  - 工具：和在共享工作区里的 `general` 子 agent 同一套——文件工具和不带后台命令的 `bash`（没有 `bash_output`、`bash_stop`）以工作树为根，web 工具和 MCP 工具原样沿用；没有 `task`、`memory`、`ask_user`、`todo`。MCP 服务器是整个 App 共用的进程，在主项目里启动（沙箱也以主项目为准），所以工作树里的子 agent 调用 MCP 工具时作用在主项目上，不在工作树上，也不受工作树隔离；权限照常（`mcp` 请求按同一份规则判定、审批）。子 agent 的系统提示和 `task` 的说明里都写了这一点。
   - 失败即拒绝，不回退：项目不是 git 仓库、还没有提交、没装 git、快照或 `git worktree add` 失败、`scope` 抛错，都返回 `isError`，子 agent 不启动；绝不自动改在共享工作区里运行。错误信息告诉模型：只有在可以直接改工作区时才去掉 `worktree` 重新调用。改动记录不下来时结果是 `isError`，工作树留在原处并给出路径。
   - 安全：harness 自己在沙箱外对项目仓库运行 git，命令行上关掉 hooks 和 fsmonitor，环境里没有模型 key，也不继承任何 `GIT_*` 变量；收集改动时显式给出 git 目录和工作树，不读工作树里的 `.git` 文件（子 agent 可能改过它）。仓库自己的配置照常生效（它本来就受 `.git/config` 底线和沙箱保护）。在用户仓库里留下的东西：快照的无引用对象（由 git 的 gc 回收）和每次有改动的运行一个 `wanli/task-<id>` 分支。属性过滤器（clean/smudge，如 git-lfs）也照常运行：过滤器程序来自用户自己的 git 配置，子 agent 改不了，工作树里的 `.gitattributes` 只能在这些已配置的过滤器里挑。
 - 结果：成功时返回子 agent 的最终文本；因 `max_steps`、`token_budget`、`length`、`empty`、`aborted` 结束或抛错时返回 `isError: true`，说明原因并附上已有的部分文本和子会话 id。`spent` 报告子会话里全部模型用量（含压缩）。子 agent 的事件经 `ctx.emit` 交给界面层。
@@ -441,6 +442,7 @@ Gemini（`gemini.ts`）：
 - **`/rewind [n]` 和 `/fork [n]`**：回合按日志里人输入的 user 消息编号（撤销后的告知消息和空回复提醒不算）。`/fork` 调 `sessions.fork` 把当前会话整个复制成新会话并切过去，`/fork n` 只带上第 n 回合之前的事件；不动文件。`/rewind` 不带参数列出回合；`/rewind n` 先对当前会话连续调 `app.undo` 把第 n 回合及其后的回合的文件改动撤销，再像 `/fork n` 一样切到新会话。第 n 回合及其后只要有一个回合没有回合开始的快照，或者快照没有开启，`/rewind n` 就什么都不做并说明原因，提示改用 `/fork n`（只回退对话）。两个命令都不截断也不改写原会话的日志：原会话只会多出撤销追加的 `restore` 事件和告知消息，`/resume` 可以回去。回合进行中不可用。写进 `/help`。
 - **导出（`src/cli/export.ts`，#118）**：`renderSessionMarkdown(meta, events)` 把日志渲染成 Markdown：user 和 assistant 消息（含思考内容）、每个工具调用及其结果（按 `toolCallId` 配对，没有结果的注明）、`compaction` 标记及摘要、`restore` 标记；system 消息和 `usage`、`permission`、`checkpoint`、`hook`、`tools`、`compaction_part` 事件不导出，子 agent 的会话不内联。消息正文仍按 Markdown 输出，但代码之外的图片语法（`![` 写成 `!\[`）和 HTML（`<` 写成 `&lt;`）都变成文字，打开导出文件不会向任何地址发请求；只有顶格的围栏代码块和在同一行内闭合的行内代码按代码保留（上文有未配对的反引号、或行里有 `|` 时整行都转义，缩进的围栏按正文处理：宁可多转义）；正文里没闭合的顶格围栏会补上结束行，不会把后面的回合吞进代码块。同一个 `toolCallId` 被后面的回复再次使用时，每个调用配它之后记录的第一个结果。工具参数和结果放在围栏代码块里，围栏比内容里最长的反引号串多一个，内容不能提前结束代码块伪造标题；终端控制字符去掉；单个结果超过 20000 字符时截断并注明省略的字符数。写文件只有一处：`/export` 写到 `<home>/exports/<会话 id>.md`，不接受路径参数。这是用户自己的操作，不经过模型；没有走权限引擎，因为 `App` 不暴露它，而且目标固定在 harness home 里（仓库之外，日志本身就在那里，模型的写工具和沙箱都碰不到）。目录 0700、文件 0600；`exports` 不是真实目录（比如被换成符号链接）就拒绝；先以 `wx` 写临时文件再 rename，目标位置的符号链接被替换而不是被跟随。`wanli export <id>` 只写标准输出，不写任何文件；id 必须是 `[A-Za-z0-9][A-Za-z0-9_-]*`；它用把所有 MCP 服务器设为 `enabled: false` 的覆盖项建 `App`，所以不启动任何 MCP 进程，也不发模型请求、不需要密钥。
 - **子 agent 显示**：`subagent` 事件缩进显示在所属的 `task` 调用下面：子 agent 的工具调用各一行，文本增量不逐字显示，结束时显示步数。审批提示来自子 agent 时标明是哪个 `task` 调用（按请求里的 `origin`；没有时按正在运行的那个）。几个子 agent 同时运行时它们的行交替出现，换到另一个子 agent 时重新显示它的标题行。`--json` 原样输出 `subagent` 事件。
+- **后台命令（#124）**：`/jobs` 列出模型启动的后台命令及状态，`/jobs stop <id>`、`/jobs stop all` 结束它们；`/status` 在有后台命令时多一行计数；`background: true` 的审批提示写明命令会一直运行到被停止或会话结束；换会话或切换权限模式导致后台命令结束时说明结束了几个。
 - **MCP**：`mcp` 类型的审批提示显示服务器名、工具名和参数（JSON，多行，过长截断并说明），选项与其他类型相同；`/mcp` 先重连没连上的服务器、重新读已连接服务器的工具列表（`app.reconnectMcp()`），再列出每个服务器的状态、工具数和失败原因；启动横幅显示已连接的服务器数。
 - **生命周期**：退出前（正常退出、出错、Ctrl-C）调用 `session.close()` 和 `app.close()`；`/new`、`/resume` 换会话时关闭旧会话。`createApp` 传入 `version`。`session_locked` 错误显示成一句清楚的话（哪个进程占着这个会话）。
 - 测试沿用注入假 `App` 的做法（`src/cli/testkit.test.ts`）。
@@ -471,6 +473,7 @@ Gemini（`gemini.ts`）：
 - `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
 - `memory/list`、`memory/read`、`memory/write`、`memory/delete`（`src/server/memory.ts`）：界面替用户查看和修改长期记忆，等同于 CLI 的 `/memory`，是用户自己的动作，所以不经过模型的审批。只需要 `initialize`，不需要打开会话；参数只有 `scope`（`user`/`project`）和可选的 `topic`，没有路径，未知字段一律拒绝；读写全部交给 `MemoryStore`（主题名校验、预算、凭据检查、不跟随符号链接都在那里）。`memory/read` 带回内容的 SHA-256 作为 `revision`，写和删可以带 `ifRevision`，对不上就回 `memory_conflict`、不动文件。这些请求不往任何会话日志里写东西，也不改变已打开会话的系统提示：改动只对之后新开的会话生效，而新会话看到的记忆照旧记在它自己的系统消息里（模型可见 ⟺ 已记录不变）。
 - `mcp/reconnect`：用户发起的 MCP 重连（`app.reconnectMcp(server?)`），可指定一个服务器，回重连之后的 `mcp` 状态和 `warnings`。只需要 `initialize`，回合进行中也可以发；服务器仍然连不上不算错误，体现在状态里。桌面端 MCP 列表里失败服务器的「重试」发的就是它，不再重启整个进程。
+- `background/stop`、`background/changed`（#124，增量，不提升协议版本）：`ServerInfo.background` 和 `status/get` 的 `background` 是模型启动的后台命令列表；列表变化时发 `background/changed`（整个列表）；`background/stop {id}` 是用户发起的停止，回 `stopped` 和新列表，只需要 `initialize`，回合进行中也可以发。
 - `skill/list`、`skill/expand`（#105）：界面列出可以当命令运行的 skill（名称、描述、`scope`、`SKILL.md` 路径、参数提示），以及把 `{ name, arguments? }` 展开成一回合的输入 `{ input, skill }`。和 `memory/*` 一样只需要 `initialize`、不需要打开会话，不往任何日志里写东西；`name` 只能是 skill 名（不是路径），未知字段拒绝。界面随后用 `turn/run` 把 `input` 原样发出去，所以模型看到的就是日志里的那条用户消息。这是协议的增量扩展，`PROTOCOL_VERSION` 不变；旧内核回 `unknown_method`，界面就不提供 skill 命令。
 - `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败（包括某个回合的改动和之后的修改合并不了）时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
 - stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
@@ -485,6 +488,7 @@ Gemini（`gemini.ts`）：
 - `session/load` 先把日志回放成 `session/update`（用户/助手消息、思考、工具调用及其结果）再回应；只能用会话创建时的目录加载，并立刻 `claim()`。`cwd` 是网络路径、或者经由链接绕开了它真实所在的项目（项目配置按 `cwd` 的上级目录查找）时拒绝。
 - 事件映射：`text_delta`→`agent_message_chunk`，`reasoning_delta`→`agent_thought_chunk`，`tool_start`→`tool_call`，`tool_end`→`tool_call_update`，`assistant_message`→`usage_update`；子代理的工具调用以 `父调用id/子调用id` 上报，它的文字不上报。回合结束原因映射为 `end_turn`、`max_tokens`、`max_turn_requests`、`cancelled`。
 - 审批：`ask` 变成 `session/request_permission`，选项对应 `ApprovalAnswer`（一次 / `session` / `project` / 拒绝）。`cancelled`、未知选项、错误回应、格式不对（包括同时带 `result` 和 `error`、不是 JSON-RPC 2.0）、回合中止、客户端断开都按拒绝处理。
+- 后台命令：每个会话的 App 自己管理，`session/cancel`、关闭会话、断开连接和收到终止信号都会结束它们（终止信号一到就先结束，不等进行中的请求）。审批标题和说明里注明“后台”；`bash_output`、`bash_stop` 作为普通工具调用上报。ACP 没有列出或单独结束后台命令的方法，客户端只能通过取消回合或关闭会话结束它们。
 - 取消：`session/cancel` 和指向进行中 `session/prompt` 的 `$/cancel_request` 中止回合，`session/prompt` 回 `stopReason: cancelled` 而不是错误。
 - 客户端传来的 `mcpServers` 不启动（MCP 在沙箱外运行，只取自用户级配置），在 stderr 记一行；不调用客户端的 `fs/*`、`terminal/*`。
 - 提示词里的 `text`、`resource_link`、文本 `resource` 合成一条用户消息写进日志；图片、音频、二进制资源回 `-32602`。以 `/技能名` 开头时按技能展开。
@@ -494,6 +498,18 @@ Gemini（`gemini.ts`）：
 - 把 bubblewrap 相关代码整理到一个 `SandboxBackend` 接口之后（探测、为一次命令生成启动参数、名字），`createBashTool` 和 `sandboxStatus` 只通过接口使用它。对外行为、导出的工厂签名、错误措辞都不变。后端由平台决定，不加配置项。
 - WSL2：在 WSL 里（`/proc/sys/fs/binfmt_misc/WSLInterop*` 存在或内核版本串含 `microsoft`），沙箱内的命令不得能启动 Windows 程序（`cmd.exe`、`powershell.exe` 经 binfmt 互操作会在沙箱外以用户身份运行）。无论 `sandbox.network` 取何值都要挡住：去掉 `WSL_INTEROP` 等互操作环境变量，遮住 `/run/WSL` 和互操作用的套接字，并在探测时实际验证挡住了；验证不了就让探测失败（fail closed）；`/run/WSL` 存在而项目之外找不到可以试着启动的 Windows 程序（比如没有挂载 Windows 盘）也算验证不了。`/mnt/<盘符>` 下的项目要能正常读写。启动时“Windows 程序启动不了”的检查在不遮盘的挂载布局下进行（其余挂载相同）：盘被遮住后候选程序本身就不存在，那样检查会什么都没试就通过。
 - 非 Linux 平台的探测失败信息要说明：Windows 上请通过桌面应用或在 WSL2 里运行。
+
+### tools/bash（后台命令，#124）
+
+`createBashTools(options, limits?)` 返回 `{ tools, background }`：带 `background` 参数的 `bash`、`bash_output`、`bash_stop`，以及 `src/app.ts` 用的控制对象（状态、停止、按会话中止、关闭、变化通知）。`createBashTool` 不变，没有后台能力；子 agent 用的是它。
+
+- **启动**：`bash {command, background: true}` 不能带 `timeout_ms`。权限请求和前台一样是 `exec`，多一个 `background: true`（审批提示据此说明命令会一直运行）；沙箱探测和包装走同一条路径。探测失败、包装失败、或后端自己执行命令（原生 Windows 的 MXC/PowerShell）时拒绝，不会不受限地运行；原生 Windows 上（无论沙箱开关）模型看不到 `background` 参数。结果里是命令的 id（`bg-1`）和完整输出的日志文件路径，不等命令结束。
+- **读取**：`bash_output {id, wait_ms?}` 只返回上次读取之后的输出，并说明仍在运行、退出码或被谁停止；`wait_ms`（上限 120 s）等到有新输出、命令结束或回合中止。不带 `id` 列出本会话的命令。输出只通过工具结果到达模型，因此都在会话日志里；harness 不会主动把后台输出塞给模型。
+- **停止**：`bash_stop {id}` 结束整个进程组（SIGTERM，`killGraceMs` 后 SIGKILL）并返回剩余输出。用户也可以停（CLI `/jobs stop`、协议 `background/stop`），模型下次读取时被告知是用户停的、不要自行重启。
+- **归属**：命令属于启动它的会话；别的会话的 id 等同于不存在。`bash_output`、`bash_stop` 不需要权限：它们只触及本会话已经批准启动的命令。
+- **上限**：同时运行 8 个；已结束的保留 16 个供读取；每个命令未读输出在内存里最多 256 000 字符（超出丢中间并说明丢了多少），单次读取不超过 `bash.maxOutputChars`；日志文件不超过前台溢出文件的上限（64 MiB），超出后不再写并说明。
+- **生命周期**：回合被中止（Ctrl-C、`turn/abort`）时结束该会话的后台命令；`app.close()` 结束全部（CLI 的 `/new`、`/resume`、切换权限模式、退出；桌面端关闭或重连会话）。回合正常结束不影响它们。harness 进程退出时还有一个 `exit` 钩子杀掉残留的进程组。不随会话恢复。
+- **网络**：每次 bash 调用有自己的网络命名空间，后台命令也是：之后的前台命令连不到后台命令监听的端口（`sandbox.network: true` 或没有沙箱时可以）。域名白名单代理在命令存活期间保留，结束时关闭。
 
 ### tools/bash（原生 Windows：MXC 后端）
 
@@ -554,6 +570,8 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - 文档：`desktop/README.md` 追加如何本地打包、安装包里有什么。
 
 ## 已知限制
+
+- **后台命令的限制。** 原生 Windows 上不可用（MXC 沙箱自己执行命令，且 Windows 没有可整体终止的进程组）；不随会话恢复，换会话、切换权限模式、中止回合都会结束它们；没有 stdin；命令有新输出或退出时模型不会被主动告知，要它自己用 `bash_output` 读。沙箱关闭网络或使用域名白名单时，后台启动的服务只能在它自己那条命令里访问，别的命令和宿主机上的浏览器都连不到。
 
 - **Windows 原生沙箱（MXC）比 WSL2 弱，默认关闭。** 沙箱里的程序能截屏、能清空剪贴板、能按标题探知宿主窗口；MXC 向微软发送必需诊断数据。域名白名单不可用（设置了就是断网）。只在 Windows 11 25H2（ARM64，build 26200.9974）的 GitHub 托管机上实测过，x64 的 Windows 11 没有实测；`windows-latest`（Server 2025）没有进程容器。读取范围是逐路径授权，项目之外的工具链要用 `sandbox.readableRoots` 授权。
 - **记忆不回退、不加密、不去重。** `/undo`、`/rewind` 不还原记忆文件；文件是明文，凭据检查只认常见形状；`write` 是整文件替换，两个会话同时改同一个文件时后写的覆盖先写的（审批里的 diff 以写入前一刻的内容为准）。
