@@ -413,6 +413,10 @@ export function bashTool(
           await network?.finish()
           return failure('Background commands are not available here. The command was not run.')
         }
+        if (ctx.signal.aborted) {
+          await network?.finish()
+          return failure('Interrupted before the command started.')
+        }
         const logFile = join(dir, `${background.nextId()}-${randomBytes(4).toString('hex')}.log`)
         const started = await background.start({
           sessionId: ctx.sessionId,
@@ -428,6 +432,11 @@ export function bashTool(
         if (!started.ok) {
           await network?.finish()
           return failure(started.reason)
+        }
+        // The interrupt may have arrived while the process was being created, after the session's commands were stopped.
+        if (ctx.signal.aborted) {
+          await background.stop(started.command, 'abort')
+          return failure(`Interrupted: ${started.command.id} was stopped right after it started.`)
         }
         const notes = [
           `Started in the background as ${started.command.id}. It keeps running until it ends, bash_stop stops it, the user interrupts the turn or the session ends.`,
