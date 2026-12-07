@@ -28,6 +28,11 @@ export interface Hooks {
    * The runs are reported in `ToolResult.hooks`.
    */
   wrapTool(tool: Tool): Tool
+  /**
+   * The same hooks for work in another project root, such as a git worktree of the project.
+   * Their processes take their turn with those of these hooks: never two at the same time.
+   */
+  forProject(projectRoot: string): Hooks
   /** Runs `UserPromptSubmit` hooks until one refuses. */
   userPromptSubmit(input: {
     sessionId: string
@@ -54,6 +59,11 @@ const BLOCKED = 'Not run: a PreToolUse hook blocked this call.'
 type Outcome = Pick<HookRun, 'outcome' | 'reason'> & { text?: string }
 
 export function createHooks(options: HooksOptions): Hooks {
+  return hooksIn(options, { last: Promise.resolve() })
+}
+
+/** `order.last` is the hook process started last, by any of the hooks that share `order`. */
+function hooksIn(options: HooksOptions, order: { last: Promise<unknown> }): Hooks {
   const env: Record<string, string> = {}
   for (const [name, value] of Object.entries(options.env)) {
     if (value !== undefined && !options.hiddenEnv.includes(name)) env[name] = value
@@ -63,7 +73,6 @@ export function createHooks(options: HooksOptions): Hooks {
       (hook) => hook.tools.length === 0 || picomatch.isMatch(tool, hook.tools),
     )
 
-  let last: Promise<unknown> = Promise.resolve()
   const run = async (
     event: HookEvent,
     hook: HookConfig,
@@ -81,7 +90,7 @@ export function createHooks(options: HooksOptions): Hooks {
       })
     }
     // Tool calls may run at the same time; hooks were written to run one at a time.
-    const started = last.then(() =>
+    const started = order.last.then(() =>
       runHookProcess({
         command: hook.command,
         input: stdin,
@@ -91,7 +100,7 @@ export function createHooks(options: HooksOptions): Hooks {
         ...(signal !== undefined ? { signal } : {}),
       }),
     )
-    last = started.catch(() => undefined)
+    order.last = started.catch(() => undefined)
     const result = await started
     return finish(event, hook, position, input.tool, result, interpret(event, result))
   }
@@ -141,6 +150,8 @@ export function createHooks(options: HooksOptions): Hooks {
         },
       }
     },
+
+    forProject: (projectRoot) => hooksIn({ ...options, projectRoot }, order),
 
     async userPromptSubmit(input) {
       const runs: HookRun[] = []

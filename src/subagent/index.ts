@@ -110,6 +110,10 @@ export function createTaskTool(options: TaskToolOptions): Tool {
   const agents: AgentKind[] = exploreNames.length > 0 ? ['general', 'explore'] : ['general']
   const slots = createSlots(options.config.maxConcurrent)
   const approvals = createQueue()
+  // The harness's own git commands for worktrees: one subagent's at a time, they take locks in the repository.
+  const git = createQueue()
+  // The worktree runs in progress: an answer a person gives one of them that names no file is told to the others.
+  const running = new Set<WorktreeRun>()
   const readOnly = readOnlyEngine(options.deps.permissions)
 
   return defineTool<TaskArgs>({
@@ -183,8 +187,9 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     // The task itself touches nothing; every tool call of the subagent is authorised on its own.
     permissions: () => [],
 
-    // Only the agent that cannot change anything; a writing subagent needs the workspace to itself.
-    concurrent: (args) => args.agent === 'explore' && slots.size > 1,
+    // Only a subagent that changes nothing in the workspace: one that cannot write, or one that writes
+    // in a worktree of its own. A subagent that writes in the workspace needs it to itself.
+    concurrent: (args) => (args.agent === 'explore' || args.worktree) && slots.size > 1,
 
     async execute(args, ctx) {
       let release: () => void
@@ -225,26 +230,32 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       isError: true,
     })
     if (host === undefined) return refused('worktrees are not available')
-    if (ctx.signal.aborted) {
-      return {
-        content: `The subagent was not started: ${stopExplanation('aborted', options.config, ctx.signal)}`,
-        isError: true,
-      }
-    }
+    const stoppedFirst = (): ToolResult => ({
+      content: `The subagent was not started: ${stopExplanation('aborted', options.config, ctx.signal)}`,
+      isError: true,
+    })
+    if (ctx.signal.aborted) return stoppedFirst()
     if (!isPathUnder(ctx.cwd, host.projectRoot)) {
       return refused(
         `the session works in ${ctx.cwd}, outside the project ${host.projectRoot} the worktree would be made from`,
       )
     }
-    let worktree: Worktree
+    let made: Worktree | undefined
     try {
-      worktree = await createWorktree(host)
+      // It may have waited for the git commands of other subagents, and been stopped meanwhile.
+      made = await git.run(async () => (ctx.signal.aborted ? undefined : createWorktree(host)))
     } catch (error) {
       return refused(errorMessage(error))
     }
+    if (made === undefined) return stoppedFirst()
+    const worktree = made
     let result: ToolResult
+    let here: WorktreeRun | undefined
     try {
       const scoped = await host.scope(worktree.root, worktree.gitDir)
+      here = { permissions: scoped.permissions, root: worktree.root }
+      running.add(here)
+      const others = (): WorktreeRun[] => [...running].filter((run) => run !== here)
       const scope: Scope = {
         tools: pickTools(scoped.tools, (name) => name !== TASK_TOOL_NAME),
         permissions: asInProject(
@@ -253,6 +264,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
           options.deps.permissions,
           worktree.root,
           host.projectRoot,
+          others,
         ),
         createContext: () => scoped.createContext(),
         cwd: worktree.cwdFor(ctx.cwd),
@@ -262,10 +274,12 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       result = await start(args, ctx, scope, limit)
     } catch (error) {
       result = refused(errorMessage(error))
+    } finally {
+      if (here !== undefined) running.delete(here)
     }
     let changes: WorktreeChanges
     try {
-      changes = await worktree.finish(args.description)
+      changes = await git.run(() => worktree.finish(args.description))
     } catch (error) {
       result.content += `\n\n[The changes the subagent made in its worktree ${worktree.root} could not be recorded: ${clip(errorMessage(error), MAX_ERROR_CHARS)}. Nothing was changed in the workspace. Tell the user.]`
       result.isError = true
@@ -409,6 +423,12 @@ function worktreeNote(changes: WorktreeChanges, projectRoot: string): string {
   return `[${[...lines, ...changes.problems].join('\n')}]`
 }
 
+/** A worktree run in progress: the engine that has the worktree at `root` as its project. */
+interface WorktreeRun {
+  permissions: PermissionEngine
+  root: string
+}
+
 const STRICTNESS = { allow: 0, ask: 1, deny: 2 } as const
 
 /**
@@ -426,6 +446,7 @@ function asInProject(
   main: PermissionEngine,
   root: string,
   projectRoot: string,
+  others: () => WorktreeRun[] = () => [],
 ): PermissionEngine {
   // Tools may name the worktree by its real path: a short Windows name or a link is spelled out there.
   const roots = [...new Set([root, real(root)])]
@@ -493,9 +514,19 @@ function asInProject(
         : verdict
     },
     async remember(request, decision, scope) {
-      await scoped.remember(request, decision, scope)
       const mirrored = inProject(request)
-      if (mirrored !== undefined) await asProject?.remember(mirrored, decision, scope)
+      // All begun before any is awaited: an engine takes an answer in at once and then writes its file,
+      // and a request that waited for this answer is judged again before the files are written.
+      await Promise.all([
+        scoped.remember(request, decision, scope),
+        mirrored !== undefined ? asProject?.remember(mirrored, decision, scope) : undefined,
+        // A run that started before this answer has an engine that does not know it and would ask again.
+        // Only an answer that names no file is passed on: the same path may be another file in
+        // another worktree (a link to somewhere else), which the person did not see.
+        ...(request.kind === 'mcp' || request.kind === 'fetch'
+          ? others().map((other) => other.permissions.remember(request, decision, 'session'))
+          : []),
+      ])
     },
   }
 }

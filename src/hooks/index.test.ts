@@ -90,6 +90,23 @@ describe('PreToolUse', () => {
     expect(ran.sort()).toEqual(['a', 'b', 'c'])
   })
 
+  it('gives the hooks of another project root that root, in turn with its own', async () => {
+    const lock = join(dir, 'lock')
+    const seen = join(dir, 'roots')
+    const command = `mkdir ${lock} && sleep 0.2 && echo "$WANLI_PROJECT_ROOT" >> ${seen} && rmdir ${lock}`
+    const main = hooks({ PreToolUse: [hook(command)] })
+    const other = main.forProject(join(dir, 'other'))
+    const results = await Promise.all([
+      main.wrapTool(echo()).execute({ text: 'a' }, context()),
+      other.wrapTool(echo()).execute({ text: 'b' }, context()),
+      other.forProject(join(dir, 'third')).wrapTool(echo()).execute({ text: 'c' }, context()),
+    ])
+    expect(results.map((result) => result.isError === true)).toEqual([false, false, false])
+    expect(readFileSync(seen, 'utf8').trim().split('\n').sort()).toEqual(
+      [dir, join(dir, 'other'), join(dir, 'third')].sort(),
+    )
+  })
+
   it('runs the tool when every hook exits cleanly, and reports the runs', async () => {
     const seen = join(dir, 'seen.json')
     const tool = hooks({

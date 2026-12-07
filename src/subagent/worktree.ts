@@ -71,11 +71,13 @@ interface GitOutput {
 type RunGit = (args: string[], extraEnv?: Record<string, string>) => Promise<GitOutput>
 
 function gitRunner(host: WorktreeHost): RunGit {
-  const hidden = new Set(host.hiddenEnv ?? [])
+  // Windows reads a variable under any casing, so a hidden name is hidden under all of them.
+  const hidden = new Set((host.hiddenEnv ?? []).map((name) => name.toUpperCase()))
   const base: Record<string, string> = {}
   for (const [name, value] of Object.entries(host.env ?? process.env)) {
+    const upper = name.toUpperCase()
     // An inherited GIT_DIR or GIT_INDEX_FILE would point git at another repository.
-    if (value === undefined || hidden.has(name) || name.toUpperCase().startsWith('GIT_')) continue
+    if (value === undefined || hidden.has(upper) || upper.startsWith('GIT_')) continue
     base[name] = value
   }
   Object.assign(base, {

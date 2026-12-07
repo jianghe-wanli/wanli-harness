@@ -26,7 +26,14 @@ import {
 } from '../testing/fakes.ts'
 import { createTaskTool, type TaskToolOptions } from './index.ts'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach } from 'vitest'
@@ -1081,6 +1088,8 @@ describe('a subagent in a git worktree', () => {
       maxToolResultChars?: number
       permissions?: StaticPermissions
       approver?: Approver
+      config?: Partial<TaskToolOptions['config']>
+      tools?: Tool[]
     } = {},
   ): Harness & { scopePermissions: StaticPermissions; scopeContexts: ContextLoader[] } {
     const scopePermissions = new StaticPermissions('allow')
@@ -1091,6 +1100,8 @@ describe('a subagent in a git worktree', () => {
         : {}),
       ...(options.permissions !== undefined ? { permissions: options.permissions } : {}),
       ...(options.approver !== undefined ? { approver: options.approver } : {}),
+      ...(options.config !== undefined ? { config: options.config } : {}),
+      ...(options.tools !== undefined ? { tools: options.tools } : {}),
       worktrees: {
         projectRoot: options.projectRoot ?? project,
         dir: join(base, 'worktrees'),
@@ -1123,6 +1134,219 @@ describe('a subagent in a git worktree', () => {
 
   const WORK = { ...TASK, worktree: true }
 
+  describe('called with others in one step', () => {
+    const work = (name: string, more: Record<string, unknown> = {}): ToolCall =>
+      call(
+        'task',
+        { description: `Task ${name}`, prompt: `prompt ${name}`, worktree: true, ...more },
+        name,
+      )
+    const taskOf = (request: { messages: { role: string; content: string }[] }): string =>
+      request.messages.find((message) => message.role === 'user')?.content.replace('prompt ', '') ??
+      ''
+
+    /** Subagents that each write a file named after their task; `state.most` is how many worked at once. */
+    function writers(count: number, hold?: (name: string) => Promise<void>) {
+      const state = { active: 0, most: 0 }
+      const step: ScriptedStep = async (request) => {
+        const name = taskOf(request)
+        if (request.messages.some((message) => message.role === 'tool')) {
+          state.active -= 1
+          return { text: `report ${name}` }
+        }
+        state.active += 1
+        state.most = Math.max(state.most, state.active)
+        await hold?.(name)
+        return { toolCalls: [call('write', { name }, `write-${name}`)] }
+      }
+      const tool = defineTool<{ name: string }>({
+        spec: { name: 'write', description: 'Writes.', parameters: { type: 'object' } },
+        parse: (raw) => ({ name: String((raw as { name?: unknown }).name ?? 'general') }),
+        permissions: () => [],
+        async execute(args, ctx) {
+          writeFileSync(join(ctx.cwd, `${args.name}.txt`), `${args.name}\n`)
+          return { content: 'written' }
+        },
+      })
+      return { steps: Array.from({ length: count * 2 }, () => step), state, tool }
+    }
+
+    async function turn(h: Harness, calls: ToolCall[], signal?: AbortSignal) {
+      const session = new MemorySession({ id: 'main', cwd: project })
+      await runTurn(
+        {
+          llm: new ScriptedLLM([{ toolCalls: calls }, { text: 'done' }]),
+          tools: new ToolRegistry([h.tool]),
+          permissions: h.permissions,
+          approver: h.approver,
+          context: noContext,
+          compactor: noCompaction,
+          limits: { maxSteps: 10, maxTurnTokens: 0, maxToolResultChars: 10_000 },
+        },
+        session,
+        'go',
+        signal !== undefined ? { signal } : {},
+      )
+      return session.messages().flatMap((message) => (message.role === 'tool' ? [message] : []))
+    }
+
+    const branchOf = (content: string): string =>
+      /`(wanli\/task-[0-9a-f]{8})`/.exec(content)?.[1] as string
+
+    /** Lets the first `count` subagents go on only when all of them have started. */
+    function allStarted(count: number): () => Promise<void> {
+      let started = 0
+      let open = (): void => {}
+      const all = new Promise<void>((resolve) => {
+        open = resolve
+      })
+      return async () => {
+        started += 1
+        if (started >= count) open()
+        await all
+      }
+    }
+
+    it('may run beside others, unlike one that works in the workspace', () => {
+      const h = isolated([])
+      expect(h.tool.concurrent?.(h.tool.parse(WORK))).toBe(true)
+      expect(h.tool.concurrent?.(h.tool.parse(TASK))).toBe(false)
+      const one = isolated([], { config: { maxConcurrent: 1 } })
+      expect(one.tool.concurrent?.(one.tool.parse(WORK))).toBe(false)
+    })
+
+    it('tells the model that they run at the same time, and nothing of it when the limit is one', () => {
+      expect(isolated([]).tool.spec.description).toContain('up to 4 at once together')
+      expect(isolated([], { config: { maxConcurrent: 1 } }).tool.spec.description).not.toContain(
+        'at once',
+      )
+    })
+
+    it('runs them at the same time, each in a worktree and with a branch of its own', async () => {
+      // One after another would never finish: each waits for the other to have started.
+      const { steps, state, tool } = writers(2, allStarted(2))
+      const h = isolated(steps, { scopeTools: [tool] })
+
+      const results = await turn(h, [work('a'), work('b')])
+
+      expect(state.most).toBe(2)
+      expect(results.map((result) => result.toolCallId)).toEqual(['a', 'b'])
+      expect(results.map((result) => result.isError === true)).toEqual([false, false])
+      expect(new Set(scoped.map((scope) => scope.root)).size).toBe(2)
+      const [a, b] = results.map((result) => branchOf(result.content)) as [string, string]
+      expect(a).not.toBe(b)
+      expect(git(['show', '--name-only', '--format=', a]).trim()).toBe('a.txt')
+      expect(git(['show', '--name-only', '--format=', b]).trim()).toBe('b.txt')
+      expect(git(['status', '--porcelain'])).toBe('')
+      expect(readdirSync(join(base, 'worktrees'))).toEqual([])
+      expect(git(['worktree', 'list']).trim().split('\n')).toHaveLength(1)
+    })
+
+    it('tells the answer of a person to the others only when it names no file', async () => {
+      const fetch: PermissionRequest = {
+        kind: 'fetch',
+        tool: 'web_fetch',
+        url: 'https://example.com/',
+        host: 'example.com',
+      }
+      const engines: StaticPermissions[] = []
+      const start = allStarted(2)
+      const step: ScriptedStep = async (request) => {
+        if (request.messages.some((message) => message.role === 'tool')) return { text: 'report' }
+        await start()
+        return { toolCalls: [call('use', {}, `use-${taskOf(request)}`)] }
+      }
+      const use = (root: string): Tool =>
+        fakeTool('use', {
+          requests: () => [fetch, { kind: 'read', tool: 'read', path: join(root, 'a.txt') }],
+        })
+      const h = isolated(
+        Array.from({ length: 4 }, () => step),
+        {
+          approver: staticApprover({ decision: 'allow', remember: 'session' }),
+          scope: (root) => {
+            const permissions = new StaticPermissions('ask')
+            engines.push(permissions)
+            return {
+              tools: new ToolRegistry([use(root)]),
+              permissions,
+              createContext: () => ({ ...noContext }),
+            }
+          },
+        },
+      )
+
+      await turn(h, [work('a'), work('b')])
+
+      expect(engines).toHaveLength(2)
+      for (const engine of engines) {
+        const kinds = engine.remembered.map((given) => given.request.kind).sort()
+        // Its own two answers, and the one of the other about the host.
+        expect(kinds).toEqual(['fetch', 'fetch', 'read'])
+      }
+    })
+
+    it('runs them beside explore subagents', async () => {
+      const { steps, state, tool } = writers(2, allStarted(2))
+      const h = isolated(steps, { scopeTools: [tool], tools: [fakeTool('read')] })
+
+      const results = await turn(h, [work('a'), work('b', { worktree: false, agent: 'explore' })])
+
+      expect(state.most).toBe(2)
+      expect(results.map((result) => result.isError === true)).toEqual([false, false])
+      expect(scoped).toHaveLength(1)
+    })
+
+    it('runs one after another when one of them works in the workspace', async () => {
+      const { steps, state, tool } = writers(2)
+      const h = isolated(steps, { scopeTools: [tool], tools: [tool] })
+
+      const results = await turn(h, [work('a'), work('b', { worktree: false })])
+
+      expect(state.most).toBe(1)
+      expect(results.map((result) => result.isError === true)).toEqual([false, false])
+      expect(readFileSync(join(project, 'b.txt'), 'utf8')).toBe('b\n')
+      expect(existsSync(join(project, 'a.txt'))).toBe(false)
+    })
+
+    it('runs no more at once than the limit', async () => {
+      const { steps, state, tool } = writers(3, allStarted(2))
+      const h = isolated(steps, { scopeTools: [tool], config: { maxConcurrent: 2 } })
+
+      const results = await turn(h, [work('a'), work('b'), work('c')])
+
+      expect(state.most).toBe(2)
+      expect(new Set(results.map((result) => branchOf(result.content))).size).toBe(3)
+    })
+
+    it('keeps the changes of the ones that were stopped, and starts none that waited', async () => {
+      const stop = new AbortController()
+      const { steps, tool } = writers(3)
+      const stopping = defineTool<{ name: string }>({
+        spec: tool.spec,
+        parse: (raw) => tool.parse(raw) as { name: string },
+        permissions: () => [],
+        async execute(args, ctx) {
+          const result = await tool.execute(args, ctx)
+          if (args.name === 'a') stop.abort()
+          return result
+        },
+      })
+      const h = isolated(steps, { scopeTools: [stopping], config: { maxConcurrent: 2 } })
+
+      const results = await turn(h, [work('a'), work('b'), work('c')], stop.signal)
+
+      console.log(JSON.stringify(results, null, 1))
+      expect(git(['show', '--name-only', '--format=', branchOf(results[0]!.content)]).trim()).toBe(
+        'a.txt',
+      )
+      expect(results[2]!.content).toContain('was not started')
+      expect(scoped.length).toBeLessThan(3)
+      expect(git(['status', '--porcelain'])).toBe('')
+      expect(readdirSync(join(base, 'worktrees'))).toEqual([])
+    })
+  })
+
   it('offers the argument only when worktrees are available', () => {
     const plain = harness([]).tool
     expect(JSON.stringify(plain.spec.parameters)).not.toContain('worktree')
@@ -1135,7 +1359,6 @@ describe('a subagent in a git worktree', () => {
     expect(tool.parse(WORK)).toMatchObject({ agent: 'general', worktree: true })
     expect(() => tool.parse({ ...WORK, agent: 'explore' })).toThrow(/only applies/)
     expect(() => tool.parse({ ...TASK, worktree: 'yes' })).toThrow(ToolInputError)
-    expect(tool.concurrent?.(tool.parse(WORK))).toBe(false)
   })
 
   it('runs the subagent with the tools, permissions and context of the worktree', async () => {
