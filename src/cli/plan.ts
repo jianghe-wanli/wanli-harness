@@ -1,4 +1,5 @@
 import type { PermissionMode } from '../core/config.ts'
+import { TODO_NOTE_HEAD } from '../app.ts'
 import type { SessionEvent } from '../core/types.ts'
 
 /**
@@ -59,12 +60,28 @@ export function planLogged(events: readonly SessionEvent[]): boolean {
   return lastMark(events)?.mark === 'on'
 }
 
+type MessageEvent = Extract<SessionEvent, { type: 'message' }>
+
+/** The last message of the conversation; the todo list the harness repeats after a compaction is not part of it. */
+function lastSpoken(events: readonly SessionEvent[]): MessageEvent | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index] as SessionEvent
+    if (event.type !== 'message') continue
+    const repeated =
+      event.message.role === 'user' &&
+      events[index - 1]?.type === 'compaction' &&
+      event.message.content.startsWith(TODO_NOTE_HEAD)
+    if (!repeated) return event
+  }
+  return undefined
+}
+
 /** True when the last turn since plan mode was turned on ended with an answer: there is a plan to approve. */
 export function planProposed(events: readonly SessionEvent[]): boolean {
   const last = lastMark(events)
   if (last?.mark !== 'on') return false
   // The turn must have ended with an answer: text next to a tool call is not a plan the user was shown.
-  const final = events.findLast((event) => event.type === 'message')
+  const final = lastSpoken(events)
   return (
     final !== undefined &&
     final.seq > last.seq &&

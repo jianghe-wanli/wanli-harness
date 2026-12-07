@@ -23,6 +23,7 @@ import type {
   AgentEvent,
   ApprovalAnswer,
   PermissionRequest,
+  Question,
   PermissionVerdict,
   SessionEvent,
   SessionEventBody,
@@ -31,6 +32,8 @@ import type {
   TurnResult,
   Usage,
 } from '../../../../../src/core/types.ts'
+
+type QuestionReply = { answer: string } | { declined: true }
 
 /** One step of a scripted turn. */
 export type Step =
@@ -44,6 +47,8 @@ export type Step =
       ms: number
       /** What the call needs permission for; absent for reads inside the project. */
       needs?: PermissionRequest
+      /** An `ask_user` call: the question put to the user; `result` is unused. */
+      asks?: Question
       /** Events of a subagent run inside the call, and what each of its steps spent. */
       nested?: AgentEvent[]
       spent?: Usage[]
@@ -117,6 +122,7 @@ interface Conn {
   abort?: () => void
   running: boolean
   asks: Map<number, (answer: ApprovalAnswer) => void>
+  questions: Map<number, (answer: QuestionReply) => void>
   /** Events not yet sent as `session/appended`. */
   unsent: SessionEvent[]
   engine: SandboxEngine
@@ -516,6 +522,35 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
         emit(conn, { type: 'tool_start', call })
         let result = { content: step.result, isError: step.isError === true }
         let ms = step.ms
+        if (step.asks) {
+          const id = ++requestId
+          const reply = await new Promise<QuestionReply | undefined>((resolve) => {
+            conn.questions.set(id, resolve)
+            wake = () => resolve(undefined)
+            send({
+              kind: 'request',
+              connectionId: conn.id,
+              requestId: id,
+              method: 'question/ask',
+              params: { ...(step.asks as Question), toolCallId: call.id },
+            })
+          })
+          conn.questions.delete(id)
+          if (reply === undefined) {
+            send({
+              kind: 'notification',
+              connectionId: conn.id,
+              method: 'question/cancelled',
+              params: { id },
+            })
+            break
+          }
+          ms = 0
+          result =
+            'answer' in reply
+              ? { content: `The user answered: ${reply.answer}`, isError: false }
+              : { content: 'The user declined to answer.', isError: true }
+        }
         if (step.needs) {
           const verdict = decide(conn, step.needs)
           let answer: ApprovalAnswer | undefined
@@ -715,6 +750,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
         mode: input.mode ?? settings.permissionMode,
         running: false,
         asks: new Map(),
+        questions: new Map(),
         unsent: [],
         engine: settings.sandboxEngine,
       }
@@ -842,6 +878,12 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       calls.push({ method: 'answer', params: result })
       const resolve = need(connectionId).asks.get(id)
       if (!resolve) throw new Error('这个请求已经不在等待')
+      resolve(result)
+    },
+    answerQuestion: async (connectionId, id, result) => {
+      calls.push({ method: 'answerQuestion', params: result })
+      const resolve = need(connectionId).questions.get(id)
+      if (!resolve) throw new Error('这个问题已经不在等待')
       resolve(result)
     },
     disconnect: async (connectionId) => {

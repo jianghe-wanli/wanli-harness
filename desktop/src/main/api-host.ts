@@ -38,6 +38,7 @@ export interface ApiHostOptions {
     | 'connect'
     | 'request'
     | 'answer'
+    | 'answerQuestion'
     | 'disconnect'
     | 'disconnectProject'
     | 'listSessions'
@@ -139,6 +140,8 @@ export function createApiHost(
     request: ([connectionId, method, params]) => connections.request(connectionId, method, params),
     answer: ([connectionId, requestId, result]) =>
       connections.answer(connectionId, requestId, result),
+    answerQuestion: ([connectionId, requestId, result]) =>
+      connections.answerQuestion(connectionId, requestId, result),
     disconnect: ([connectionId]) => connections.disconnect(connectionId),
     windowControl: ([action]) => options.windowControl(checkWindowAction(action)),
   }

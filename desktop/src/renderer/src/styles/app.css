@@ -565,6 +565,25 @@ button.row:hover {
   overflow-wrap: anywhere;
   user-select: text;
 }
+.question-o {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 16px 10px 43px;
+}
+.question-o .btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.question-o kbd {
+  margin: 0 6px 0 0;
+}
+.question .ask-more {
+  font-family: inherit;
+  font-size: 13px;
+}
 input.ask-in {
   display: block;
   width: calc(100% - 32px);
@@ -1243,6 +1262,80 @@ html.mock .shade {
 }
 .planbar svg {
   flex: none;
+}
+.todos {
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line2);
+  background: var(--raised);
+  font-size: 12.5px;
+  color: var(--text2);
+}
+.todos-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px 7px 12px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.todos-h svg {
+  flex: none;
+}
+.todos-h .n {
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.todos-h .cur {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.todos-h .chev {
+  margin-left: auto;
+  transform: rotate(-90deg);
+}
+.todos-h .chev.open {
+  transform: none;
+}
+.todos ul {
+  margin: 0;
+  padding: 0 12px 8px;
+  list-style: none;
+  max-height: 168px;
+  overflow-y: auto;
+}
+.todos li {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+  line-height: 1.5;
+}
+.todos li .m {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  color: var(--text3);
+}
+.todos li .c {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.todos li.in_progress {
+  color: var(--text);
+  font-weight: 500;
+}
+.todos li.completed .c {
+  color: var(--text3);
+  text-decoration: line-through;
 }
 .plan-mark {
   display: flex;

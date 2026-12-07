@@ -116,6 +116,82 @@ describe('interactive mode', () => {
   })
 })
 
+describe('ask_user', () => {
+  const ask = {
+    toolCalls: [call('q1', 'ask_user', { question: 'Which db?', options: ['pg', 'sqlite'] })],
+  }
+  const toolResult = (t: ReturnType<typeof cli>) =>
+    t.world.store.sessions[0]
+      ?.events()
+      .find((event) => event.type === 'message' && event.message.role === 'tool')
+
+  it('asks on the terminal, waits, and logs the picked option as the tool result', async () => {
+    const t = cli({ steps: [ask, { text: 'sqlite it is' }] })
+    const exit = t.start()
+    t.type('set it up\n')
+    await t.waitForOut('answer: ')
+    expect(t.out()).toContain('? The model asks:')
+    expect(t.out()).toContain('2) sqlite')
+    expect(t.out()).not.toContain('sqlite it is')
+    t.type('2\n')
+    await t.waitForOut('sqlite it is')
+    t.stdin.end()
+    expect(await exit).toBe(0)
+    expect(toolResult(t)).toMatchObject({
+      message: { toolCallId: 'q1', content: 'The user answered: sqlite' },
+    })
+  })
+
+  it('takes an answer in the words of the user, and an empty line as no answer', async () => {
+    const t = cli({ steps: [ask, { text: 'ok' }] })
+    await t.run([], 'go\nuse mysql\n')
+    expect(toolResult(t)).toMatchObject({ message: { content: 'The user answered: use mysql' } })
+
+    const skipped = cli({ steps: [ask, { text: 'ok' }] })
+    await skipped.run([], 'go\n\n')
+    expect(toolResult(skipped)).toMatchObject({ message: { isError: true } })
+  })
+
+  it('an interrupt while the question waits cancels the call and does not eat the next line', async () => {
+    const t = cli({ steps: [ask, { text: 'fresh start' }] })
+    const exit = t.start()
+    t.type('go\n')
+    await t.waitForOut('answer: ')
+    t.interrupt()
+    await t.waitForOut('[interrupted]')
+    t.type('again\n')
+    await t.waitForOut('fresh start')
+    t.stdin.end()
+    expect(await exit).toBe(0)
+  })
+})
+
+describe('a prompt cancelled on a terminal', () => {
+  it('drops the half-typed answer: it is not part of the next message', async () => {
+    const t = cli(
+      {
+        steps: [
+          { toolCalls: [call('q1', 'ask_user', { question: 'Which db?' })] },
+          { text: 'fresh start' },
+        ],
+      },
+      { tty: true, env: { NO_COLOR: '1' } },
+    )
+    const exit = t.start()
+    t.type('go\r')
+    await t.waitForOut('answer: ')
+    t.type('half an ans')
+    t.type('\u0003')
+    await t.waitForOut('[interrupted]')
+    t.type('again\r')
+    await t.waitForOut('fresh start')
+    t.type('/exit\r')
+    expect(await exit).toBe(0)
+    const users = (t.world.store.sessions[0]?.messages() ?? []).filter((m) => m.role === 'user')
+    expect(users.map((m) => m.content)).toEqual(['go', 'again'])
+  })
+})
+
 describe('approval prompt', () => {
   const write = { toolCalls: [call('c1', 'write', { path: '/work/a.txt', content: 'new line' })] }
   const writeAgain = {

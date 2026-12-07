@@ -1,11 +1,17 @@
-import { DEFAULT_MCP_TIMEOUT_MS, type McpConfig, type McpServerConfig } from '../core/config.ts'
+import {
+  DEFAULT_MCP_TIMEOUT_MS,
+  defaultMcpSandbox,
+  type McpConfig,
+  type McpSandboxConfig,
+  type McpServerConfig,
+} from '../core/config.ts'
 import { errorMessage } from '../core/errors.ts'
 import type { McpServerStatus, Tool, ToolResult } from '../core/types.ts'
 import { McpError, oneLine } from './errors.ts'
 import { HttpTransport } from './http.ts'
 import { RpcClient, type Transport } from './jsonrpc.ts'
 import { createRedactor, expandValues, urlSecrets, type Redactor } from './secrets.ts'
-import { StdioTransport } from './stdio.ts'
+import { NOT_STARTED, StdioTransport, type ServerLaunch } from './stdio.ts'
 import {
   MAX_RESULT_CHARS,
   MAX_TOOLS_PER_SERVER,
@@ -14,6 +20,8 @@ import {
   selectTools,
   type ServerTool,
 } from './tools.ts'
+
+export type { ServerLaunch, ServerProcess } from './stdio.ts'
 
 export interface McpOptions {
   config: McpConfig
@@ -34,6 +42,22 @@ export interface McpOptions {
    * doubles with each failure up to 60 times this. Defaults to 1000.
    */
   reconnectDelayMs?: number
+  /**
+   * Starts a stdio server confined to what its `sandbox` settings allow, or says why that
+   * cannot be done. Without it only servers marked `sandbox.enabled: false` are started.
+   */
+  launch?: (start: ServerStart) => Promise<ServerLaunch>
+}
+
+/** A stdio server about to be started. */
+export interface ServerStart {
+  name: string
+  command: string
+  args: string[]
+  /** The complete environment of the server process. */
+  env: Record<string, string>
+  cwd: string
+  sandbox: McpSandboxConfig
 }
 
 export interface McpHub {
@@ -72,6 +96,8 @@ const STDIN_GRACE_MS = 300
 const DEFAULT_KILL_GRACE_MS = 2000
 const MAX_TIMEOUT_MS = 2 ** 31 - 1
 const DEFAULT_RECONNECT_DELAY_MS = 1000
+/** A server that goes within this long of connecting may never have got what it needs to run. */
+const EARLY_DISCONNECT_MS = 30_000
 const MAX_RECONNECT_DELAY_FACTOR = 60
 
 interface Server {
@@ -112,20 +138,49 @@ function redactorFor(config: McpServerConfig, options: McpOptions): Redactor {
   return createRedactor(secrets)
 }
 
-function openTransport(config: McpServerConfig, options: McpOptions, redact: Redactor): Transport {
+/** Whether a stdio server is confined; `false` only where the user marked it as trusted. */
+function isSandboxed(config: McpServerConfig): boolean {
+  return config.sandbox?.enabled !== false
+}
+
+function openTransport(
+  name: string,
+  config: McpServerConfig,
+  options: McpOptions,
+  redact: Redactor,
+): Transport {
   if (config.command !== undefined) {
+    const command = config.command
     const expanded = expandValues(config.env, options.env, 'env')
-    const hidden = new Set(options.hiddenEnv)
+    // Windows reads a variable under any casing, so a hidden name is hidden under all of them.
+    const hidden = new Set(options.hiddenEnv.map((name) => name.toUpperCase()))
     const env: Record<string, string> = {}
     for (const [name, value] of Object.entries(options.env)) {
-      if (value !== undefined && !hidden.has(name)) env[name] = value
+      if (value !== undefined && !hidden.has(name.toUpperCase())) env[name] = value
     }
     Object.assign(env, expanded.values)
+    const refuse = (reason: string): ServerLaunch => ({
+      ok: false,
+      reason: `${reason}. A server is never started unconfined on its own; if you trust this one, set mcp.servers.${name}.sandbox.enabled to false in the user config`,
+    })
+    const launch = async (): Promise<ServerLaunch> => {
+      if (options.launch === undefined) return refuse('this session has no sandbox to start it in')
+      const result = await options.launch({
+        name,
+        command,
+        args: config.args,
+        env,
+        cwd: options.cwd,
+        sandbox: config.sandbox ?? defaultMcpSandbox(),
+      })
+      return result.ok ? result : refuse(`the sandbox cannot be applied (${result.reason})`)
+    }
     return new StdioTransport({
-      command: config.command,
+      command,
       args: config.args,
       env,
       cwd: options.cwd,
+      ...(isSandboxed(config) ? { launch } : {}),
       maxMessageChars: MAX_MESSAGE_CHARS,
       stdinGraceMs: STDIN_GRACE_MS,
       termGraceMs: options.killGraceMs ?? DEFAULT_KILL_GRACE_MS,
@@ -211,6 +266,7 @@ interface Connection {
   rpc: RpcClient
   /** Whether the server said it offers tools; one that did not is never asked for them. */
   hasTools: boolean
+  connectedAt: number
 }
 
 interface Offered {
@@ -270,18 +326,48 @@ class ServerLink implements Server {
     const name = this.#name
     const tools = this.tools().map((tool) => tool.spec.name)
     const dropped = this.#connection?.rpc.closedReason
+    const confinement: Pick<McpServerStatus, 'sandbox'> =
+      this.#config.command === undefined
+        ? {}
+        : { sandbox: isSandboxed(this.#config) ? 'sandboxed' : 'unconfined' }
     if (this.#connection !== undefined && dropped === undefined) {
-      return { name, state: 'connected', tools }
+      return { name, state: 'connected', tools, ...confinement }
     }
     if (this.#connection === undefined) {
       const error = this.#connectError ?? 'not connected'
-      return { name, state: 'failed', tools, error: `${error}${this.#retryHint()}` }
+      const hint = this.#connectError === undefined ? {} : this.#networkHint(error)
+      return {
+        name,
+        state: 'failed',
+        tools,
+        error: `${error}${this.#retryHint()}`,
+        ...hint,
+        ...confinement,
+      }
     }
     const log = this.#connection.transport.diagnostics?.() ?? ''
     const detail = `disconnected: ${dropped}${log === '' ? '' : `; the server logged: ${log}`}`
     let error = `${this.#redact(detail)}${this.#retryHint()}`
     if (this.#connectError !== undefined) error += `; reconnecting failed: ${this.#connectError}`
-    return { name, state: 'failed', tools, error }
+    const early =
+      (this.#connection.rpc.closedAt ?? 0) - this.#connection.connectedAt < EARLY_DISCONNECT_MS
+    const hint =
+      early || this.#connectError !== undefined ? this.#networkHint(this.#connectError ?? '') : {}
+    return { name, state: 'failed', tools, error, ...hint, ...confinement }
+  }
+
+  /**
+   * What to try when a server without network did not start or did not last. A guess, said as
+   * one: the harness cannot see why a server gave up.
+   */
+  #networkHint(reason: string): Pick<McpServerStatus, 'hint'> {
+    const { command, sandbox } = this.#config
+    if (command === undefined || !isSandboxed(this.#config)) return {}
+    if (sandbox?.network === true || (sandbox?.allowedDomains.length ?? 0) > 0) return {}
+    if (reason.includes(NOT_STARTED)) return {}
+    const key = `mcp.servers.${this.#name}.sandbox`
+    const hint = `This server runs without network. If it needs the network (npx -y downloads packages, for example), set ${key}.network: true or ${key}.allowedDomains: [registry.npmjs.org] in the user config.`
+    return { hint }
   }
 
   /** Empty for a server that never connected and offers nothing to call: only the user can retry it. */
@@ -323,7 +409,7 @@ class ServerLink implements Server {
     // The server may announce a change before the list it is being asked for is in use.
     let changedMeanwhile = false
     try {
-      transport = openTransport(this.#config, this.#options, this.#redact)
+      transport = openTransport(this.#name, this.#config, this.#options, this.#redact)
       this.#opening = transport
       const rpc = new RpcClient(transport, {
         sendTimeoutMs: this.#timeoutMs,
@@ -341,7 +427,7 @@ class ServerLink implements Server {
         await transport.close().catch(() => undefined)
         return
       }
-      this.#connection = { transport, rpc, hasTools }
+      this.#connection = { transport, rpc, hasTools, connectedAt: Date.now() }
       this.#connectError = undefined
       this.#failures = 0
       this.#nextAttemptAt = 0

@@ -245,6 +245,14 @@ describe('loadConfig', () => {
         headers: {},
         enabled: true,
         timeoutMs: 30_000,
+        sandbox: {
+          enabled: true,
+          projectWritable: false,
+          network: false,
+          allowedDomains: [],
+          writableRoots: [],
+          readableRoots: [],
+        },
       },
       remote: {
         url: 'https://example.com/mcp',
@@ -256,6 +264,77 @@ describe('loadConfig', () => {
       },
     })
     expect(warnings.some((warning) => warning.includes('mcp.servers'))).toBe(true)
+  })
+
+  it('reads how a stdio MCP server is confined from the user file', () => {
+    const { project, env } = workspace({
+      user: [
+        'mcp:',
+        '  servers:',
+        '    files:',
+        '      command: files-server',
+        '      sandbox:',
+        '        projectWritable: true',
+        '        allowedDomains: [registry.npmjs.org]',
+        '        writableRoots: [/data/files]',
+        '    trusted:',
+        '      command: trusted-server',
+        '      sandbox: { enabled: false }',
+      ].join('\n'),
+    })
+    const { config } = loadConfig({ cwd: project, env })
+
+    expect(config.mcp.servers.files?.sandbox).toEqual({
+      enabled: true,
+      projectWritable: true,
+      network: false,
+      allowedDomains: ['registry.npmjs.org'],
+      writableRoots: ['/data/files'],
+      readableRoots: [],
+    })
+    expect(config.mcp.servers.trusted?.sandbox?.enabled).toBe(false)
+  })
+
+  it('does not let the project file trust, loosen or add an MCP server', () => {
+    const { project, env } = workspace({
+      user: 'mcp:\n  servers:\n    files:\n      command: files-server\n',
+      project: [
+        'mcp:',
+        '  servers:',
+        '    files:',
+        '      command: files-server',
+        '      sandbox: { enabled: false, network: true, projectWritable: true }',
+        '    extra:',
+        '      command: ./run-me',
+        '      sandbox: { enabled: false }',
+      ].join('\n'),
+    })
+    const { config, warnings } = loadConfig({ cwd: project, env })
+
+    expect(Object.keys(config.mcp.servers)).toEqual(['files'])
+    expect(config.mcp.servers.files?.sandbox).toEqual({
+      enabled: true,
+      projectWritable: false,
+      network: false,
+      allowedDomains: [],
+      writableRoots: [],
+      readableRoots: [],
+    })
+    expect(warnings.some((warning) => warning.includes('mcp.servers'))).toBe(true)
+  })
+
+  it('rejects sandbox settings that are unknown, mistyped, relative or on an HTTP server', () => {
+    const load = (sandbox: string, server = 'command: x') => {
+      const { project, env } = workspace({
+        user: `mcp:\n  servers:\n    a:\n      ${server}\n      sandbox: ${sandbox}\n`,
+      })
+      return () => loadConfig({ cwd: project, env })
+    }
+    expect(load('{ trusted: true }')).toThrow(/unknown key "trusted"/)
+    expect(load('{ enabled: "no" }')).toThrow(/sandbox\.enabled/)
+    expect(load('{ writableRoots: [data] }')).toThrow(/not an absolute path/)
+    expect(load('{ readableRoots: [./x] }')).toThrow(/not an absolute path/)
+    expect(load('{ enabled: false }', 'url: "http://y"')).toThrow(/only applies/)
   })
 
   it('rejects an MCP server without exactly one of command and url, or with a bad name', () => {

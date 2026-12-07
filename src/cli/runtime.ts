@@ -1,8 +1,8 @@
-import type { App, AppOptions } from '../app.ts'
+import { ASK_USER_TOOL_NAME, TODO_TOOL_NAME, type App, type AppOptions } from '../app.ts'
 import { HarnessError } from '../core/errors.ts'
 import { loadConfig, type Config, type ConfigOverrides } from '../core/config.ts'
 import { costOf } from '../core/tokens.ts'
-import type { Approver, Session } from '../core/types.ts'
+import type { Approver, Questioner, Session } from '../core/types.ts'
 import { UsageError, type CliOptions } from './args.ts'
 import type { Env, TtyLike } from './style.ts'
 
@@ -58,6 +58,7 @@ export function restrictingOverrides(options: CliOptions, base: Config): ConfigO
       rules: options.denyTools.map((tool) => ({ action: 'deny', tool, match: '**' })),
     }
     // `task` declares no permission request for a rule to deny; it is not offered instead.
+    // The same goes for `todo`: the App withholds it when a rule denies every call of it.
     if (options.denyTools.includes(TASK_TOOL)) subagents.enabled = false
   }
   if (Object.keys(limits).length > 0) overrides.limits = limits
@@ -75,7 +76,11 @@ function restricts(options: CliOptions): boolean {
   )
 }
 
-export async function openApp(runtime: Runtime, approver: Approver): Promise<App> {
+export async function openApp(
+  runtime: Runtime,
+  approver: Approver,
+  questions: Questioner | { unavailable: string },
+): Promise<App> {
   const { options, cwd, env } = runtime
   const overrides = configOverrides(options)
   if (restricts(options)) {
@@ -88,7 +93,16 @@ export async function openApp(runtime: Runtime, approver: Approver): Promise<App
   if (needsReadOnlySandbox(loadConfig({ cwd, env, overrides }).config)) {
     overrides.sandbox = { ...overrides.sandbox, mode: 'read-only' }
   }
-  const app = await runtime.createApp({ cwd, approver, env, overrides, version: runtime.version })
+  const app = await runtime.createApp({
+    cwd,
+    approver,
+    ...('ask' in questions
+      ? { questioner: questions }
+      : { noQuestionerReason: questions.unavailable }),
+    env,
+    overrides,
+    version: runtime.version,
+  })
   try {
     checkRestrictions(options, app)
   } catch (error) {
@@ -107,7 +121,13 @@ function needsReadOnlySandbox(config: Config): boolean {
 function checkRestrictions(options: CliOptions, app: App): void {
   const known = app.tools.specs().map((spec) => spec.name)
   for (const name of options.denyTools) {
-    if (name === TASK_TOOL || known.includes(name)) continue
+    if (
+      name === TASK_TOOL ||
+      name === ASK_USER_TOOL_NAME ||
+      name === TODO_TOOL_NAME ||
+      known.includes(name)
+    )
+      continue
     throw new UsageError(
       `--deny-tool: there is no tool named "${name}" (tools: ${known.join(', ')})`,
     )

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, expect, it } from 'vitest'
 import {
+  createAskUserTool,
   createMemoryStore,
   type App,
   type AppOptions,
@@ -305,6 +306,12 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
     const compactor = spec.compactor ?? noCompaction
     const registry = new ToolRegistry([
       ...tools,
+      createAskUserTool({
+        ...(options.questioner !== undefined ? { questioner: options.questioner } : {}),
+        ...(options.noQuestionerReason !== undefined
+          ? { unavailable: options.noQuestionerReason }
+          : {}),
+      }),
       ...(spec.tools?.({
         approver: options.approver,
         permissions,

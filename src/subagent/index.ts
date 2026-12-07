@@ -1,4 +1,4 @@
-import { join, relative } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import type { SubagentsConfig } from '../core/config.ts'
 import { errorMessage, ToolInputError } from '../core/errors.ts'
 import { runTurn, type LoopDeps } from '../core/loop.ts'
@@ -434,10 +434,19 @@ function asInProject(
 ): PermissionEngine {
   // Tools may name the worktree by its real path: a short Windows name or a link is spelled out there.
   const roots = [...new Set([root, real(root)])]
+  // The other worktrees of the project lie beside this one and hold copies of the same files.
+  const beside = [...new Set(roots.map((spelling) => dirname(spelling)))]
   const original = (path: string): string | undefined => {
     const under = roots.find((spelling) => isPathUnder(path, spelling))
-    return under === undefined ? undefined : join(projectRoot, relative(under, path))
+    if (under !== undefined) return join(projectRoot, relative(under, path))
+    for (const dir of beside) {
+      if (!isPathUnder(path, dir)) continue
+      const [worktree, ...rest] = relative(dir, path).split(sep)
+      if (worktree !== undefined && worktree !== '') return join(projectRoot, ...rest)
+    }
+    return undefined
   }
+  const besides = beside.map((dir) => new RegExp(`${escapeRegExp(dir + sep)}[^\\s/\\\\'"]+`, 'g'))
   const inProject = (request: PermissionRequest): PermissionRequest | undefined => {
     if (request.kind === 'read' || request.kind === 'write') {
       const path = original(request.path)
@@ -446,9 +455,12 @@ function asInProject(
     if (request.kind === 'exec') {
       return {
         ...request,
-        command: roots.reduce(
-          (command, spelling) => command.split(spelling).join(projectRoot),
-          request.command,
+        command: besides.reduce(
+          (command, worktree) => command.replace(worktree, () => projectRoot),
+          roots.reduce(
+            (command, spelling) => command.split(spelling).join(projectRoot),
+            request.command,
+          ),
         ),
         cwd: original(request.cwd) ?? request.cwd,
       }
@@ -479,6 +491,10 @@ function asInProject(
       if (mirrored !== undefined) await asProject?.remember(mirrored, decision, scope)
     },
   }
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function real(path: string): string {

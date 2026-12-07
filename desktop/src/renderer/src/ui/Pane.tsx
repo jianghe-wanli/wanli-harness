@@ -350,7 +350,11 @@ function UsageSection(props: { live: Live }) {
       <div className="sec-t">MCP 服务器</div>
       {info.mcp.length === 0 && <div className="warns">这个项目没有配置 MCP 服务器。</div>}
       {info.mcp.map((server) => (
-        <div className="srv" key={server.name} title={server.error ?? server.tools.join('\n')}>
+        <div
+          className="srv"
+          key={server.name}
+          title={[server.error, server.hint].filter(Boolean).join('\n') || server.tools.join('\n')}
+        >
           <i
             className={
               server.state === 'connected' ? 'dot' : server.state === 'failed' ? 'dot r' : 'dot a'
@@ -363,6 +367,8 @@ function UsageSection(props: { live: Live }) {
               : server.state === 'failed'
                 ? '连接失败'
                 : '已停用'}
+            {server.state !== 'disabled' && server.sandbox === 'sandboxed' && ' · 沙箱内'}
+            {server.state !== 'disabled' && server.sandbox === 'unconfined' && ' · 不受沙箱限制'}
           </span>
           {server.state === 'failed' && <McpRetry server={server.name} />}
         </div>
@@ -374,6 +380,7 @@ function UsageSection(props: { live: Live }) {
             .map((s) => (
               <div key={s.name}>
                 {s.name}：{s.error}
+                {s.hint && <div>提示：{s.hint}</div>}
               </div>
             ))}
         </div>

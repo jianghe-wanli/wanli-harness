@@ -455,6 +455,26 @@ export interface Compactor {
   }): Promise<SessionEvent | undefined>
 }
 
+// ───────────────────────── Questions ─────────────────────────
+
+/** A question the model puts to the user with the `ask_user` tool. */
+export interface Question {
+  question: string
+  /** Suggested answers; the user may still answer in their own words. */
+  options?: string[]
+  /** Id of the `ask_user` call that asks. */
+  toolCallId?: string
+}
+
+/** What came back: the user's words, a refusal to answer, or why nobody could be asked. */
+export type QuestionAnswer = { answer: string } | { declined: true } | { unavailable: string }
+
+/** Puts the model's questions to the user. Provided by the interface layer; absent where nobody can answer. */
+export interface Questioner {
+  /** Resolves when the user answered or declined; when `signal` aborts first, the answer does not matter. */
+  ask(question: Question, signal: AbortSignal): Promise<QuestionAnswer>
+}
+
 // ───────────────────────── Checkpoints ─────────────────────────
 
 /** Records and restores the files of the workspace, apart from the project's own version control. */
@@ -499,6 +519,16 @@ export interface McpServerStatus {
   tools: string[]
   /** Why the server is not connected. */
   error?: string
+  /**
+   * What the user may try, said next to `error`. A guess: the harness cannot see why a server
+   * gave up.
+   */
+  hint?: string
+  /**
+   * How a stdio server's process is confined: `sandboxed`, or `unconfined` where the user marked
+   * it as trusted. Absent for an HTTP server, which is no process of the harness.
+   */
+  sandbox?: 'sandboxed' | 'unconfined'
 }
 
 // ───────────────────────── Context ─────────────────────────

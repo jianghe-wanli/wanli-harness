@@ -531,6 +531,119 @@ describe('turn/run', () => {
   })
 })
 
+describe('ask_user', () => {
+  const QUESTIONS = { questions: true }
+  const isQuestion = (line: Line): boolean => line.method === 'question/ask'
+  const askCall = call('q1', 'ask_user', { question: 'Which db?', options: ['pg', 'sqlite'] })
+  const toolMessage = (world: ReturnType<typeof fakeWorld>) =>
+    world.store.sessions[0]
+      ?.events()
+      .find((event) => event.type === 'message' && event.message.role === 'tool')
+
+  it('puts the question to an interface that answers questions and logs the answer', async () => {
+    const world = fakeWorld({ steps: [{ toolCalls: [askCall] }, { text: 'done' }] })
+    const server = startServer(world)
+    await server.start(QUESTIONS)
+    const turn = server.request('turn/run', { input: 'go' })
+    const ask = await server.waitFor(isQuestion)
+    expect(ask.params).toEqual({
+      question: 'Which db?',
+      options: ['pg', 'sqlite'],
+      toolCallId: 'q1',
+    })
+    server.send({ id: ask.id, result: { answer: 'sqlite' } })
+    expect(await turn).toMatchObject({ reason: 'done' })
+    expect(toolMessage(world)).toMatchObject({
+      message: { toolCallId: 'q1', content: 'The user answered: sqlite' },
+    })
+    expect(appended(server.lines)).toContainEqual(
+      expect.objectContaining({
+        message: expect.objectContaining({ content: 'The user answered: sqlite' }),
+      }),
+    )
+    // No approval was asked for or recorded: a question is not a permission.
+    expect(server.lines.some(isAsk)).toBe(false)
+    expect(world.remembered).toEqual([])
+    await finish(server)
+  })
+
+  it('tells the model nobody can be asked when the interface did not say it answers questions', async () => {
+    for (const capabilities of [undefined, {}, { questions: 'yes' }] as never[]) {
+      const world = fakeWorld({ steps: [{ toolCalls: [askCall] }, { text: 'done' }] })
+      const server = startServer(world)
+      await server.start(capabilities)
+      expect(await server.request('turn/run', { input: 'go' })).toMatchObject({ reason: 'done' })
+      expect(server.lines.some(isQuestion)).toBe(false)
+      const tool = toolMessage(world)
+      expect(tool).toMatchObject({ message: { isError: true } })
+      expect(JSON.stringify(tool)).toContain('Do not ask again')
+      await finish(server)
+    }
+  })
+
+  it('treats a refusal, an error response and a malformed answer as declined', async () => {
+    const answers: unknown[] = [
+      { result: { declined: true } },
+      { error: { code: 'x', message: 'closed' } },
+      { result: { answer: '' } },
+      { result: { answer: 7 } },
+      { result: 'sqlite' },
+      { result: { decision: 'allow' } },
+    ]
+    for (const answer of answers) {
+      const world = fakeWorld({ steps: [{ toolCalls: [askCall] }, { text: 'ok' }] })
+      const server = startServer(world)
+      await server.start(QUESTIONS)
+      const turn = server.request('turn/run', { input: 'go' })
+      const ask = await server.waitFor(isQuestion)
+      server.send({ id: ask.id, ...(answer as object) })
+      expect(await turn).toMatchObject({ reason: 'done' })
+      const tool = toolMessage(world)
+      expect(tool).toMatchObject({ message: { isError: true } })
+      expect(JSON.stringify(tool)).toContain('declined to answer')
+      await finish(server)
+    }
+  })
+
+  it('an answer to a question never answers an approval, nor the other way round', async () => {
+    const world = fakeWorld({ steps: [{ toolCalls: [writeCall] }, { text: 'ok' }] })
+    const server = startServer(world)
+    await server.start(QUESTIONS)
+    const turn = server.request('turn/run', { input: 'write it' })
+    const ask = await server.waitFor(isAsk)
+    server.send({ id: ask.id, result: { answer: 'allow' } })
+    expect(await turn).toMatchObject({ reason: 'done' })
+    expect(world.executed).toEqual([])
+    await finish(server)
+  })
+
+  it('turn/abort withdraws the question', async () => {
+    const world = fakeWorld({ steps: [{ toolCalls: [askCall] }] })
+    const server = startServer(world)
+    await server.start(QUESTIONS)
+    const turn = server.request('turn/run', { input: 'go' })
+    const ask = await server.waitFor(isQuestion)
+    expect(await server.request('turn/abort', {})).toEqual({})
+    expect(await turn).toMatchObject({ reason: 'aborted' })
+    expect(server.lines.find((line) => line.method === 'question/cancelled')).toMatchObject({
+      params: { id: ask.id },
+    })
+    server.send({ id: ask.id, result: { answer: 'late' } })
+    expect(await server.request('turn/abort', {})).toEqual({})
+    expect(JSON.stringify(world.store.sessions[0]?.events())).not.toContain('late')
+    await finish(server)
+  })
+
+  it('a disconnect while a question waits ends the server without hanging', async () => {
+    const world = fakeWorld({ steps: [{ toolCalls: [askCall] }, { text: 'ok' }] })
+    const server = startServer(world)
+    await server.start(QUESTIONS)
+    void server.request('turn/run', { input: 'go' }).catch(() => {})
+    await server.waitFor(isQuestion)
+    expect(await finish(server)).toBe(0)
+  })
+})
+
 describe('turn/abort', () => {
   it('cancels a pending approval and ends the turn as aborted', async () => {
     const world = fakeWorld({ steps: [{ toolCalls: [writeCall] }] })

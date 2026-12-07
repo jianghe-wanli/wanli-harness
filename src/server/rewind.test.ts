@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { createApp } from '../app.ts'
+import { createApp, TODO_NOTE_HEAD } from '../app.ts'
 import { EMPTY_REPLY_REMINDER, UNANSWERED_NOTE } from '../core/loop.ts'
 import type { SessionEvent, SessionEventBody } from '../core/types.ts'
 import { MemorySession, ScriptedLLM, type ScriptedStep } from '../testing/fakes.ts'
@@ -50,6 +50,18 @@ describe('turnPoints', () => {
       { index: 1, seq: 3, cut: 1, checkpointSeq: 2, input: 'first' },
       { index: 2, seq: 5, cut: 4, input: 'second' },
     ])
+  })
+
+  it('does not count the todo list the harness repeats after a compaction', async () => {
+    const note = `${TODO_NOTE_HEAD} Older history was summarised.`
+    const events = await log([
+      user('first'),
+      { type: 'compaction', summary: 's', firstKeptSeq: 1, tokensBefore: 1 },
+      user(note),
+      assistant('one'),
+      user(note),
+    ])
+    expect(turnPoints(events).map((turn) => turn.input)).toEqual(['first', note])
   })
 
   it('counts a prompt typed right after an undo that put no file back', async () => {

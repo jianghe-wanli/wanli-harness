@@ -27,6 +27,7 @@ import type {
   LLMProvider,
   McpServerStatus,
   PermissionEngine,
+  Questioner,
   Session,
   SessionStore,
   TurnResult,
@@ -41,11 +42,14 @@ import { createTaskTool } from './subagent/index.ts'
 import { createWebTools } from './tools/web/index.ts'
 import {
   createBashTool,
+  createServerLauncher,
   sandboxStatus,
   type BashToolOptions,
   type SandboxStatus,
 } from './tools/bash/index.ts'
+import { askUserDenied, createAskUserTool } from './tools/ask/index.ts'
 import { createFsTools } from './tools/fs/index.ts'
+import { createTodoTool, keepTodosAcrossCompaction, todoDenied } from './tools/todo/index.ts'
 
 // The interface layers may import only this file, so what they need of memory is handed on here.
 export { createMemoryStore, MemoryError } from './memory/index.ts'
@@ -57,6 +61,18 @@ export {
   revokeNativeSandboxAck,
 } from './tools/bash/index.ts'
 
+export { ASK_USER_TOOL_NAME, createAskUserTool } from './tools/ask/index.ts'
+
+// The session's todo list, for the interface layers to show.
+export {
+  createTodoTool,
+  currentTodos,
+  todosOfCall,
+  TODO_NOTE_HEAD,
+  TODO_TOOL_NAME,
+} from './tools/todo/index.ts'
+export type { TodoItem, TodoState, TodoStatus } from './tools/todo/index.ts'
+
 export { splitSkillCommand } from './context/index.ts'
 export type { Skill, SkillExpansion } from './context/index.ts'
 
@@ -64,6 +80,10 @@ export interface AppOptions {
   /** Absolute working directory. */
   cwd: string
   approver: Approver
+  /** Puts the model's `ask_user` questions to the user. Absent: the tool tells the model nobody can be asked. */
+  questioner?: Questioner
+  /** With no `questioner`: the kind of run, named in that error (e.g. `headless mode (-p)`). */
+  noQuestionerReason?: string
   env?: Record<string, string | undefined>
   overrides?: ConfigOverrides
   /** Replaces the configured provider; for tests. */
@@ -157,6 +177,14 @@ export async function createApp(options: AppOptions): Promise<App> {
     hiddenEnv,
     cwd: paths.projectRoot,
     client: { name: 'wanli-harness', version: options.version ?? '0.0.0' },
+    // Stdio servers run in the sandbox commands run in; one that cannot be confined is not started.
+    launch: createServerLauncher({
+      sandbox: config.sandbox,
+      projectRoot: paths.projectRoot,
+      home: paths.home,
+      env,
+      hiddenEnv,
+    }),
   })
   try {
     let mcpWarnings: string[] = []
@@ -172,7 +200,14 @@ export async function createApp(options: AppOptions): Promise<App> {
           .filter((server) => server.state === 'failed')
           .map(
             (server) =>
-              `MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}`,
+              `MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}${server.hint === undefined ? '' : `. Hint: ${server.hint}`}`,
+          ),
+        ...mcp
+          .status()
+          .filter((server) => server.sandbox === 'unconfined' && server.state !== 'disabled')
+          .map(
+            (server) =>
+              `MCP server "${server.name}" runs outside the sandbox, with your full access to files and the network (mcp.servers.${server.name}.sandbox.enabled is false).`,
           ),
         ...mcp.notes(),
       ]
@@ -216,6 +251,21 @@ export async function createApp(options: AppOptions): Promise<App> {
     const ownsProject = (cwd: string): boolean =>
       samePath(resolvePaths({ cwd, env }).projectStateDir, paths.projectStateDir)
     tools.register(hooks.wrapTool(createMemoryTool(memory, { ownsProject })))
+    // Main agent only: nobody answers a subagent.
+    if (!askUserDenied(config.permissions.rules)) {
+      tools.register(
+        hooks.wrapTool(
+          createAskUserTool({
+            ...(options.questioner !== undefined ? { questioner: options.questioner } : {}),
+            ...(options.noQuestionerReason !== undefined
+              ? { unavailable: options.noQuestionerReason }
+              : {}),
+          }),
+        ),
+      )
+    }
+    // Main agent only: a subagent's list would be shown to nobody.
+    if (!todoDenied(config.permissions.rules)) tools.register(hooks.wrapTool(createTodoTool()))
     const permissions: PermissionEngine = await createPermissionEngine({
       config: config.permissions,
       projectRoot: paths.projectRoot,
@@ -229,7 +279,8 @@ export async function createApp(options: AppOptions): Promise<App> {
       sessionsDir: paths.sessionsDir,
       onWarning: (warning) => pushOnce(warnings, warning),
     })
-    const compactor: Compactor = createCompactor({ config: config.compaction })
+    const subagentCompactor: Compactor = createCompactor({ config: config.compaction })
+    const compactor = keepTodosAcrossCompaction(subagentCompactor)
     const newContext = () =>
       createContextLoader({ projectRoot: paths.projectRoot, home: paths.home })
     const context = createContextLoader({
@@ -254,7 +305,7 @@ export async function createApp(options: AppOptions): Promise<App> {
               tools: subagentTools,
               permissions,
               approver: options.approver,
-              compactor,
+              compactor: subagentCompactor,
             },
             maxToolResultChars: config.limits.maxToolResultChars,
             sessions,
