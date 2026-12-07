@@ -66,7 +66,7 @@ export async function loadAgentDefinitions(
 
   for (const source of sources) {
     const confineTo = source.scope === 'project' ? options.projectRoot : undefined
-    for (const entry of await listDefinitionFiles(source.dir, warnings)) {
+    for (const entry of await listDefinitionFiles(source.dir, confineTo, warnings)) {
       const path = join(source.dir, entry)
       const skip = (why: string): void => {
         warnings.push(`Subagent definition ${path}: skipped, ${why}`)
@@ -100,8 +100,20 @@ export async function loadAgentDefinitions(
   return { agents: [...byName.values()], warnings }
 }
 
-async function listDefinitionFiles(dir: string, warnings: string[]): Promise<string[]> {
+/** With `confineTo`, a directory whose real place is outside it is not looked into: listing it already reaches there. */
+async function listDefinitionFiles(
+  dir: string,
+  confineTo: string | undefined,
+  warnings: string[],
+): Promise<string[]> {
   try {
+    if (confineTo !== undefined) {
+      const real = await realPathOf(dir)
+      if (!isPathUnder(real, await realPathOf(confineTo))) {
+        warnings.push(`Subagent definitions in ${dir}: skipped, it links outside the project`)
+        return []
+      }
+    }
     const entries = await readdir(dir)
     return entries.filter((name) => name.endsWith('.md') && name.length > '.md'.length).sort()
   } catch (error) {

@@ -162,6 +162,27 @@ describe('the definitions of the user and the project', () => {
     expect(warnings).toEqual([expect.stringContaining('links outside the project')])
   })
 
+  it.each(['.wanli', join('.wanli', 'agents')])(
+    'does not look into a project directory that links outside the project (%s)',
+    async (linked) => {
+      const outside = join(base, 'outside')
+      define(
+        linked === '.wanli' ? join(outside, 'agents') : outside,
+        'leak.md',
+        '---\ndescription: d\n---\n',
+      )
+      mkdirSync(join(projectRoot, linked, '..'), { recursive: true })
+      try {
+        symlinkSync(outside, join(projectRoot, linked), 'dir')
+      } catch {
+        return // No right to make links here (Windows without developer mode).
+      }
+      const { agents, warnings } = await load()
+      expect(agents).toEqual([])
+      expect(warnings).toEqual([expect.stringContaining('links outside the project')])
+    },
+  )
+
   it('reads no more than the most definitions allowed', async () => {
     for (let i = 0; i < MAX_AGENT_DEFINITIONS + 2; i++) {
       define(userDir(), `a${String(i).padStart(3, '0')}.md`, '---\ndescription: d\n---\n')
