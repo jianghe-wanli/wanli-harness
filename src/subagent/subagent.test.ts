@@ -1399,6 +1399,60 @@ describe('a subagent in a git worktree', () => {
     }
   })
 
+  it('refuses a command that names the worktree when the path of the project cannot stand in a command', async () => {
+    const spaced = join(base, 'my project')
+    mkdirSync(spaced)
+    writeFileSync(join(spaced, 'a.txt'), 'a\n')
+    for (const args of [
+      ['init', '-q', '-b', 'main'],
+      ['add', '-A'],
+      ['commit', '-q', '-m', 'first'],
+    ]) {
+      execFileSync('git', args, {
+        cwd: spaced,
+        env: {
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+          TEMP: process.env.TEMP,
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_AUTHOR_NAME: 't',
+          GIT_AUTHOR_EMAIL: 't@localhost',
+          GIT_COMMITTER_NAME: 't',
+          GIT_COMMITTER_EMAIL: 't@localhost',
+        },
+      })
+    }
+    const asProject = new StaticPermissions('allow')
+    const bash = (id: string, command: (cwd: string) => string): Tool =>
+      fakeTool(id, {
+        requests: (ctx) => [
+          { kind: 'exec', tool: 'bash', command: command(ctx.cwd), cwd: ctx.cwd },
+        ],
+      })
+    const h = isolated(
+      [{ toolCalls: [call('full', {}, 'c1'), call('relative', {}, 'c2')] }, { text: 'Done.' }],
+      {
+        projectRoot: spaced,
+        scope: () => ({
+          tools: new ToolRegistry([
+            bash('full', (cwd) => `cat ${join(cwd, 'a.txt')}`),
+            bash('relative', () => 'cat a.txt'),
+          ]),
+          permissions: new StaticPermissions('allow'),
+          asProject,
+          createContext: () => ({ ...noContext }),
+        }),
+      },
+    )
+
+    await h.run(WORK, { cwd: spaced })
+
+    const results = h.llm.requests[1]?.messages.filter((message) => message.role === 'tool')
+    expect(results?.[0]?.content).toContain('relative to the working directory')
+    expect(results?.[1]?.content).toBe('relative ran')
+    expect(asProject.evaluated).toMatchObject([{ command: 'cat a.txt', cwd: spaced }])
+  })
+
   it('judges each request as in the project too, and records the answer of a person in both engines', async () => {
     const answers: PermissionRequest[] = []
     const asProject = new StaticPermissions((request) =>

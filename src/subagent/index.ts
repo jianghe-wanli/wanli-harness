@@ -463,12 +463,18 @@ function asInProject(
     return undefined
   }
   const besides = beside.map((dir) => new RegExp(`${escapeRegExp(dir + sep)}[^\\s/\\\\'"]+`, 'g'))
+  const named = (command: string): boolean =>
+    [...roots, ...beside.map((dir) => dir + sep)].some((spelling) => command.includes(spelling))
+  // Put where a worktree is named, a project path with a space or another character the shell reads
+  // would make a different command of it, and the rules would be applied to that.
+  const rewritable = (command: string): boolean => PLAIN_PATH.test(projectRoot) || !named(command)
   const inProject = (request: PermissionRequest): PermissionRequest | undefined => {
     if (request.kind === 'read' || request.kind === 'write') {
       const path = original(request.path)
       return path === undefined ? undefined : { ...request, path }
     }
     if (request.kind === 'exec') {
+      if (!rewritable(request.command)) return undefined
       return {
         ...request,
         command: besides.reduce(
@@ -506,6 +512,12 @@ function asInProject(
   }
   return {
     evaluate(request, approved) {
+      if (request.kind === 'exec' && !rewritable(request.command)) {
+        return {
+          decision: 'deny',
+          reason: `The command names a worktree by its full path, which cannot be checked against the rules of the project here. Name the files by paths relative to the working directory ${request.cwd} instead.`,
+        }
+      }
       const verdict = scoped.evaluate(request, approved)
       const mirrored = inProject(request)
       if (mirrored === undefined || verdict.decision === 'deny') return verdict
@@ -538,6 +550,9 @@ function asInProject(
     },
   }
 }
+
+/** A path that reads the same wherever it stands in a shell command. */
+const PLAIN_PATH = /^[A-Za-z0-9_./+@%,=-]+$/
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
