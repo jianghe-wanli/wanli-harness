@@ -1,12 +1,12 @@
 import { removeTempDir } from './testing/temp.ts'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createApp, type AppOptions } from './app.ts'
+import { createApp, currentTodos, TODO_NOTE_HEAD, type AppOptions } from './app.ts'
 import { loadConfig } from './core/config.ts'
 import { startFakeServer, stream, type FakeServer } from './llm/testing.ts'
 import { ScriptedLLM, staticApprover, type ScriptedStep } from './testing/fakes.ts'
@@ -335,6 +335,7 @@ describe('start-up', () => {
             fake: {
               command: process.execPath,
               args: [FAKE_MCP_SERVER, JSON.stringify({ pidFile })],
+              sandbox: { enabled: false },
             },
           },
         },
@@ -352,10 +353,92 @@ describe('start-up', () => {
   })
 })
 
+const bwrapWorks =
+  process.platform === 'linux' &&
+  spawnSync('bwrap', ['--ro-bind', '/', '/', 'true'], { stdio: 'ignore' }).status === 0
+
+describe('an MCP server that is not marked as trusted', () => {
+  const page = [
+    ['write_file', 'read_file', 'env', 'crash'].map((name) => ({
+      name,
+      description: `Does ${name}.`,
+      inputSchema: { type: 'object' },
+    })),
+  ]
+
+  async function configure(): Promise<string> {
+    const pidFile = join(root, 'home', 'mcp', 'fake', 'pid')
+    await writeFile(join(project, 'a.txt'), 'in the project')
+    await writeFile(
+      join(root, 'home', 'config.yaml'),
+      JSON.stringify({
+        mcp: {
+          servers: {
+            fake: {
+              command: process.execPath,
+              args: [FAKE_MCP_SERVER, JSON.stringify({ pages: page, pidFile })],
+            },
+          },
+        },
+      }),
+    )
+    return pidFile
+  }
+
+  it.runIf(bwrapWorks)(
+    'runs in the sandbox, also after a reconnect and with the sandbox of bash turned off',
+    async () => {
+      const pidFile = await configure()
+      const app = await createApp(options([]))
+      const use = async (tool: string, args: unknown): Promise<string> => {
+        const found = app.tools.get(`mcp__fake__${tool}`)
+        if (found === undefined) throw new Error(`no tool ${tool}: ${app.warnings.join('; ')}`)
+        const context = { cwd: project, sessionId: 'test', signal: new AbortController().signal }
+        return (await found.execute(found.parse(args), context)).content
+      }
+      const confinedAsExpected = async (): Promise<void> => {
+        const data = await use('env', { name: 'WANLI_MCP_DATA' })
+        expect(data).toBe(join(root, 'home', 'mcp', 'fake'))
+        expect(await use('read_file', { path: join(project, 'a.txt') })).toBe('in the project')
+        expect(await use('write_file', { path: join(project, 'new.txt') })).toMatch(/^refused/)
+        // The temp directory is private to the sandbox, so this lands nowhere rather than failing.
+        await use('write_file', { path: join(root, 'home', 'new.txt') })
+        expect(existsSync(join(root, 'home', 'new.txt'))).toBe(false)
+        expect(await use('write_file', { path: join(data, 'kept.txt') })).toBe('written')
+      }
+
+      expect(app.warnings).toEqual([])
+      expect(app.mcpStatus()).toMatchObject([{ state: 'connected', sandbox: 'sandboxed' }])
+      await confinedAsExpected()
+      expect(existsSync(pidFile)).toBe(true)
+
+      await use('crash', {})
+      expect(app.mcpStatus()[0]?.state).toBe('failed')
+      await confinedAsExpected()
+      expect(app.mcpStatus()).toMatchObject([{ state: 'connected', sandbox: 'sandboxed' }])
+      expect(existsSync(join(project, 'new.txt'))).toBe(false)
+      expect(existsSync(join(root, 'home', 'mcp', 'fake', 'kept.txt'))).toBe(true)
+      await app.close()
+    },
+  )
+
+  it.skipIf(bwrapWorks)('is not started where there is no sandbox to run it in', async () => {
+    const pidFile = await configure()
+    const app = await createApp(options([]))
+
+    expect(app.mcpStatus()).toMatchObject([{ name: 'fake', state: 'failed', sandbox: 'sandboxed' }])
+    expect(app.warnings.join('\n')).toContain('the sandbox cannot be applied')
+    expect(app.tools.get('mcp__fake__env')).toBeUndefined()
+    expect(existsSync(pidFile)).toBe(false)
+    await app.close()
+  })
+})
+
 describe('MCP servers', () => {
   const page = (...names: string[]): unknown[][] => [
     names.map((name) => ({ name, description: `Does ${name}.`, inputSchema: { type: 'object' } })),
   ]
+  const UNCONFINED = [expect.stringContaining('MCP server "fake" runs outside the sandbox')]
   const call = (id: string, name: string): ScriptedStep => ({
     toolCalls: [{ id, name, arguments: '{}' }],
   })
@@ -372,6 +455,8 @@ describe('MCP servers', () => {
                 FAKE_MCP_SERVER,
                 JSON.stringify({ startsFile: join(root, 'starts'), ...scenario }),
               ],
+              // These are about the lifecycle; the sandboxed start has its own test below.
+              sandbox: { enabled: false },
             },
           },
         },
@@ -389,6 +474,8 @@ describe('MCP servers', () => {
             fake: {
               command: process.execPath,
               args: [FAKE_MCP_SERVER, JSON.stringify({ pages: page('env') })],
+              // Not every host of the tests has a sandbox; what a server is handed is the same without.
+              sandbox: { enabled: false },
             },
           },
         },
@@ -466,17 +553,22 @@ describe('MCP servers', () => {
         .map((spec) => spec.name)
         .filter((name) => name.startsWith('mcp__'))
     expect(mcpNames()).toEqual(['mcp__fake__crash', 'mcp__fake__cwd'])
-    expect(app.warnings).toEqual([])
+    expect(app.warnings).toEqual(UNCONFINED)
 
     const session = await app.newSession()
     await app.run(session, 'crash it')
     expect(app.mcpStatus()[0]?.state).toBe('failed')
 
     expect(await app.reconnectMcp('fake')).toEqual([
-      { name: 'fake', state: 'connected', tools: ['mcp__fake__crash', 'mcp__fake__echo'] },
+      {
+        name: 'fake',
+        state: 'connected',
+        tools: ['mcp__fake__crash', 'mcp__fake__echo'],
+        sandbox: 'unconfined',
+      },
     ])
     expect(mcpNames()).toEqual(['mcp__fake__crash', 'mcp__fake__echo'])
-    expect(app.warnings).toEqual([])
+    expect(app.warnings).toEqual(UNCONFINED)
 
     await app.run(session, 'now echo')
     const changes = session.events().flatMap((event) =>
@@ -505,7 +597,7 @@ describe('MCP servers', () => {
     expect(app.tools.get('mcp__fake__echo')).toBeUndefined()
 
     await app.reconnectMcp()
-    expect(app.warnings).toEqual([])
+    expect(app.warnings).toEqual(UNCONFINED)
     expect(app.tools.get('mcp__fake__echo')).toBeDefined()
     await app.close()
   })
@@ -1061,6 +1153,106 @@ describe('a subagent in a git worktree', () => {
     const branch = /`(wanli\/task-[0-9a-f]{8})`/.exec(result)?.[1] as string
     expect(git(['show', '--stat', '--format=', branch])).toContain('made.txt')
     await session.close()
+    await app.close()
+  })
+})
+
+describe('todo list', () => {
+  const todoCall = (id: string, todos: unknown): ScriptedStep => ({
+    toolCalls: [{ id, name: 'todo', arguments: JSON.stringify({ todos }) }],
+  })
+  const filler = (label: string): ScriptedStep => ({ text: `${label} `.padEnd(2000, '.') })
+
+  it('is kept in the log, needs no approval in read-only mode, and comes back on resume', async () => {
+    const approver = staticApprover({ decision: 'deny' })
+    const todos = [
+      { content: 'look', status: 'completed' },
+      { content: 'fix', status: 'in_progress' },
+    ]
+    const app = await createApp({
+      ...options([
+        todoCall('t1', todos),
+        todoCall('t2', [{ content: 'a', status: 'done' }]),
+        { text: 'ok' },
+      ]),
+      approver,
+      overrides: { permissions: { mode: 'read-only' }, sandbox: { mode: 'off' } },
+    })
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    expect(approver.asked).toEqual([])
+    const results = session.messages().filter((message) => message.role === 'tool')
+    expect(results[0]?.content).toContain('1 of 2 completed')
+    expect(results[1]).toMatchObject({ isError: true })
+    expect(results[1]?.content).toContain('must be one of: pending, in_progress, completed')
+    await app.close()
+
+    const again = await createApp(options([]))
+    const resumed = await again.sessions.open(session.meta.id)
+    expect(currentTodos(resumed.events())?.todos).toEqual(todos)
+    await again.close()
+  })
+
+  it('gives the list back to the model after a compaction summarised the call away', async () => {
+    const llm = new ScriptedLLM([
+      todoCall('t1', [
+        { content: 'first step', status: 'completed' },
+        { content: 'second step', status: 'in_progress' },
+      ]),
+      filler('one'),
+      filler('two'),
+      { text: 'SUMMARY' },
+      { text: 'three' },
+    ])
+    const app = await createApp({
+      ...options([]),
+      llm,
+      overrides: {
+        permissions: { mode: 'yolo' },
+        sandbox: { mode: 'off' },
+        compaction: { thresholdRatio: 0.8, keepRecentTokens: 100 },
+      },
+    })
+    const session = await app.newSession()
+    await app.run(session, 'start')
+    await app.run(session, 'more')
+    expect(await app.compact(session)).toBe(true)
+    const compacted = session.events().findIndex((event) => event.type === 'compaction')
+    expect(session.events()[compacted + 1]).toMatchObject({
+      message: { role: 'user', content: expect.stringContaining(TODO_NOTE_HEAD) },
+    })
+
+    await app.run(session, 'continue')
+    const sent = llm.requests.at(-1)?.messages ?? []
+    expect(sent).toEqual(session.messages().slice(0, sent.length))
+    expect(sent.some((message) => message.role === 'assistant' && message.toolCalls)).toBe(false)
+    expect(sent.map((message) => message.content).join('\n')).toContain(
+      '[x] first step\n[~] second step',
+    )
+    expect(currentTodos(session.events())?.todos).toHaveLength(2)
+    await app.close()
+  })
+
+  it('is not offered to subagents', async () => {
+    const llm = new ScriptedLLM([
+      {
+        toolCalls: [
+          {
+            id: 'k1',
+            name: 'task',
+            arguments: JSON.stringify({ description: 'd', prompt: 'p' }),
+          },
+        ],
+      },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    await app.run(await app.newSession(), 'go')
+    const names = (index: number): string[] =>
+      (llm.requests[index]?.tools ?? []).map((tool) => tool.name)
+    expect(names(0)).toContain('todo')
+    expect(names(1)).not.toContain('todo')
     await app.close()
   })
 })

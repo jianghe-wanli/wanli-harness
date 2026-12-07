@@ -807,6 +807,51 @@ test('retrying a failed MCP server reconnects it in place: the session stays ope
   ])
 })
 
+test('a question of the model waits for the user; the answer is in the log and the row', async () => {
+  const { store } = await open()
+  const turn = store.send('有不确定的就问我')
+  await until(() => view(store).question !== undefined)
+  const asked = view(store).question
+  expect(asked).toMatchObject({
+    question: '折扣要按哪种方式取整？',
+    options: ['四舍五入到分', '向下取整到分'],
+  })
+  expect(view(store).approval).toBeUndefined()
+  expect(view(store).running).toBe(true)
+
+  await store.answerQuestion(asked?.requestId ?? -1, '向下取整到分')
+  await turn
+  expect(view(store).question).toBeUndefined()
+  expect(rows(store)).toMatchObject([
+    { label: '提问', code: '折扣要按哪种方式取整？', state: 'done' },
+  ])
+  const live = store.current()
+  expect(
+    live?.state.log.some(
+      (event) =>
+        event.type === 'message' &&
+        event.message.role === 'tool' &&
+        event.message.content === 'The user answered: 向下取整到分',
+    ),
+  ).toBe(true)
+})
+
+test('a declined question ends as a failed call, and stopping the turn takes the card away', async () => {
+  const { store } = await open()
+  const turn = store.send('有不确定的就问我')
+  await until(() => view(store).question !== undefined)
+  await store.answerQuestion(view(store).question?.requestId ?? -1, undefined)
+  await turn
+  expect(rows(store)).toMatchObject([{ label: '提问', state: 'error' }])
+
+  const again = store.send('有不确定的就问我')
+  await until(() => view(store).question !== undefined)
+  await store.abort()
+  await again
+  expect(view(store).question).toBeUndefined()
+  expect(view(store).running).toBe(false)
+})
+
 test('saved prices are read back and price what open sessions already used', async () => {
   let t = T0
   const { api, control } = createFake({

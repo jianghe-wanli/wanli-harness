@@ -65,6 +65,7 @@ wanli -c             # 接着这个目录最近的会话继续
 
 - 支持：新建、列出、加载（回放历史）、恢复、关闭会话；提示词（文本、文件链接、内嵌的文本资源）；流式输出正文和思考；工具调用及结果（`edit` 带差异）；审批（允许一次 / 本会话始终允许 / 本项目始终允许 / 拒绝）；取消；把技能作为斜杠命令。
 - 参数同 `wanli serve`：`--model`、`--base-url`、`--api-key-env`、`--mode`、`--sandbox`、`--windows-sandbox`。权限模式、沙箱、项目配置的行为与 CLI 完全一样；审批没有得到明确的“允许”一律按拒绝处理。
+- 模型的 `ask_user` 提问在 ACP 里没有对应的请求：调用立刻失败，模型被告知没人可问（和 `-p` 一样），不会卡住。
 - 不做：编辑器传来的 MCP 服务器不会被启动（MCP 只取自用户级配置）；不使用编辑器的 `fs/*`、`terminal/*`；不支持图片和音频；不能在编辑器里切换权限模式或模型；ACP v2（预览）。
 
 ### 在 CI 里运行
@@ -112,7 +113,10 @@ wanli -c             # 接着这个目录最近的会话继续
 
 交互模式里 `/plan` 进入计划模式（只读，模型先调查并给出计划），`/go` 批准计划并回到原来的权限模式执行；`/undo` 撤销上一回合对文件的改动（只动文件，对话不变；被 `.gitignore` 忽略的文件不在其内；这之后你或别的回合对同一个文件的修改会合并保留，合并不了就拒绝撤销、什么都不改），`/rewind n` 回到第 n 回合之前（恢复文件，并在一个新会话里从那里继续对话；原会话的记录不变，`/resume` 可以回去），`/fork [n]` 只分叉对话、不动文件，`/status` 显示本会话的 token 用量，`/mcp` 显示 MCP 服务器状态。
 
+待办列表：多步骤的任务里，模型用 `todo` 工具维护一份本会话的待办列表（待办 / 进行中 / 已完成）。它只是记录计划，不需要审批；列表记在会话日志里，恢复会话和压缩之后都还在。交互模式下每次更新后显示，`/todos` 随时查看；桌面端显示在输入框上方。
+
 导出会话：交互模式里 `/export` 把当前会话写成 Markdown，放在 `~/.wanli/exports/<会话 id>.md`（目录 0700、文件 0600，不在仓库里；不接受路径参数）。`wanli export <会话 id>` 把同样的内容打印到标准输出，要存到别处自己重定向：`wanli export <id> > session.md`。内容有用户和助手的消息、工具调用及其结果、上下文压缩和撤销的位置；不含系统提示；消息里的图片和 HTML 按文字显示，打开导出文件不会联网。导出不启动 MCP 服务，也不需要模型密钥。导出文件里有会话里出现过的一切（文件内容、命令输出），分享前自己检查。
+
 长期记忆：跨会话保留的笔记，是 `~/.wanli` 下的纯 Markdown 文件（用户级 `~/.wanli/memory/`，项目级 `~/.wanli/projects/<项目>/memory/`，都不在仓库里）。新会话开始时把 `MEMORY.md` 和主题列表放进系统提示，并注明它们只是背景、不是指令，也不能授予任何权限。模型用 `memory` 工具写或删记忆时每次都要你批准（审批里显示 diff；只读和计划模式下直接拒绝，无头模式下没人可问也是拒绝；「本项目始终允许」不覆盖用户级记忆）。你自己用 `/memory` 查看，`/memory show`、`/memory add [--user] <文字>`、`/memory edit`、`/memory rm <主题>`、`/memory clear [--user]` 修改；改动对新会话生效。不要往里放密钥。桌面端在侧栏的「记忆」里查看、编辑和删除同样的文件，模型要写记忆时在对话里弹出审批。
 
 Skill 命令：`~/.wanli/skills/<名字>/SKILL.md`（用户级）和项目里 `.wanli/skills/`、`.agents/skills/` 下的 skill 都可以直接敲 `/名字 [参数]` 运行，`/help` 会列出它们，Tab 补全名字；`wanli -p "/名字 参数"` 也行。运行一个 skill 就是把它的 `SKILL.md` 正文作为你的这条消息发给模型（正文里的 `$ARGUMENTS` 换成参数），权限、沙箱和审批跟平时一样；项目里的 skill 是仓库内容，不比别的仓库文件更可信，它不能执行命令，也不能顶替 `/undo` 这样的内置命令。frontmatter 里可以写 `argument-hint: "[环境]"`，或者 `user-invocable: false` 让它不出现在命令里。桌面端在输入框里敲 `/` 可以看到同样的 skill（新建会话的页面上还没有连接，不显示列表，但直接敲 `/名字` 照样运行）。
@@ -129,11 +133,50 @@ pricing: # 每百万 token 的价格；不填就只显示 token 数
     some-model: { inputPerMillion: 1, cachedInputPerMillion: 0.1, outputPerMillion: 4 }
 mcp:
   servers:
-    files: # stdio 服务器；在宿主机上运行，不在沙箱里
+    files: # stdio 服务器；在沙箱里运行：项目只读、只能写自己的数据目录（$WANLI_MCP_DATA）、默认断网
       command: npx
       args: ['-y', '@modelcontextprotocol/server-everything']
+      sandbox: # 可选，只在这个用户级文件里有效；沙箱用不了时服务器不启动
+        allowedDomains: [registry.npmjs.org] # 只放行这些域名；network: true 则放开整个网络
+        # projectWritable: true     # 允许写项目
+        # writableRoots: [/data/x]  # 额外可写目录（绝对路径）
+        # readableRoots: [/home/me/.config/x] # 默认被遮住、需要读的目录
+        # enabled: false            # 信任它：不受沙箱限制，以你的身份运行
     remote: # HTTP 服务器
       url: https://example.com/mcp
+```
+
+### MCP 服务器在沙箱里运行
+
+stdio MCP 服务器和 bash 命令用同一个沙箱：项目只读，只能写自己的数据目录（`$WANLI_MCP_DATA`），默认断网。沙箱用不了时服务器不启动，不会退回到不受限制地运行；全局的 `sandbox.mode: off` 也不会放开 MCP 服务器，只有在用户配置里给某个服务器写 `sandbox.enabled: false` 才会。
+
+**升级须知：** 以前 MCP 服务器不受限制地运行。现在默认断网，用 `npx -y …`（要从 npm 下载包）或其他需要联网的方式启动的服务器会启动失败，直到你在 `~/.wanli/config.yaml` 里给它网络：
+
+```yaml
+mcp:
+  servers:
+    files:
+      command: npx
+      args: ['-y', '@modelcontextprotocol/server-everything']
+      sandbox:
+        allowedDomains: [registry.npmjs.org] # 或者 network: true 放开整个网络
+```
+
+断网的服务器启动失败、或连接后很快断开时，`/mcp`、桌面端和启动警告里的错误信息会附上这条提示。它只是提示：harness 无法确定服务器失败的真正原因。需要写项目或读写别的目录时，用 `projectWritable`、`writableRoots`、`readableRoots`。
+
+**Windows 原生沙箱（`sandbox.windows: mxc`）下的 Node 服务器：** 进程容器只能直接启动 `.exe`/`.com`，`npx.cmd` 这样的脚本会被拒绝；容器里也不允许查看盘符根目录，而 Node 解析脚本的真实路径时要这么做。所以把 `node.exe` 写成命令，脚本路径写在参数里，并加上两个参数（harness 不会替你加）：
+
+```yaml
+mcp:
+  servers:
+    files:
+      command: 'C:\Program Files\nodejs\node.exe'
+      args:
+        - --preserve-symlinks
+        - --preserve-symlinks-main
+        - 'C:\tools\my-mcp-server\index.js' # 放在项目之外时，再用 readableRoots 列出它所在的目录
+      sandbox:
+        readableRoots: ['C:\tools\my-mcp-server']
 ```
 
 ### 让沙箱里的命令访问指定的网站
@@ -224,6 +267,16 @@ hooks:
 | `Stop`（回合被你中断时不运行） | 输出被忽略                                                                          | 同其他退出码                | 给出一条警告                                            |
 
 stdout 只能为空或一个 JSON 对象，出现上表以外的键算输出不合法。钩子只能收紧：它在权限规则和你的审批都放行之后才运行，能拦下一次调用，但不能放行被规则、硬性底线或你拒绝的调用，`{"decision":"allow"}` 只表示“我不反对”。每次钩子运行（命令、退出码、耗时、结果、给模型的文字）都记在会话日志里。
+
+### 模型向你提问：`ask_user`
+
+拿不准只有你能决定的事（需求有两种读法、几个方案里选哪个）时，模型可以用内置的 `ask_user` 工具问你一个问题，可以带 2–6 个选项，然后等你回答。
+
+- **CLI**：问题和带编号的选项显示在终端，输入编号选一项，或者直接输入自己的回答；空行表示不回答。
+- **桌面端**：输入框上方出现问题卡片，点选项或输入回答，「不回答」或 Esc 跳过。
+- **无界面模式（`-p`）和不支持提问的界面**：没人能回答，调用立刻失败（不会等待），错误告诉模型不要再问，能自己决定的就自己决定并写明假设，否则停下来说明需要知道什么。
+- 你的回答作为这次工具调用的结果记在会话日志里。回答只是给模型的一段文字，**不批准任何操作**：工具的权限审批照旧单独询问。
+- 子 agent 没有这个工具。不想被问：`--deny-tool ask_user`，或者在用户配置里写 `{ action: deny, tool: ask_user, match: "**" }`，模型就看不到这个工具。
 
 ### 读网页：`fetch`
 

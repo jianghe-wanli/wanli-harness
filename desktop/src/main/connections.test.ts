@@ -140,7 +140,11 @@ describe('ConnectionManager', () => {
       'the approval request',
     )
     const ask = messages.find((message) => message.kind === 'request')
-    if (ask?.kind !== 'request') throw new Error('unreachable')
+    if (ask?.kind !== 'request' || ask.method !== 'approval/ask') throw new Error('unreachable')
+    // An answer to a question is never taken for an approval.
+    expect(() => manager.answerQuestion(connection.id, ask.requestId, { answer: 'allow' })).toThrow(
+      /已经回答过/,
+    )
     expect(ask.params.request).toMatchObject({ kind: 'write', tool: 'write' })
 
     expect(() => manager.answer(connection.id, ask.requestId, { decision: 'maybe' })).toThrow()
@@ -161,6 +165,44 @@ describe('ConnectionManager', () => {
     expect(permission).toMatchObject({
       params: { event: { answer: { decision: 'allow', remember: 'session' } } },
     })
+  })
+
+  it('relays a question of the model and its answer, which no approval answer can stand in for', async () => {
+    const connection = await manager.connect({ projectId: PROJECT })
+    const turn = manager.request(connection.id, 'turn/run', { input: 'question' })
+    await until(() => messages.some((message) => message.kind === 'request'), 'the question')
+    const ask = messages.find((message) => message.kind === 'request')
+    if (ask?.kind !== 'request' || ask.method !== 'question/ask') throw new Error('unreachable')
+    expect(ask.params).toEqual({ question: 'Which one?', options: ['a', 'b'], toolCallId: 'q1' })
+
+    expect(() => manager.answer(connection.id, ask.requestId, { decision: 'allow' })).toThrow(
+      /已经处理过/,
+    )
+    for (const bad of [{ answer: '' }, { answer: 1 }, { declined: false }, { answer: 'a', x: 1 }]) {
+      expect(() => manager.answerQuestion(connection.id, ask.requestId, bad)).toThrow()
+    }
+    manager.answerQuestion(connection.id, ask.requestId, { answer: 'b' })
+    expect(() => manager.answerQuestion(connection.id, ask.requestId, { answer: 'a' })).toThrow(
+      /已经回答过/,
+    )
+    expect(await turn).toMatchObject({ reason: 'done', text: 'Hello, you said: {"answer":"b"}' })
+  })
+
+  it('a cancelled question can no longer be answered', async () => {
+    const connection = await manager.connect({ projectId: PROJECT })
+    const turn = manager.request(connection.id, 'turn/run', { input: 'question' })
+    await until(() => messages.some((message) => message.kind === 'request'), 'the question')
+    const ask = messages.find((message) => message.kind === 'request')
+    if (ask?.kind !== 'request') throw new Error('unreachable')
+    await manager.request(connection.id, 'turn/abort', {})
+    expect(await turn).toMatchObject({ reason: 'aborted' })
+    expect(messages).toContainEqual({
+      kind: 'notification',
+      connectionId: connection.id,
+      method: 'question/cancelled',
+      params: { id: ask.requestId },
+    })
+    expect(() => manager.answerQuestion(connection.id, ask.requestId, { declined: true })).toThrow()
   })
 
   it('aborts a turn waiting for approval; the cancelled request can no longer be answered', async () => {

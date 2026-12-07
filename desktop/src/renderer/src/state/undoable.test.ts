@@ -18,6 +18,7 @@ const IDLE: Overlay = {
   durations: {},
   subs: {},
   approvals: [],
+  questions: [],
   running: false,
 }
 
