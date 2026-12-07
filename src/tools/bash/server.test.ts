@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
@@ -30,7 +30,7 @@ const PROGRAM = `
 const fs = require('node:fs')
 const http = require('node:http')
 const plan = JSON.parse(process.argv[1])
-const out = { data: process.env.${SERVER_DATA_ENV}, secret: process.env.WANLI_KEY ?? null }
+const out = { data: process.env.${SERVER_DATA_ENV}, secret: process.env.WANLI_KEY ?? null, loader: process.env.LD_LIBRARY_PATH ?? null }
 for (const [key, path] of Object.entries(plan.write ?? {})) {
   try { fs.writeFileSync(path, 'written'); out[key] = 'written' } catch (error) { out[key] = error.code }
 }
@@ -308,6 +308,35 @@ describe.runIf(bwrapWorks)('a server started in bubblewrap', () => {
 
     expect((await converse(await launch(start(at, {})))).secret).toBeNull()
   })
+  it('starts a server whose own PATH has none of the programs the sandbox is checked with', async () => {
+    const at = places()
+    const launch = createServerLauncher(launcherOptions(at))
+    const request = { ...start(at, {}), env: { PATH: join(at.project, 'bin') } }
+
+    expect((await converse(await launch(request))).heard).toBe('hello')
+  })
+
+  it('sets what steers the loader for the server only, not for the sandbox program on the host', async () => {
+    const at = places()
+    const launch = createServerLauncher(launcherOptions(at))
+    const request = start(at, {})
+    request.env.LD_LIBRARY_PATH = './lib'
+
+    const launched = await launch(request)
+
+    if (!launched.ok || !('command' in launched)) throw new Error('expected a command to start')
+    expect(launched.command.env).not.toHaveProperty('LD_LIBRARY_PATH')
+    expect((await converse(launched)).loader).toBe('./lib')
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps the data directory closed to other users of the machine',
+    async () => {
+      const at = places()
+      await createServerLauncher(launcherOptions(at))(start(at, {}))
+      expect(statSync(join(at.home, 'mcp', 'files')).mode & 0o077).toBe(0)
+    },
+  )
 })
 
 describe('a server that cannot be confined', () => {

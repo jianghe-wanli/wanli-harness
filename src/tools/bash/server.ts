@@ -61,6 +61,7 @@ export type ServerLauncher = (start: ServerStart) => Promise<ServerLaunch>
 /** The variable that tells a server where its own writable directory is. */
 export const SERVER_DATA_ENV = 'WANLI_MCP_DATA'
 
+const LOADER_VARIABLE = /^LD_/
 const SERVER_NAME = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
 
 /**
@@ -88,6 +89,12 @@ export function createServerLauncher(options: ServerLauncherOptions): ServerLaun
     options.userHome ??
     (env.HOME !== undefined && isAbsolute(env.HOME) ? resolve(env.HOME) : homedir())
 
+  const hidden = new Set((options.hiddenEnv ?? []).map((name) => name.toUpperCase()))
+  const hostEnv: Record<string, string> = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && !hidden.has(key.toUpperCase())) hostEnv[key] = value
+  }
+
   return async (start) => {
     const refuse = (reason: string): ServerLaunch => ({ ok: false, reason })
     try {
@@ -100,7 +107,8 @@ export function createServerLauncher(options: ServerLauncherOptions): ServerLaun
       }
       const dataDir = join(home, 'mcp', start.name)
       try {
-        mkdirSync(dataDir, { recursive: true })
+        // What a server keeps is the user's alone, also where the harness home can be entered by others.
+        mkdirSync(dataDir, { recursive: true, mode: 0o700 })
       } catch (error) {
         return refuse(`its data directory could not be created (${errorMessage(error)})`)
       }
@@ -125,7 +133,8 @@ export function createServerLauncher(options: ServerLauncherOptions): ServerLaun
         env: start.env,
         hiddenEnv: options.hiddenEnv ?? [],
       }
-      const probe = await backend.probe(request)
+      // The check runs the harness's own programs, which the server's `PATH` need not hold.
+      const probe = await backend.probe({ ...request, env: hostEnv })
       if (!probe.ok) return refuse(probe.reason)
       // A server asked to reach some hosts is not started with none: it would fail in ways nobody can read.
       if (probe.networkOff !== undefined) {
@@ -152,9 +161,21 @@ export function createServerLauncher(options: ServerLauncherOptions): ServerLaun
             : 'this sandbox cannot run a long-lived server',
         )
       }
+      // The sandbox program itself runs on the host: what steers the loader is set for the server only.
+      const outer: Record<string, string> = {}
+      const inner: string[] = []
+      for (const [key, value] of Object.entries(wrapped.env)) {
+        if (LOADER_VARIABLE.test(key)) inner.push('--setenv', key, value)
+        else outer[key] = value
+      }
       return {
         ok: true,
-        command: { file: wrapped.file, args: wrapped.args, env: wrapped.env, cwd: start.cwd },
+        command: {
+          file: wrapped.file,
+          args: [...inner, ...wrapped.args],
+          env: outer,
+          cwd: start.cwd,
+        },
         release,
       }
     } catch (error) {
