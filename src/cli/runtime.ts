@@ -1,4 +1,4 @@
-import type { App, AppOptions } from '../app.ts'
+import { TODO_TOOL_NAME, type App, type AppOptions } from '../app.ts'
 import { HarnessError } from '../core/errors.ts'
 import { loadConfig, type Config, type ConfigOverrides } from '../core/config.ts'
 import { costOf } from '../core/tokens.ts'
@@ -58,6 +58,7 @@ export function restrictingOverrides(options: CliOptions, base: Config): ConfigO
       rules: options.denyTools.map((tool) => ({ action: 'deny', tool, match: '**' })),
     }
     // `task` declares no permission request for a rule to deny; it is not offered instead.
+    // The same goes for `todo`: the App withholds it when a rule denies every call of it.
     if (options.denyTools.includes(TASK_TOOL)) subagents.enabled = false
   }
   if (Object.keys(limits).length > 0) overrides.limits = limits
@@ -107,7 +108,7 @@ function needsReadOnlySandbox(config: Config): boolean {
 function checkRestrictions(options: CliOptions, app: App): void {
   const known = app.tools.specs().map((spec) => spec.name)
   for (const name of options.denyTools) {
-    if (name === TASK_TOOL || known.includes(name)) continue
+    if (name === TASK_TOOL || name === TODO_TOOL_NAME || known.includes(name)) continue
     throw new UsageError(
       `--deny-tool: there is no tool named "${name}" (tools: ${known.join(', ')})`,
     )

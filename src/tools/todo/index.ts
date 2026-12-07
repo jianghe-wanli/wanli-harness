@@ -1,3 +1,4 @@
+import type { PermissionRule } from '../../core/config.ts'
 import { ToolInputError } from '../../core/errors.ts'
 import { asObject, defineTool } from '../../core/tool.ts'
 import type { Compactor, SessionEvent, Tool, ToolCall } from '../../core/types.ts'
@@ -26,6 +27,12 @@ const DESCRIPTION = `Keeps your task list for this session; the user sees it. Se
 
 const ITEM_FIELDS = ['content', 'status']
 
+// An item is one line: the list is logged again in a user message after a compaction, where a
+// blank line followed by a marker (such as a plan-mode note) would be read as the harness's own.
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
 function parseItem(raw: unknown, index: number): TodoItem {
   const at = `"todos[${index}]"`
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -48,7 +55,7 @@ function parseItem(raw: unknown, index: number): TodoItem {
   if (typeof status !== 'string' || !(STATUSES as readonly string[]).includes(status)) {
     throw new ToolInputError(`${at}.status must be one of: ${STATUSES.join(', ')}.`)
   }
-  return { content: content.trim(), status: status as TodoStatus }
+  return { content: oneLine(content), status: status as TodoStatus }
 }
 
 /** Validates the arguments of a `todo` call. Throws `ToolInputError` saying what to fix. */
@@ -139,6 +146,17 @@ export function todosOfCall(call: ToolCall): TodoItem[] | undefined {
   } catch {
     return undefined
   }
+}
+
+/** A rule that denies every call of the tool; the tool asks for no permission, so it is withheld instead. */
+export function todoDenied(rules: readonly PermissionRule[]): boolean {
+  return rules.some(
+    (rule) =>
+      rule.action === 'deny' &&
+      rule.tool === TODO_TOOL_NAME &&
+      rule.kind === undefined &&
+      rule.match.trim() === '**',
+  )
 }
 
 export interface TodoState {

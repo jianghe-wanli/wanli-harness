@@ -39,7 +39,7 @@ export function parseTodoArgs(raw: string): TodoItem[] | undefined {
     if (typeof content !== 'string' || content.trim() === '') return undefined
     if (content.length > MAX_CONTENT_CHARS) return undefined
     if (status !== 'pending' && status !== 'in_progress' && status !== 'completed') return undefined
-    todos.push({ content: content.trim(), status })
+    todos.push({ content: content.replace(/\s+/g, ' ').trim(), status })
   }
   if (todos.filter((item) => item.status === 'in_progress').length > 1) return undefined
   return todos

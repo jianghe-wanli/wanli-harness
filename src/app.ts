@@ -45,7 +45,7 @@ import {
   type SandboxStatus,
 } from './tools/bash/index.ts'
 import { createFsTools } from './tools/fs/index.ts'
-import { createTodoTool, keepTodosAcrossCompaction } from './tools/todo/index.ts'
+import { createTodoTool, keepTodosAcrossCompaction, todoDenied } from './tools/todo/index.ts'
 
 // The interface layers may import only this file, so what they need of memory is handed on here.
 export { createMemoryStore, MemoryError } from './memory/index.ts'
@@ -215,7 +215,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       samePath(resolvePaths({ cwd, env }).projectStateDir, paths.projectStateDir)
     tools.register(hooks.wrapTool(createMemoryTool(memory, { ownsProject })))
     // Main agent only: a subagent's list would be shown to nobody.
-    tools.register(hooks.wrapTool(createTodoTool()))
+    if (!todoDenied(config.permissions.rules)) tools.register(hooks.wrapTool(createTodoTool()))
     const permissions: PermissionEngine = await createPermissionEngine({
       config: config.permissions,
       projectRoot: paths.projectRoot,

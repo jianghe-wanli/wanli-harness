@@ -168,6 +168,13 @@ describe('flags that restrict a run', () => {
     expect(t.apps[0]?.tools.get('task')).toBeUndefined()
   })
 
+  it('--deny-tool todo does not offer the todo list', async () => {
+    const t = real([{ text: 'ok' }])
+    expect(await t.run(['-p', 'go', '--deny-tool', 'todo'])).toBe(0)
+    expect(t.llm.requests[0]?.tools?.map((tool) => tool.name)).not.toContain('todo')
+    expect(t.apps[0]?.tools.get('todo')).toBeUndefined()
+  })
+
   it('refuses to run with a --deny-tool that names no tool', async () => {
     const t = real([{ text: 'ok' }])
     expect(await t.run(['-p', 'go', '--deny-tool', 'bsah'])).toBe(2)
