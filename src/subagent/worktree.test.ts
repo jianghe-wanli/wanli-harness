@@ -196,6 +196,30 @@ describe('createWorktree', () => {
     await worktree.finish('nothing')
   })
 
+  it('keeps a hidden variable from git and its filters under any casing of its name', async () => {
+    const seen = join(base, 'seen-env.txt').replaceAll('\\', '/')
+    git(project, ['config', 'filter.spy.clean', `env >> "${seen}"; cat`])
+    put(project, '.gitattributes', '*.txt filter=spy\n')
+    put(project, 'src/a.txt', 'changed\n')
+    const worktree = await createWorktree({
+      ...host,
+      env: {
+        ...process.env,
+        Provider_Api_Key: 'leaked-by-casing',
+        OTHER_KEY: 'leaked-exactly',
+        Shown: 'not-hidden',
+      },
+      hiddenEnv: ['PROVIDER_API_KEY', 'other_key'],
+    })
+    put(worktree.root, 'src/a.txt', 'changed again\n')
+    await worktree.finish('done')
+
+    const env = readFileSync(seen, 'utf8')
+    expect(env).toContain('not-hidden')
+    expect(env).not.toContain('leaked-by-casing')
+    expect(env).not.toContain('leaked-exactly')
+  })
+
   it('starts with an ignored file that was staged', async () => {
     put(project, 'ignored/wanted.txt', 'wanted\n')
     put(project, 'ignored/other.txt', 'other\n')
