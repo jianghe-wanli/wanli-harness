@@ -1,8 +1,9 @@
 import { statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import type { App, AppOptions } from '../../app.ts'
-import { loadConfig, type ConfigOverrides } from '../../core/config.ts'
+import { findProjectRoot, loadConfig, type ConfigOverrides } from '../../core/config.ts'
 import { HarnessError, errorMessage } from '../../core/errors.ts'
+import { isNetworkPath, realpathExisting } from '../../core/paths.ts'
 import type {
   AgentEvent,
   ApprovalAnswer,
@@ -201,6 +202,11 @@ export class AcpAgent {
       return this.#writeError(null, INVALID_REQUEST, 'The line is not a JSON object.')
     }
     const { id, method } = value
+    if (value.jsonrpc !== '2.0') {
+      // An answer that is not a JSON-RPC message does not approve anything.
+      if (typeof method !== 'string' && typeof id === 'number') this.#pending.get(id)?.(undefined)
+      return this.#writeError(null, INVALID_REQUEST, 'The line is not a JSON-RPC 2.0 message.')
+    }
     const hasId = isRequestId(id)
     if (typeof method === 'string') {
       if (id === undefined) return this.#onNotification(method, value.params)
@@ -442,6 +448,8 @@ export class AcpAgent {
         signal: controller.signal,
         onEvent: (event) => this.#onEvent(active, event),
       })
+      // A cancel that arrives after the model finished (during a Stop hook) is still answered.
+      if (controller.signal.aborted) return { stopReason: 'cancelled' }
       if (untitled) {
         const { title, updatedAt } = summarize(active.session.meta, active.session.events())
         if (title !== '') {
@@ -477,6 +485,10 @@ export class AcpAgent {
     if (typeof cwd !== 'string' || !isAbsolute(cwd)) {
       throw new AcpError(INVALID_PARAMS, '"cwd" must be an absolute path.')
     }
+    // Refused before the directory is looked at: probing a share contacts its host.
+    if (isNetworkPath(cwd)) {
+      throw new AcpError(INVALID_PARAMS, '"cwd" is a network path, which wanli does not work in.')
+    }
     let isDirectory = false
     try {
       isDirectory = statSync(cwd).isDirectory()
@@ -484,6 +496,20 @@ export class AcpAgent {
       // Reported below.
     }
     if (!isDirectory) throw new AcpError(INVALID_PARAMS, '"cwd" is not an existing directory.')
+    // Project config is found from the parents of cwd: a linked spelling could step around the
+    // project the directory really is in, and with it the project's restrictions.
+    let real: string | undefined
+    try {
+      real = realpathExisting(cwd)
+    } catch {
+      // Reported below.
+    }
+    if (real === undefined || physical(findProjectRoot(cwd)) !== physical(findProjectRoot(real))) {
+      throw new AcpError(
+        INVALID_PARAMS,
+        '"cwd" reaches its project through a link; use the real path of the directory.',
+      )
+    }
     for (const [name, value] of [
       ['mcpServers', mcpServers],
       ['additionalDirectories', additionalDirectories],
@@ -745,8 +771,9 @@ export class AcpAgent {
       this.#options.log(`ignored a response to request ${printable(String(id))}`)
       return
     }
-    // An error, like anything that is not a selected option, is a denial.
-    settle(line.error !== undefined && line.error !== null ? undefined : line.result)
+    // An error, like anything that is not a selected option, is a denial; so is a reply that
+    // carries both members.
+    settle('error' in line ? undefined : line.result)
   }
 
   // ───────────────────────── Output ─────────────────────────

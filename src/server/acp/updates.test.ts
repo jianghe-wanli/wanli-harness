@@ -1,3 +1,5 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent, SessionEventBody } from '../../core/types.ts'
 import { describeRequest, replayUpdates, toolCallFields } from './updates.ts'
@@ -61,6 +63,9 @@ describe('toolCallFields', () => {
       title: 'Read /abs/a.ts',
       kind: 'read',
       locations: [{ path: '/abs/a.ts', line: 12 }],
+    })
+    expect(fields('read', { path: '~/notes.md' })).toMatchObject({
+      locations: [{ path: join(homedir(), 'notes.md') }],
     })
     expect(fields('grep', { pattern: 'TODO' })).toMatchObject({
       title: 'Search for TODO',

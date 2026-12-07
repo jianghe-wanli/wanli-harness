@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { isAbsolute, resolve, sep } from 'node:path'
 import type {
   PermissionRequest,
   PermissionVerdict,
@@ -97,6 +98,13 @@ function toolTitle(call: ToolCall, args: Record<string, unknown> | undefined): s
   return oneLine(title ?? '') || call.name
 }
 
+/** Where the file tools take `path` to be: `~` is the home directory, the rest is under `cwd`. */
+function absolute(path: string, cwd: string): string {
+  if (path === '~') return resolve(homedir())
+  if (path.startsWith('~/') || path.startsWith(`~${sep}`)) return resolve(homedir(), path.slice(2))
+  return isAbsolute(path) ? path : resolve(cwd, path)
+}
+
 function locations(
   call: ToolCall,
   args: Record<string, unknown> | undefined,
@@ -108,7 +116,7 @@ function locations(
   const line = call.name === 'read' ? args?.offset : undefined
   return [
     {
-      path: isAbsolute(path) ? path : resolve(cwd, path),
+      path: absolute(path, cwd),
       ...(Number.isSafeInteger(line) && (line as number) > 0 ? { line: line as number } : {}),
     },
   ]
@@ -125,7 +133,7 @@ function diffContent(
   const oldText = args?.old_string
   const newText = args?.new_string
   if (path === undefined || typeof oldText !== 'string' || typeof newText !== 'string') return []
-  return [{ type: 'diff', path: isAbsolute(path) ? path : resolve(cwd, path), oldText, newText }]
+  return [{ type: 'diff', path: absolute(path, cwd), oldText, newText }]
 }
 
 /** The fields of a tool call that are known before it runs. */

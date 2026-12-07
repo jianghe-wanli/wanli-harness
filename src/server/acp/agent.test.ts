@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -220,6 +220,24 @@ describe('session/new', () => {
     })
     await finish(client)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a cwd that links into a project from outside it',
+    async () => {
+      const project = tempDir()
+      mkdirSync(join(project, '.git'))
+      mkdirSync(join(project, 'sub'))
+      const alias = join(tempDir(), 'alias')
+      symlinkSync(join(project, 'sub'), alias)
+      const client = connect(fakeWorld())
+      await client.request('initialize', { protocolVersion: 1 })
+      expect((await client.failure('session/new', { cwd: alias })).code).toBe(-32602)
+      expect(await client.request('session/new', { cwd: join(project, 'sub') })).toMatchObject({
+        sessionId: expect.any(String),
+      })
+      await finish(client)
+    },
+  )
 
   it('refuses a cwd that is not an absolute existing directory', async () => {
     const world = fakeWorld()
@@ -463,6 +481,14 @@ describe('tool calls and permissions', () => {
     ['an error', { error: { code: -32603, message: 'boom' } }],
     ['a malformed result', { result: { optionId: 'allow_once' } }],
     ['a null result', { result: null }],
+    [
+      'a selection sent with an error member',
+      { result: { outcome: { outcome: 'selected', optionId: 'allow_once' } }, error: null },
+    ],
+    [
+      'a selection that is not a JSON-RPC message',
+      { jsonrpc: undefined, result: { outcome: { outcome: 'selected', optionId: 'allow_once' } } },
+    ],
   ])('treats %s as a denial', async (_name, reply) => {
     const world = fakeWorld({ steps: steps('/p/a.txt') })
     const { client, id, prompt } = await start(world)
