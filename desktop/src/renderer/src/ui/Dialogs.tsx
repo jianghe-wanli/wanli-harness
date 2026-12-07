@@ -209,6 +209,10 @@ export function SettingsDialog() {
                   className={theme === t ? 'on' : ''}
                   onClick={() => setTheme(t)}
                 >
+                  <Icon
+                    name={t === 'system' ? 'monitor' : t === 'light' ? 'sun' : 'moon'}
+                    size="s"
+                  />
                   {t === 'system' ? '跟随系统' : t === 'light' ? '浅色' : '深色'}
                 </button>
               ))}
@@ -651,30 +655,33 @@ export function SearchDialog() {
   return (
     <div className="veil" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div className="find" role="dialog" aria-modal="true" aria-label="搜索会话">
-        <input
-          ref={input}
-          value={query}
-          placeholder="搜索会话标题或项目…"
-          onChange={(e) => {
-            setQuery(e.target.value)
-            setPick(0)
-          }}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
-            if (e.key === 'Escape') {
-              e.stopPropagation()
-              close()
-            } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-              e.preventDefault()
-              const n = Math.max(1, results.length)
-              setPick((pick + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
-            } else if (e.key === 'Enter') {
-              e.stopPropagation()
-              const hit = results[pick]
-              if (hit) void store.openSession(hit.session.meta.id)
-            }
-          }}
-        />
+        <div className="find-in">
+          <Icon name="search" size="s" />
+          <input
+            ref={input}
+            value={query}
+            placeholder="搜索会话标题或项目…"
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setPick(0)
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                close()
+              } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                const n = Math.max(1, results.length)
+                setPick((pick + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
+              } else if (e.key === 'Enter') {
+                e.stopPropagation()
+                const hit = results[pick]
+                if (hit) void store.openSession(hit.session.meta.id)
+              }
+            }}
+          />
+        </div>
         <div className="res">
           {results.length === 0 && <div className="pane-empty">没有匹配的会话</div>}
           {results.map(({ project, session }, i) => (

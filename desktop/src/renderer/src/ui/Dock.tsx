@@ -720,6 +720,9 @@ function Todos(props: { todos: TodoItem[] }) {
         {!open && active && <span className="cur">{active.content}</span>}
         <Icon name="chevron" size="xs" className={open ? 'chev open' : 'chev'} />
       </button>
+      <div className="todos-bar" aria-hidden="true">
+        <i style={{ width: `${Math.round((done / Math.max(1, todos.length)) * 100)}%` }} />
+      </div>
       {open && (
         <ul>
           {todos.map((item, index) => (

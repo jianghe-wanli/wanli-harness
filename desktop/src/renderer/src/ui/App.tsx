@@ -159,7 +159,10 @@ function Sidebar() {
         <span className="av">{(host[0] ?? 'W').toUpperCase()}</span>
         <span className="n">
           {host || '未设置接口地址'}
-          <small>{app.settings?.hasApiKey ? '已连接' : '未设置密钥'}</small>
+          <small>
+            <i className={app.settings?.hasApiKey ? 'st-dot ok' : 'st-dot warn'} />
+            {app.settings?.hasApiKey ? '已连接' : '未设置密钥'}
+          </small>
         </span>
         <Icon name="sliders" />
       </button>
