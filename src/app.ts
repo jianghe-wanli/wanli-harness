@@ -44,6 +44,7 @@ import { createWebTools } from './tools/web/index.ts'
 import {
   createBashTool,
   createBashTools,
+  createServerLauncher,
   sandboxStatus,
   type BackgroundControl,
   type BashToolOptions,
@@ -184,6 +185,14 @@ export async function createApp(options: AppOptions): Promise<App> {
     hiddenEnv,
     cwd: paths.projectRoot,
     client: { name: 'wanli-harness', version: options.version ?? '0.0.0' },
+    // Stdio servers run in the sandbox commands run in; one that cannot be confined is not started.
+    launch: createServerLauncher({
+      sandbox: config.sandbox,
+      projectRoot: paths.projectRoot,
+      home: paths.home,
+      env,
+      hiddenEnv,
+    }),
   })
   try {
     let mcpWarnings: string[] = []
@@ -199,7 +208,14 @@ export async function createApp(options: AppOptions): Promise<App> {
           .filter((server) => server.state === 'failed')
           .map(
             (server) =>
-              `MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}`,
+              `MCP server "${server.name}" is not available: ${server.error ?? 'unknown'}${server.hint === undefined ? '' : `. Hint: ${server.hint}`}`,
+          ),
+        ...mcp
+          .status()
+          .filter((server) => server.sandbox === 'unconfined' && server.state !== 'disabled')
+          .map(
+            (server) =>
+              `MCP server "${server.name}" runs outside the sandbox, with your full access to files and the network (mcp.servers.${server.name}.sandbox.enabled is false).`,
           ),
         ...mcp.notes(),
       ]

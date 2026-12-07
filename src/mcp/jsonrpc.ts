@@ -73,12 +73,18 @@ export class RpcClient {
   #nextId = 1
   readonly #options: RpcClientOptions
   #closed: string | undefined
+  #closedAt: number | undefined
 
   constructor(transport: Transport, options: RpcClientOptions) {
     this.#transport = transport
     this.#options = options
     transport.onMessage = (message) => this.#receive(message)
     transport.onClose = (reason, refused) => this.#closeWith(reason, refused)
+  }
+
+  /** When the server stopped being reachable. */
+  get closedAt(): number | undefined {
+    return this.#closedAt
   }
 
   /** Why the server can no longer be reached, or `undefined` while it can. */
@@ -212,6 +218,7 @@ export class RpcClient {
   #closeWith(reason: string, refused?: JsonRpcId): void {
     if (this.#closed !== undefined) return
     this.#closed = reason
+    this.#closedAt = Date.now()
     for (const [id, pending] of [...this.#pending]) {
       const error = new McpError('mcp_disconnected', reason)
       pending.reject(id === refused ? error.asUnsent() : error)

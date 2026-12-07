@@ -221,6 +221,25 @@ describe('/mcp and the banner', () => {
     expect(out).toContain('  tracker  connected  1 tool\n')
     expect(out).toContain('  broken   failed     0 tools — spawn ENOENT[2J second line\n')
     expect(out).toContain('  off      disabled\n')
+  })
+
+  it('keeps what to try on a line of its own, whatever the length of the reason', async () => {
+    const t = cli({
+      mcp: [
+        {
+          name: 'files',
+          state: 'failed',
+          tools: [],
+          error: 'x'.repeat(1000),
+          hint: 'If it needs the network, set mcp.servers.files.sandbox.network: true.',
+        },
+      ],
+    })
+    expect(await t.run([], '/mcp\n/exit\n')).toBe(0)
+    const out = t.out()
+    expect(out).toContain(
+      '         Hint: If it needs the network, set mcp.servers.files.sandbox.network: true.\n',
+    )
     expect(out).not.toContain('\u001b')
   })
 

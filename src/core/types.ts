@@ -546,6 +546,16 @@ export interface McpServerStatus {
   tools: string[]
   /** Why the server is not connected. */
   error?: string
+  /**
+   * What the user may try, said next to `error`. A guess: the harness cannot see why a server
+   * gave up.
+   */
+  hint?: string
+  /**
+   * How a stdio server's process is confined: `sandboxed`, or `unconfined` where the user marked
+   * it as trusted. Absent for an HTTP server, which is no process of the harness.
+   */
+  sandbox?: 'sandboxed' | 'unconfined'
 }
 
 // ───────────────────────── Context ─────────────────────────

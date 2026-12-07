@@ -1,3 +1,4 @@
+import type { Readable, Writable } from 'node:stream'
 import { errorMessage } from '../../core/errors.ts'
 import {
   openEgressSession,
@@ -65,6 +66,19 @@ export interface SandboxRun extends Pick<RunInput, 'signal'> {
   output: { push(chunk: Buffer): void }
 }
 
+/** A long-lived confined process whose input and output the caller owns. */
+export interface ConfinedProcess {
+  stdin: Writable
+  stdout: Readable
+  stderr: Readable | null
+  /** Resolves, and never rejects, with how the process ended, once it and what it started are gone. */
+  exited: Promise<string>
+  /** Ends the process and everything it started. Safe to call twice. */
+  kill(): void
+}
+
+export type SandboxService = { ok: true; process: ConfinedProcess } | { ok: false; reason: string }
+
 /** How the native Windows sandbox stands on this host; absent on other platforms. */
 export interface NativeSandboxStatus {
   /** `sandbox.windows: mxc` is set in the user config. */
@@ -92,6 +106,11 @@ export interface SandboxBackend {
   probe(request: SandboxRequest, signal?: AbortSignal): Promise<SandboxProbe>
   /** Turns `command`, to be run in `cwd`, into the confined process to start instead. */
   wrap(request: SandboxRequest, cwd: string, command: SandboxCommand): Promise<SandboxLaunch>
+  /**
+   * Starts `command` confined, to be spoken to over its stdin and stdout until it is killed.
+   * Only on a backend that does not hand out a host process; the others are started from `wrap`.
+   */
+  serve?(request: SandboxRequest, cwd: string, command: SandboxCommand): Promise<SandboxService>
 }
 
 export interface BubblewrapOptions {
