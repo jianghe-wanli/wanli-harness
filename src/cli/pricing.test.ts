@@ -122,12 +122,33 @@ describe('wanli pricing', () => {
   )
 
   it('refuses a config file it cannot parse and leaves it alone', async () => {
-    const broken = 'provider: [unclosed\n'
-    const { set, file } = setup(broken)
+    // The line that does not parse holds a key: no error may quote it.
+    const broken = 'provider:\n  apiKey: "sk-secret-value\n  baseUrl: [unclosed\n'
+    const { set, call, file } = setup(broken)
     const { code, err } = await set(PRICES)
     expect(code).toBe(1)
     expect(err).toMatch(/cannot parse YAML/)
+    expect(err).not.toContain('sk-secret-value')
     expect(readFileSync(file, 'utf8')).toBe(broken)
+    const shown = await call(['show', '--json'])
+    expect(shown.code).toBe(1)
+    expect(shown.err).toMatch(/cannot parse YAML/)
+    expect(shown.err).not.toContain('sk-secret-value')
+  })
+
+  it('shows prices whose currency label only the config loader accepts, so they can be corrected', async () => {
+    const { call, set } = setup('pricing:\n  inputPerMillion: 2\n  currency: ""\n')
+    const shown = await call(['show', '--json'])
+    expect(shown.code).toBe(0)
+    const { pricing } = JSON.parse(shown.out) as { pricing: { currency: string } }
+    expect(pricing).toMatchObject({ inputPerMillion: 2, currency: '' })
+    expect((await set(pricing)).code).toBe(0)
+
+    const long = setup(`pricing:\n  currency: "  ${'x'.repeat(20)}\\n"\n`)
+    const read = JSON.parse((await long.call(['show', '--json'])).out) as {
+      pricing: { currency: string }
+    }
+    expect(read.pricing.currency).toBe('x'.repeat(12))
   })
 
   it.each([

@@ -77,7 +77,7 @@ function prices(raw: Record<string, unknown>, where: string): ModelPrice {
 }
 
 /** A price list from outside (a file, stdin), checked field by field; missing prices are 0. */
-export function checkPricing(raw: unknown, where = 'pricing'): PricingConfig {
+export function checkPricing(raw: unknown, where = 'pricing', legacy = false): PricingConfig {
   const root = mapping(raw, where)
   for (const key of Object.keys(root)) {
     if (
@@ -88,16 +88,24 @@ export function checkPricing(raw: unknown, where = 'pricing'): PricingConfig {
       throw invalid(`${where}: unknown key ${JSON.stringify(key.slice(0, 40))}`)
     }
   }
-  const currency = root.currency ?? DEFAULT_CONFIG.pricing.currency
+  let currency = root.currency ?? DEFAULT_CONFIG.pricing.currency
+  // What a hand-written file may hold is what loadConfig accepts: any string. It is read as the
+  // label it is shown as, so the file can still be opened and corrected.
+  if (legacy && typeof currency === 'string') {
+    currency = currency
+      .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
+      .trim()
+      .slice(0, MAX_CURRENCY_CHARS)
+      .trim()
+  }
   if (
     typeof currency !== 'string' ||
     currency !== currency.trim() ||
-    currency === '' ||
     currency.length > MAX_CURRENCY_CHARS ||
     hasControl(currency)
   ) {
     throw invalid(
-      `${where}.currency must be 1 to ${MAX_CURRENCY_CHARS} characters, e.g. USD or CNY`,
+      `${where}.currency must be at most ${MAX_CURRENCY_CHARS} characters, e.g. USD or CNY`,
     )
   }
   const pricing: PricingConfig = { ...prices(root, where), currency }
@@ -158,13 +166,14 @@ export function readUserPricing(file: string): PricingConfig {
   let raw: unknown
   try {
     raw = parseYaml(text)
-  } catch (error) {
-    throw new HarnessError('config_invalid', `${file}: cannot parse YAML`, { cause: error })
+  } catch {
+    // Without the parser's message: it quotes the source, and this file may hold a key.
+    throw invalid(`${file}: cannot parse YAML`)
   }
   if (raw === null || raw === undefined) return { ...DEFAULT_CONFIG.pricing }
   const section = mapping(raw, file).pricing
   if (section === undefined || section === null) return { ...DEFAULT_CONFIG.pricing }
-  return checkPricing(section, `${file}: pricing`)
+  return checkPricing(section, `${file}: pricing`, true)
 }
 
 /**
@@ -188,7 +197,10 @@ export function writeUserPricing(file: string, input: PricingConfig): PricingCon
   const text = readText(target)
   const doc = parseDocument(text ?? '')
   if (doc.errors.length > 0) {
-    throw invalid(`${file}: cannot parse YAML (${doc.errors[0]!.message}). Nothing was changed.`)
+    // Not the parser's message: it quotes the source, and this file may hold a key.
+    const { code, linePos } = doc.errors[0]!
+    const at = linePos === undefined ? '' : ` at line ${linePos[0].line}`
+    throw invalid(`${file}: cannot parse YAML (${code}${at}). Nothing was changed.`)
   }
   if (doc.contents !== null && !isMap(doc.contents))
     throw invalid(`${file} must be a mapping. Nothing was changed.`)

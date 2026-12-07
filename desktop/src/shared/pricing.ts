@@ -54,9 +54,9 @@ export function modelNameProblem(name: string): string | undefined {
   return undefined
 }
 
-/** Why `currency` cannot be the label of amounts; `undefined` when it can. */
+/** Why `currency` cannot be the label of amounts; `undefined` when it can. Empty: amounts carry no label. */
 export function currencyProblem(currency: string): string | undefined {
-  if (currency === '' || currency !== currency.trim()) return '货币不能为空，例如 USD 或 CNY。'
+  if (currency !== currency.trim()) return '货币前后不能有空格。'
   if (currency.length > MAX_CURRENCY_CHARS) return `货币最长 ${MAX_CURRENCY_CHARS} 个字符。`
   if (hasControl(currency)) return '货币里不能有控制字符。'
   return undefined
@@ -66,7 +66,7 @@ export function currencyProblem(currency: string): string | undefined {
 export function checkPricing(raw: unknown): PricingConfig {
   const root = mapping(raw, '单价')
   const currency = root.currency
-  if (typeof currency !== 'string') throw new PricingProblem('货币不能为空，例如 USD 或 CNY。')
+  if (typeof currency !== 'string') throw new PricingProblem('货币的格式不对。')
   const problem = currencyProblem(currency)
   if (problem !== undefined) throw new PricingProblem(problem)
   const pricing: PricingConfig = { ...prices(root, '默认单价', ['currency', 'models']), currency }

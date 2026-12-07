@@ -150,9 +150,12 @@ describe('createApiHost', () => {
       inputPerMillion: 2,
       models: { big: { inputPerMillion: 4, outputPerMillion: 16 } },
     }
-    expect(await host('setPricing', [next])).toMatchObject({ ok: true })
+    // Saved where they were read, not where the settings point by now.
+    expect(await host('setPricing', [next, { engine: 'wsl2', distro: 'Debian' }])).toMatchObject({
+      ok: true,
+    })
     expect(options.launcher.pricing).toHaveBeenLastCalledWith(
-      { wslDistro: 'Ubuntu', engine: 'wsl2' },
+      { wslDistro: 'Debian', engine: 'wsl2' },
       {
         currency: 'CNY',
         inputPerMillion: 2,
@@ -171,6 +174,7 @@ describe('createApiHost', () => {
     ['a price out of range', { currency: 'USD', outputPerMillion: 1e7 }],
     ['an unknown field', { currency: 'USD', apiKey: 'x' }],
     ['no currency', { inputPerMillion: 1 }],
+    ['a currency with spaces around it', { currency: ' USD' }],
     ['a currency with a line break', { currency: 'US\nD' }],
     ['an empty model name', { currency: 'USD', models: { '': {} } }],
     ['a model name with a control character', { currency: 'USD', models: { 'a\u0000b': {} } }],
@@ -178,7 +182,18 @@ describe('createApiHost', () => {
     ['models that are a list', { currency: 'USD', models: [{}] }],
   ])('refuses %s from the renderer before the kernel is asked', async (_name, pricing) => {
     const { options, host } = setup()
-    expect(await host('setPricing', [pricing])).toMatchObject({ ok: false })
+    expect(await host('setPricing', [pricing, {}])).toMatchObject({ ok: false })
+    expect(options.launcher.pricing).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['no home', undefined],
+    ['an unknown engine', { engine: 'docker' }],
+    ['a distribution that reads as an option', { engine: 'wsl2', distro: '--user' }],
+    ['a distribution that is not text', { distro: 1 }],
+  ])('refuses prices for %s', async (_name, home) => {
+    const { options, host } = setup()
+    expect(await host('setPricing', [{ currency: 'USD' }, home])).toMatchObject({ ok: false })
     expect(options.launcher.pricing).not.toHaveBeenCalled()
   })
 

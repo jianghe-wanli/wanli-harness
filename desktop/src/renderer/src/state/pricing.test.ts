@@ -41,7 +41,6 @@ test.each([
   ['text for a price', { defaults: { ...price, outputPerMillion: 'two' } }, /默认单价的输出/],
   ['an exponent', { defaults: { ...price, inputPerMillion: '1e3' } }, /数字/],
   ['a price out of range', { defaults: { ...price, inputPerMillion: '10000000' } }, /不能超过/],
-  ['no currency', { currency: ' ' }, /货币/],
   ['a long currency', { currency: 'x'.repeat(13) }, /货币最长/],
   ['a model without a name', { models: [{ name: '', ...price }] }, /模型名不能为空/],
   [
