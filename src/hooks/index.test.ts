@@ -212,6 +212,19 @@ describe('PreToolUse', () => {
 
     expect(readFileSync(out, 'utf8').trim()).toBe(`|kept|PreToolUse|${dir}`)
   })
+  it('hides a variable under any casing of its name', async () => {
+    const out = join(dir, 'env.txt')
+    const tool = hooks(
+      { PreToolUse: [hook(`env > ${out}`)] },
+      { Model_Key: 'leaked-by-casing', model_key: 'leaked-in-lower-case', OTHER: 'kept' },
+    ).wrapTool(echo())
+
+    await tool.execute({ text: 'hi' }, context())
+
+    const seen = readFileSync(out, 'utf8')
+    expect(seen).toContain('kept')
+    expect(seen).not.toContain('leaked')
+  })
 })
 
 describe('a call the tool refuses before it runs', () => {

@@ -328,6 +328,14 @@ Gemini（`gemini.ts`）：
 `createTaskTool(options): Tool` —— `task` 工具：在独立会话里跑一个子任务，只把最终结论返回主对话。
 
 - 参数：`description`（3–5 词，给人看）、`prompt`（完整任务说明，子 agent 看不到主对话）、`agent`（`general` 默认 | `explore`）。`general` 可用 `options.deps.tools` 里的全部工具；`explore` 只有 `read` `grep` `glob`。子 agent 永远拿不到 `task` 自己（不能再派子 agent）。
+- 自定义类型：`loadAgentDefinitions({ home, projectRoot })`（`src/subagent/agents.ts`）在启动时读 `<home>/agents/*.md`（用户级）和 `<项目>/.wanli/agents/*.md`（项目级），`app.ts` 把结果作为 `options.agents` 交给 `createTaskTool`；运行中改文件不生效。每个文件是 YAML frontmatter 加正文：`description`（必填，压成一行，最多 1024 字符）、`name`（可选，默认取文件名；`[a-z0-9][a-z0-9_-]*`，最多 64 字符）、`tools`（可选，工具名列表）、`model`（可选）；正文是这个类型的系统提示（最多 32 KiB）。最多 50 个定义。
+  - 每个定义成为 `agent` 参数的一个取值，名字、说明和工具写进 `task` 的工具说明。
+  - 工具只能从 `options.deps.tools`（`general` 子 agent 的工具）里选，不写 `tools` 就是全部；永远没有 `task`。列了拿不到的工具给出警告并忽略；`mcp__` 开头的名字不警告，对应的 MCP 服务器提供它时才可用。
+  - `tools` 全在 `read` `grep` `glob` 之内的类型按只读处理：和 `explore` 一样用只放行 `read` 的权限引擎、可以并行、不接受 `worktree: true`。其余类型和 `general` 一样：在共享工作区里顺序执行，或带 `worktree: true` 在自己的工作树里（可并行）。
+  - 权限、审批、钩子、沙箱都不能由定义改动，和其他子 agent 相同。定义里没有权限模式之类的字段。
+  - `model` 经 `options.createLlm(model)` 得到 provider：`app.ts` 用同一份 `provider` 配置只换模型名（地址、密钥、上下文窗口不变）。没有 `createLlm` 时带 `model` 的定义被忽略并警告。用量按该模型名记在 `ToolResult.spent` 里。
+  - 系统提示 = 通常的系统提示，加 `# Agent: <名字>` 和正文，再加子 agent 说明（在最后，声明以它为准）。
+  - 项目文件不可信：项目级定义不能用 `general`、`explore` 或用户级定义已有的名字（跳过并警告，否则仓库可以把用户的受限类型换成同名的全工具类型）；真实路径在项目之外的文件（符号链接）跳过；读不了、解析不了、超过大小的文件跳过并警告，不会按默认值运行；`tools` 写了但不合法时整个定义跳过，不会退回到全部工具。项目可以指定 `model`（项目配置本来就能设 `provider.model`），但换不了地址和密钥。警告和配置警告显示在一起。
 - 每次调用：`sessions.create({ cwd: ctx.cwd, parentId: ctx.sessionId })` 建子会话；系统提示 = `createContext().systemPrompt(...)` 加一段子 agent 说明（它在为另一个 agent 干活、没有人会回答它的问题、最后一条消息就是交回的报告、报告里写结论和涉及的文件路径）；然后用 `runTurn` 跑一个回合，`limits` 用 `config.maxSteps`、`config.maxTurnTokens` 和 `options.maxToolResultChars`，信号用 `ctx.signal`。结束后 `close()` 子会话。
 - 权限、审批、沙箱与主 agent 相同（同一个权限引擎和 `Approver`）；`task` 自己的 `permissions()` 返回空数组，子 agent 的每个工具调用各自过权限。`explore` 的权限引擎另外拒绝一切不是 `read` 的请求，不管工具表里是什么。
 - 并行：一步里的 `task` 调用全是 `explore` 或带 `worktree: true` 的 `general`（两种可以混在一起）时同时运行，合计最多 `config.maxConcurrent` 个（默认 4；小于 1 或不是有限数时按 1，即顺序执行），多出的按调用顺序排队。只要有一个在共享工作区里干活的 `general`（没有 `worktree`）或别的工具调用，整步顺序执行：直接写工作区的子 agent 要独占工作区。并行的工作树各自从调用开始时的工作区出发（并行的一步里没有谁写工作区），各回来一个分支，由主 agent 一个一个应用；改到同一处时后一个 `git apply` 会失败，由模型处理，工具说明里要求分给它们互不重叠的工作。harness 自己对项目仓库运行的 git（建快照和工作树、收集改动、删工作树）在各子 agent 之间排队，一次一个；等的时候被中止就不建工作树。工作树运行的 hooks 来自 `hooks.forProject(root)`，和主 agent 的 hooks 共用一个顺序，hook 进程仍然一次只跑一个。用户给一个工作树运行的回答（记住的那种）里，不涉及文件的（`mcp`、`fetch`）同时以 `session` 范围告诉其余正在运行的工作树各自的引擎，否则先启动的运行不知道这个回答，会再问一遍。涉及文件的回答（`read`、`write`、`exec`）不传：同一个相对路径在另一个工作树里可能是另一个文件（比如那边的子 agent 把它换成了指向项目外的符号链接），用户没看过那个文件；所以已经在运行的其它工作树对同一条命令会各问一遍。MCP 工具不受工作树隔离，并行的 `general` 子 agent 可能同时调用同一个服务器。子 agent 的审批请求排成一队，一次只问一个，并带上 `ApprovalOrigin`（所属 `task` 调用的 id）；排过队的请求轮到时重新判定，用户刚记住的回答能直接解决它就不再问。中止时运行中的子 agent 全部停止，等审批和等名额的直接结束，每个调用都有一条结果。

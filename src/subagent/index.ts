@@ -8,6 +8,7 @@ import type {
   Approver,
   PermissionRequest,
   ContextLoader,
+  LLMProvider,
   ModelSpend,
   PermissionEngine,
   Session,
@@ -18,6 +19,7 @@ import type {
   ToolSpec,
 } from '../core/types.ts'
 import { isPathUnder, realpathExisting } from '../core/paths.ts'
+import { BUILT_IN_AGENTS, type AgentDefinition } from './agents.ts'
 import { createWorktree, type Worktree, type WorktreeChanges } from './worktree.ts'
 import {
   EXPLORE_TOOLS,
@@ -25,8 +27,11 @@ import {
   subagentInstructions,
   TASK_TOOL_NAME,
   taskDescription,
-  type AgentKind,
+  type AgentChoice,
 } from './prompt.ts'
+
+export { loadAgentDefinitions } from './agents.ts'
+export type { AgentDefinition, AgentDefinitions, AgentDefinitionsOptions } from './agents.ts'
 
 export interface TaskToolOptions {
   config: SubagentsConfig
@@ -46,6 +51,15 @@ export interface TaskToolOptions {
    * asks for it. Without it the `worktree` argument is not offered.
    */
   worktrees?: WorktreeOptions
+  /**
+   * Subagent types defined by the user and the project, offered beside the built-in ones. Each can
+   * only choose among the tools in `deps.tools`; permissions and sandbox are those of every subagent.
+   */
+  agents?: readonly AgentDefinition[]
+  /** A provider like `deps.llm` for another model. Without it a definition that names a model is left out. */
+  createLlm?(model: string): LLMProvider
+  /** Told about each definition, or part of one, that is left out. */
+  onWarning?(warning: string): void
 }
 
 /** What a subagent that works in a worktree is built from: everything in it treats `root` as the project. */
@@ -81,8 +95,18 @@ export interface WorktreeOptions {
 interface TaskArgs {
   description: string
   prompt: string
-  agent: AgentKind
+  agent: string
   worktree: boolean
+}
+
+/** One value of the `agent` argument and what a subagent of that type is. */
+interface Agent {
+  name: string
+  /** It can only read: its engine allows nothing else, so it may run beside others. */
+  readOnly: boolean
+  /** Which of the tools a subagent may have this one gets. */
+  keeps(tool: string): boolean
+  definition?: AgentDefinition
 }
 
 /** Where one subagent runs and what it may use. */
@@ -107,7 +131,74 @@ export function createTaskTool(options: TaskToolOptions): Tool {
   // The task tool is left out by name as well, so a subagent cannot start another whatever the caller passed.
   const exploreTools = pickTools(options.deps.tools, (name) => EXPLORE_TOOLS.includes(name))
   const exploreNames = exploreTools.specs().map((spec) => spec.name)
-  const agents: AgentKind[] = exploreNames.length > 0 ? ['general', 'explore'] : ['general']
+  const agents = new Map<string, Agent>()
+  agents.set('general', { name: 'general', readOnly: false, keeps: () => true })
+  if (exploreNames.length > 0) {
+    agents.set('explore', {
+      name: 'explore',
+      readOnly: true,
+      keeps: (tool) => EXPLORE_TOOLS.includes(tool),
+    })
+  }
+  for (const definition of options.agents ?? []) {
+    const left = (why: string): void =>
+      options.onWarning?.(`Subagent definition ${definition.path}: skipped, ${why}`)
+    if (BUILT_IN_AGENTS.includes(definition.name) || agents.has(definition.name)) {
+      left(`the name "${definition.name}" is already used`)
+      continue
+    }
+    if (definition.model !== undefined && options.createLlm === undefined) {
+      left('it names a model, and no other model can be used here')
+      continue
+    }
+    const { tools } = definition
+    // MCP tools come and go with their servers, so one that is not there now may be later.
+    const unknown = (tools ?? []).filter(
+      (tool) =>
+        !tool.startsWith('mcp__') &&
+        (tool === TASK_TOOL_NAME || options.deps.tools.get(tool) === undefined),
+    )
+    if (unknown.length > 0) {
+      options.onWarning?.(
+        `Subagent definition ${definition.path}: a subagent cannot have ${unknown.map((tool) => `"${tool}"`).join(', ')}; left out of its tools`,
+      )
+    }
+    agents.set(definition.name, {
+      name: definition.name,
+      readOnly: tools !== undefined && tools.every((tool) => EXPLORE_TOOLS.includes(tool)),
+      keeps: tools === undefined ? () => true : (tool) => tools.includes(tool),
+      definition,
+    })
+  }
+  const agentNames = [...agents.keys()]
+  const choices: AgentChoice[] = [...agents.values()].map((agent) => ({
+    name: agent.name,
+    readOnly: agent.readOnly,
+    ...(agent.definition !== undefined
+      ? {
+          description: agent.definition.description,
+          ...(agent.definition.tools !== undefined
+            ? {
+                tools: agent.definition.tools.filter(
+                  (tool) => tool !== TASK_TOOL_NAME && options.deps.tools.get(tool) !== undefined,
+                ),
+              }
+            : {}),
+        }
+      : {}),
+  }))
+  const agentOf = (name: string): Agent =>
+    agents.get(name) ?? { name, readOnly: true, keeps: () => false }
+  const keeps = (agent: Agent) => (tool: string) => tool !== TASK_TOOL_NAME && agent.keeps(tool)
+  const llms = new Map<string, LLMProvider>()
+  const llmFor = (agent: Agent): LLMProvider => {
+    const model = agent.definition?.model
+    if (model === undefined || model === options.deps.llm.model) return options.deps.llm
+    if (options.createLlm === undefined) throw new Error(`No provider for the model ${model}.`)
+    const made = llms.get(model) ?? options.createLlm(model)
+    llms.set(model, made)
+    return made
+  }
   const slots = createSlots(options.config.maxConcurrent)
   const approvals = createQueue()
   // The harness's own git commands for worktrees: one subagent's at a time, they take locks in the repository.
@@ -120,7 +211,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     spec: {
       name: TASK_TOOL_NAME,
       description: taskDescription({
-        agents,
+        agents: choices,
         exploreTools: exploreNames,
         maxConcurrent: slots.size,
         worktrees: options.worktrees !== undefined,
@@ -139,7 +230,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
           },
           agent: {
             type: 'string',
-            enum: agents,
+            enum: agentNames,
             description: 'Which agent runs the task. Defaults to `general`.',
           },
           ...(options.worktrees !== undefined
@@ -147,7 +238,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
                 worktree: {
                   type: 'boolean',
                   description:
-                    'Only for `general`. `true` runs the subagent in a git worktree of its own; its changes come back as a branch that you apply yourself. Defaults to `false`.',
+                    'Not for an agent that can only read. `true` runs the subagent in a git worktree of its own; its changes come back as a branch that you apply yourself. Defaults to `false`.',
                 },
               }
             : {}),
@@ -166,9 +257,9 @@ export function createTaskTool(options: TaskToolOptions): Tool {
         throw new ToolInputError('"prompt" must not be empty: write the complete task in it.')
       }
       const agent = optionalString(args, 'agent') ?? 'general'
-      if (!agents.some((known) => known === agent)) {
+      if (!agents.has(agent)) {
         throw new ToolInputError(
-          `"agent" must be one of: ${agents.join(', ')}. Got ${JSON.stringify(agent.slice(0, 40))}.`,
+          `"agent" must be one of: ${agentNames.join(', ')}. Got ${JSON.stringify(agent.slice(0, 40))}.`,
         )
       }
       const worktree = args.worktree ?? false
@@ -176,12 +267,12 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       if (worktree && options.worktrees === undefined) {
         throw new ToolInputError('"worktree" is not available here. Leave it out.')
       }
-      if (worktree && agent !== 'general') {
+      if (worktree && agentOf(agent).readOnly) {
         throw new ToolInputError(
-          '"worktree" only applies to the `general` agent: `explore` changes nothing. Leave it out.',
+          `"worktree" does not apply to the \`${agent}\` agent: it can only read and changes nothing. Leave it out.`,
         )
       }
-      return { description, prompt, agent: agent as AgentKind, worktree }
+      return { description, prompt, agent, worktree }
     },
 
     // The task itself touches nothing; every tool call of the subagent is authorised on its own.
@@ -189,7 +280,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
 
     // Only a subagent that changes nothing in the workspace: one that cannot write, or one that writes
     // in a worktree of its own. A subagent that writes in the workspace needs it to itself.
-    concurrent: (args) => (args.agent === 'explore' || args.worktree) && slots.size > 1,
+    concurrent: (args) => (agentOf(args.agent).readOnly || args.worktree) && slots.size > 1,
 
     async execute(args, ctx) {
       let release: () => void
@@ -203,12 +294,13 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       }
       try {
         if (args.worktree) return await startInWorktree(args, ctx)
+        const agent = agentOf(args.agent)
         const scope: Scope = {
           tools:
-            args.agent === 'explore'
+            agent.name === 'explore'
               ? exploreTools
-              : new FollowingTools(options.deps.tools, (name) => name !== TASK_TOOL_NAME),
-          permissions: args.agent === 'explore' ? readOnly : options.deps.permissions,
+              : new FollowingTools(options.deps.tools, keeps(agent)),
+          permissions: agent.readOnly ? readOnly : options.deps.permissions,
           createContext: options.createContext,
           cwd: ctx.cwd,
         }
@@ -257,7 +349,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       running.add(here)
       const others = (): WorktreeRun[] => [...running].filter((run) => run !== here)
       const scope: Scope = {
-        tools: pickTools(scoped.tools, (name) => name !== TASK_TOOL_NAME),
+        tools: pickTools(scoped.tools, keeps(agentOf(args.agent))),
         permissions: asInProject(
           scoped.permissions,
           scoped.asProject,
@@ -364,6 +456,8 @@ export function createTaskTool(options: TaskToolOptions): Tool {
   ): Promise<ToolResult> {
     const context = scope.createContext()
     const { tools, permissions } = scope
+    const agent = agentOf(args.agent)
+    const llm = llmFor(agent)
     const approver = approverFor(ctx, permissions)
     const limits = {
       maxSteps: options.config.maxSteps,
@@ -373,10 +467,13 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     const base = await context.systemPrompt({
       cwd: scope.cwd,
       tools: tools.specs(),
-      model: options.deps.llm.model,
+      model: llm.model,
     })
     const instructions = subagentInstructions({
-      agent: args.agent,
+      readOnly: agent.readOnly,
+      ...(agent.definition !== undefined && agent.definition.prompt !== ''
+        ? { definition: { name: agent.name, prompt: agent.definition.prompt } }
+        : {}),
       maxSteps: limits.maxSteps,
       ...(scope.worktree !== undefined && options.worktrees !== undefined
         ? { worktree: { root: scope.worktree.root, projectRoot: options.worktrees.projectRoot } }
@@ -388,7 +485,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
     })
 
     const turn = await runTurn(
-      { ...options.deps, permissions, approver, tools, context, limits },
+      { ...options.deps, llm, permissions, approver, tools, context, limits },
       session,
       args.prompt,
       {
@@ -553,7 +650,7 @@ function readOnlyEngine(engine: PermissionEngine): PermissionEngine {
       if (request.kind !== 'read') {
         return {
           decision: 'deny',
-          reason: 'The explore agent can only read. Report what has to be changed or run instead.',
+          reason: 'This agent can only read. Report what has to be changed or run instead.',
         }
       }
       return engine.evaluate(request, approved)

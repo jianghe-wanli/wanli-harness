@@ -64,9 +64,11 @@ export function createHooks(options: HooksOptions): Hooks {
 
 /** `order.last` is the hook process started last, by any of the hooks that share `order`. */
 function hooksIn(options: HooksOptions, order: { last: Promise<unknown> }): Hooks {
+  // Windows reads a variable under any casing, so a hidden name is hidden under all of them.
+  const hidden = new Set(options.hiddenEnv.map((name) => name.toUpperCase()))
   const env: Record<string, string> = {}
   for (const [name, value] of Object.entries(options.env)) {
-    if (value !== undefined && !options.hiddenEnv.includes(name)) env[name] = value
+    if (value !== undefined && !hidden.has(name.toUpperCase())) env[name] = value
   }
   const forTool = (event: HookEvent, tool: string): HookConfig[] =>
     options.config[event].filter(
