@@ -268,6 +268,55 @@ export async function createApp(options: AppOptions): Promise<App> {
       )
     }
 
+    const turn = async (
+      session: Session,
+      input: string,
+      runOptions: RunOptions | undefined,
+      about: { sessionId: string; cwd: string },
+    ): Promise<TurnResult> => {
+      // Hooks have effects, so the turn must be known to be recordable before the first one runs.
+      if (config.hooks.UserPromptSubmit.length > 0) await session.claim()
+      const submitted = await hooks.userPromptSubmit({
+        ...about,
+        prompt: input,
+        ...(runOptions?.signal !== undefined ? { signal: runOptions.signal } : {}),
+      })
+      // Logged before the user message their feedback becomes part of, and also when the prompt is refused.
+      for (const run of submitted.runs) await session.append({ type: 'hook', run })
+      if (submitted.denied !== undefined) throw new HarnessError('hook_denied', submitted.denied)
+      const added = submitted.runs.flatMap((run) => run.feedback ?? [])
+
+      const result = await runTurn(
+        {
+          llm,
+          tools,
+          permissions,
+          approver: options.approver,
+          context,
+          compactor,
+          limits: config.limits,
+          ...(checkpointer !== undefined ? { checkpointer } : {}),
+        },
+        session,
+        [input, ...added].join('\n\n'),
+        runOptions,
+      )
+
+      // An interrupted turn runs no Stop hooks: the user asked for everything to stop.
+      const stopped = await hooks.stop({
+        ...about,
+        reason: result.reason,
+        text: result.text,
+        ...(runOptions?.signal !== undefined ? { signal: runOptions.signal } : {}),
+      })
+      for (const run of stopped) {
+        await session.append({ type: 'hook', run })
+        if (run.outcome !== 'ok') {
+          pushOnce(warnings, `Stop hook "${run.command}" failed: ${run.reason ?? 'unknown'}`)
+        }
+      }
+      return result
+    }
     return {
       config,
       paths,
@@ -348,19 +397,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       },
       async run(session, input, runOptions) {
         const about = { sessionId: session.meta.id, cwd: session.meta.cwd }
-        // Hooks have effects, so the turn must be known to be recordable before the first one runs.
-        if (config.hooks.UserPromptSubmit.length > 0) await session.claim()
-        const submitted = await hooks.userPromptSubmit({
-          ...about,
-          prompt: input,
-          ...(runOptions?.signal !== undefined ? { signal: runOptions.signal } : {}),
-        })
-        // Logged before the user message their feedback becomes part of, and also when the prompt is refused.
-        for (const run of submitted.runs) await session.append({ type: 'hook', run })
-        if (submitted.denied !== undefined) throw new HarnessError('hook_denied', submitted.denied)
-        const added = submitted.runs.flatMap((run) => run.feedback ?? [])
-
-        // Interrupting the turn stops everything the model has running, not only the call in flight.
+        // Interrupting the turn, hooks included, stops everything the model has running, not only the call in flight.
         const signal = runOptions?.signal
         let stopping: Promise<void> | undefined
         const stopBackground = (): void => {
@@ -368,39 +405,12 @@ export async function createApp(options: AppOptions): Promise<App> {
         }
         if (signal?.aborted === true) stopBackground()
         signal?.addEventListener('abort', stopBackground, { once: true })
-        const result = await runTurn(
-          {
-            llm,
-            tools,
-            permissions,
-            approver: options.approver,
-            context,
-            compactor,
-            limits: config.limits,
-            ...(checkpointer !== undefined ? { checkpointer } : {}),
-          },
-          session,
-          [input, ...added].join('\n\n'),
-          runOptions,
-        ).finally(async () => {
+        try {
+          return await turn(session, input, runOptions, about)
+        } finally {
           signal?.removeEventListener('abort', stopBackground)
           await stopping
-        })
-
-        // An interrupted turn runs no Stop hooks: the user asked for everything to stop.
-        const stopped = await hooks.stop({
-          ...about,
-          reason: result.reason,
-          text: result.text,
-          ...(runOptions?.signal !== undefined ? { signal: runOptions.signal } : {}),
-        })
-        for (const run of stopped) {
-          await session.append({ type: 'hook', run })
-          if (run.outcome !== 'ok') {
-            pushOnce(warnings, `Stop hook "${run.command}" failed: ${run.reason ?? 'unknown'}`)
-          }
         }
-        return result
       },
     }
   } catch (error) {
