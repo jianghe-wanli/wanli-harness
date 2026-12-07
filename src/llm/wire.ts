@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ProviderConfig } from '../core/config.ts'
+import type { StreamErrorPayload } from './transport.ts'
 import type {
   AssistantMessage,
   ChatDelta,
@@ -11,17 +12,17 @@ import type {
   Usage,
 } from '../core/types.ts'
 
-type Json = Record<string, unknown>
+export type Json = Record<string, unknown>
 
-function isObject(value: unknown): value is Json {
+export function isObject(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function asString(value: unknown): string {
+export function asString(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-function asCount(value: unknown): number | undefined {
+export function asCount(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
@@ -107,12 +108,6 @@ interface PartialToolCall {
   id: string
   name: string
   arguments: string
-}
-
-/** Error object a server sent inside the event stream instead of a chunk. */
-export interface StreamErrorPayload {
-  message: string
-  code: string
 }
 
 /** Folds streamed chat-completion chunks into one `ChatResponse`. */
@@ -263,7 +258,7 @@ function estimateMessageTokens(message: Message): number {
   )
 }
 
-function estimateUsage(request: ChatRequest, message: AssistantMessage): Usage {
+export function estimateUsage(request: ChatRequest, message: AssistantMessage): Usage {
   const tools = request.tools && request.tools.length > 0 ? JSON.stringify(request.tools) : ''
   let inputTokens = estimateTextTokens(tools)
   for (const each of request.messages) inputTokens += estimateMessageTokens(each)

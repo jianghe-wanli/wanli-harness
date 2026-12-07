@@ -27,6 +27,20 @@ provider:
   model: some-model
 ```
 
+也可以直接用 Anthropic 或 Gemini 的原生接口（只能写在用户级配置里）：
+
+```yaml
+provider:
+  api: anthropic # openai（默认）| anthropic | gemini
+  model: 模型名
+  thinking: medium # 可选：off，或接口接受的思考强度；不写用模型默认
+  # thinkingBudgetTokens: 8000 # 可选：按预算计的模型用这个
+```
+
+不写 `baseUrl` 和 `apiKeyEnv` 时，`anthropic` 用官方地址和 `ANTHROPIC_API_KEY`，`gemini` 用官方地址和 `GEMINI_API_KEY`。
+
+`apiKeyEnv` 指定的变量，以及 `DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 这三个内置变量（不管当前用哪种接口），都不会传给 bash 命令、MCP 服务和钩子，模型发起的命令读不到密钥。代价是你在 harness 里运行的脚本也读不到这几个变量；MCP 服务需要时在它的 `env` 配置里显式写出。
+
 ```sh
 export MY_API_KEY=...
 cd 你的项目
@@ -114,6 +128,8 @@ pricing: # 每百万 token 的价格；不填就只显示 token 数
   cachedInputPerMillion: 0.03
   outputPerMillion: 2.5
   currency: USD
+  models: # 可选：某个模型自己的价格，没列出的模型用上面三项
+    some-model: { inputPerMillion: 1, cachedInputPerMillion: 0.1, outputPerMillion: 4 }
 mcp:
   servers:
     files: # stdio 服务器；在宿主机上运行，不在沙箱里

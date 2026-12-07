@@ -68,6 +68,23 @@ async function seedToolExchange(session: Session): Promise<void> {
 }
 
 describe('session file', () => {
+  it('keeps the provider data of an assistant message across a reopen', async () => {
+    const store = createSessionStore({ sessionsDir })
+    const session = await store.create({ cwd: root })
+    const assistant: Message = {
+      role: 'assistant',
+      content: '',
+      toolCalls: [{ id: 'a', name: 'read', arguments: '{}' }],
+      providerData: { provider: 'p', data: '{"signatures":{"a":"SIG"}}' },
+    }
+    await session.append(msg(assistant))
+    await session.close()
+
+    const reopened = await store.open(session.meta.id)
+    expect(projectMessages(reopened.events())).toEqual([assistant])
+    await reopened.close()
+  })
+
   it('starts with a versioned header holding the session meta', async () => {
     const store = createSessionStore({ sessionsDir })
     const session = await store.create({ cwd: root, parentId: 'parent' })

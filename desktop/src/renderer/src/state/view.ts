@@ -371,20 +371,38 @@ function groupHeader(rows: ToolRow[]): string | undefined {
   return parts.join('，')
 }
 
-export function usageCost(usage: Usage, pricing: ServerInfo['pricing']): number {
+type Pricing = ServerInfo['pricing']
+
+/** The prices of `model`: its own entry, else the default list. As `priceOf` of the kernel. */
+function priceOf(
+  pricing: Pricing,
+  model: string | undefined,
+): Omit<Pricing, 'currency' | 'models'> {
+  const models = pricing.models
+  if (model !== undefined && models !== undefined && Object.hasOwn(models, model)) {
+    return models[model] ?? pricing
+  }
+  return pricing
+}
+
+function isPriced(price: Omit<Pricing, 'currency' | 'models'>): boolean {
+  return price.inputPerMillion > 0 || price.cachedInputPerMillion > 0 || price.outputPerMillion > 0
+}
+
+/** What a request of `model` cost; 0 when that model has no price. */
+export function usageCost(usage: Usage, pricing: Pricing, model?: string): number {
+  const price = priceOf(pricing, model)
   const cached = Math.min(usage.cachedInputTokens ?? 0, usage.inputTokens)
   return (
-    ((usage.inputTokens - cached) * pricing.inputPerMillion +
-      cached * pricing.cachedInputPerMillion +
-      usage.outputTokens * pricing.outputPerMillion) /
+    ((usage.inputTokens - cached) * price.inputPerMillion +
+      cached * price.cachedInputPerMillion +
+      usage.outputTokens * price.outputPerMillion) /
     1_000_000
   )
 }
 
-function hasPricing(pricing: ServerInfo['pricing']): boolean {
-  return (
-    pricing.inputPerMillion > 0 || pricing.cachedInputPerMillion > 0 || pricing.outputPerMillion > 0
-  )
+function hasPricing(pricing: Pricing): boolean {
+  return [pricing, ...Object.values(pricing.models ?? {})].some(isPriced)
 }
 
 function firstLine(text: string): string {
@@ -507,6 +525,8 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
   let n = 0
   let todos: TodoItem[] = []
   const todoCalls = new Map<string, TodoItem[]>()
+  let requests = 0
+  let pricedRequests = 0
 
   const startTurn = (user: string, ts: string, seq?: number): Draft => {
     const turn: Draft = {
@@ -669,7 +689,9 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
       case 'usage': {
         const u = event.usage
         const t = turns.at(-1)
-        const cost = priced ? usageCost(u, info.pricing) : 0
+        const cost = priced ? usageCost(u, info.pricing, event.model) : 0
+        requests++
+        if (isPriced(priceOf(info.pricing, event.model))) pricedRequests++
         if (usage.cost !== undefined) usage.cost += cost
         if (t?.cost !== undefined) t.cost += cost
         if (event.source === 'subagent') {
@@ -872,6 +894,8 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
   usage.contextRatio =
     usage.contextWindow > 0 ? Math.min(1, usage.contextUsed / usage.contextWindow) : 0
 
+  // Every request was made by a model without a price: the total is unknown, not zero.
+  if (requests > 0 && pricedRequests === 0) delete usage.cost
   return {
     turns: turns.map(finish),
     running: live.running,

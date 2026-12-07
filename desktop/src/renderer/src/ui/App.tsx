@@ -9,6 +9,7 @@ import {
   RewindConfirmDialog,
   SearchDialog,
   NativeNoticeDialog,
+  PricingDialog,
   SettingsDialog,
   UndoConfirmDialog,
 } from './Dialogs.tsx'
@@ -471,6 +472,7 @@ export function App() {
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
       const modal = Boolean(
         store.state.settingsOpen ||
+        store.state.pricingOpen ||
         store.state.searchOpen ||
         store.state.memory ||
         store.state.undoConfirm ||
@@ -525,6 +527,7 @@ export function App() {
       </div>
       {app.settingsOpen && <SettingsDialog />}
       {app.nativeNotice && <NativeNoticeDialog />}
+      {app.pricingOpen && <PricingDialog />}
       {app.searchOpen && <SearchDialog />}
       {app.memory && <MemoryDialog panel={app.memory} />}
       {app.undoConfirm && <UndoConfirmDialog confirm={app.undoConfirm} />}

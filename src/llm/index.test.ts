@@ -157,7 +157,7 @@ describe('request', () => {
     }
   })
 
-  it('maps tool calls, tool results and reasoning onto the wire format', async () => {
+  it('maps tool calls, tool results and reasoning onto the wire format, without provider data', async () => {
     const messages: Message[] = [
       { role: 'system', content: 'sys' },
       { role: 'user', content: 'list' },
@@ -165,6 +165,7 @@ describe('request', () => {
         role: 'assistant',
         content: '',
         reasoning: 'I should look.',
+        providerData: { provider: 'anthropic', data: '[]' },
         toolCalls: [
           { id: 'c1', name: 'glob', arguments: '{"pattern":"*"}' },
           { id: 'c2', name: 'pwd', arguments: '' },
