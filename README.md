@@ -27,6 +27,18 @@ provider:
   model: some-model
 ```
 
+也可以直接用 Anthropic 或 Gemini 的原生接口（只能写在用户级配置里）：
+
+```yaml
+provider:
+  api: anthropic # openai（默认）| anthropic | gemini
+  model: 模型名
+  thinking: medium # 可选：off，或接口接受的思考强度；不写用模型默认
+  # thinkingBudgetTokens: 8000 # 可选：按预算计的模型用这个
+```
+
+不写 `baseUrl` 和 `apiKeyEnv` 时，`anthropic` 用官方地址和 `ANTHROPIC_API_KEY`，`gemini` 用官方地址和 `GEMINI_API_KEY`。
+
 ```sh
 export MY_API_KEY=...
 cd 你的项目

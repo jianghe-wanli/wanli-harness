@@ -7,7 +7,7 @@ wanli-harness is a small-kernel agent harness. Read [docs/architecture.md](docs/
 ```
 src/core/         kernel contracts, loop, config, projection (contract-owned)
 src/app.ts        composition root: the only place modules are wired together
-src/llm/          OpenAI-compatible provider
+src/llm/          model providers: OpenAI-compatible, Anthropic, Gemini
 src/tools/fs/     read, write, edit, grep, glob
 src/tools/bash/   bash tool and sandbox
 src/permissions/  allow/ask/deny engine and hard floors

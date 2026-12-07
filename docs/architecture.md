@@ -91,7 +91,7 @@ src/testing/      测试用内存替身
 
 加载顺序：内置默认 ← `~/.wanli/config.yaml`（用户级，可信）← `<项目根>/.wanli/config.yaml`（项目级，不可信）← 命令行覆盖。
 
-项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`（`subagents.maxConcurrent` 只有用户级文件能设置），以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
+项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`（`provider.api`、`thinking`、`thinkingBudgetTokens`、地址和密钥变量名都不行）、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`（`subagents.maxConcurrent` 只有用户级文件能设置），以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
 
 其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用）、`checkpoints.enabled`、`subagents`、`mcp.servers`（MCP 服务器是 harness 在沙箱外启动的程序，只有用户级文件能配置；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
 
@@ -103,7 +103,7 @@ src/testing/      测试用内存替身
 
 ### llm
 
-`createProvider(options): LLMProvider` —— OpenAI 兼容的 `/chat/completions`。
+`createProvider(options): LLMProvider` —— 按 `provider.api` 选线路格式：`openai`（默认，OpenAI 兼容的 `/chat/completions`）、`anthropic`（Messages API）、`gemini`（`generateContent`）。重试、超时、中止、SSE 解码和密钥脱敏是共用的一层（`transport.ts`），三种格式只各自提供请求体和流的组装；下面先写共用和 OpenAI 兼容的部分，另两种见本节末尾。
 
 - 始终流式请求（`stream: true`，并请求 usage）；`max_tokens` 取请求的 `maxOutputTokens`，没有给就用 `provider.maxOutputTokens`（provider 把它作为 `maxOutputTokens` 暴露给调用方）；按 `index` 组装工具调用增量；缺失的工具调用 id 自行生成。
 - 消息映射：`toolCalls` ↔ `tool_calls`，`toolCallId` ↔ `tool_call_id`。`reasoning`（如 DeepSeek 的 `reasoning_content`）要采集并经 `onDelta` 发出；是否回传给模型按目标接口的现行文档决定，不改内核类型。带工具调用或带文本的 assistant 消息回传 `reasoning_content`；既无文本也无工具调用的 assistant 消息不回传（有的网关对这种消息返回 HTTP 400）。
@@ -114,6 +114,31 @@ src/testing/      测试用内存替身
 - `requestTimeoutMs` 与调用方的 `signal` 合并；中止后立即 reject。
 - `finishReason` 归一到 `stop | tool_calls | length | content_filter`。
 - 测试：注入 `fetch`，用构造的 SSE 流覆盖分片边界、工具调用拼接、重试、溢出、中止。不访问真实网络。
+
+`provider.api`、`provider.thinking`、`provider.thinkingBudgetTokens` 只有用户级文件能设置。选了 `anthropic` 或 `gemini` 而没有写 `baseUrl` / `apiKeyEnv` 时，两者换成该接口的默认值（`https://api.anthropic.com` + `ANTHROPIC_API_KEY`，`https://generativelanguage.googleapis.com/v1beta` + `GEMINI_API_KEY`），密钥不会发到别家的地址。`thinking` 是 `off` 或接口接受的强度名（原样小写后传给接口），不写就用模型默认；`thinkingBudgetTokens` 给按预算计的模型用。
+
+Anthropic（`anthropic.ts`）：
+
+- `POST {baseUrl}/v1/messages`（`baseUrl` 已以 `/v1` 结尾时不再重复），密钥放 `x-api-key` 头，`anthropic-version: 2023-06-01`。
+- 开头的 system 消息进顶层 `system`；工具调用 ↔ `tool_use`，工具结果 ↔ user 消息里的 `tool_result`（`isError` ↔ `is_error`）；相邻同角色消息合并；工具调用 id 里接口不接受的字符换成 `_`。
+- 提示缓存：system 的最后一块和最后一条消息的最后一块带 `cache_control: ephemeral`（5 分钟）。
+- thinking：`thinking: <强度>` → `thinking: {type: adaptive, display: summarized}` + `output_config.effort`；`thinkingBudgetTokens` → `{type: enabled, budget_tokens}`，预算压到本次 `max_tokens` 以下，不足 1024 时这次请求不带 thinking；`off` → `{type: disabled}`。开了 thinking 时不发 `temperature`。thinking 摘要作为 `reasoning` 增量发出并记入 `AssistantMessage.reasoning`。
+- 带工具调用的回合里的 thinking 块（含签名和 `redacted_thinking`）必须原样回传。内核消息类型没有放签名的地方，provider 把这些块按第一个工具调用的 id 记在进程内存里（最多 2000 个回合），回传时只在日志里的消息与当时的文本和工具调用一致时使用。进程重启后（恢复会话）这些块不在了，历史回合就不带 thinking 回传；这部分发给模型的内容不能从会话日志重建，是当前契约下的已知缺口。
+- 用量：`inputTokens` = `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`，`cachedInputTokens` = `cache_read_input_tokens`。写缓存的 token 按普通输入计价（`Usage` 没有对应字段），费用会略低于账单。
+- `stop_reason`：`max_tokens` / `model_context_window_exceeded` → `length`，`refusal` → `content_filter`，有工具调用 → `tool_calls`，其余 → `stop`。
+- 错误：响应头 `x-should-retry` 优先于状态码；529 按 5xx 重试；流里的 `error` 事件在还没有发出增量时重试。
+
+Gemini（`gemini.ts`）：
+
+- `POST {baseUrl}/models/{model}:streamGenerateContent?alt=sse`，密钥放 `x-goog-api-key` 头，不进 URL。
+- 开头的 system 消息进 `systemInstruction`；工具声明用 `parametersJsonSchema`；工具调用 ↔ `functionCall`，工具结果 ↔ `functionResponse`（`{output}` 或 `{error}`），id 原样带回；接口没给 id 时自行生成。
+- thinking：默认带 `includeThoughts: true`，thought 摘要作为 `reasoning` 增量发出；`thinking: <级别>` → `thinkingLevel`，否则 `thinkingBudgetTokens` → `thinkingBudget`；`off` 不请求摘要，同时 `thinkingBudgetTokens: 0` 才真正关掉思考（只有按预算计的模型支持）。
+- `thoughtSignature`：函数调用上的签名按工具调用 id 记在进程内存里并原样回传。没有记录时（恢复的会话、别的 provider 留下的历史），对 Gemini 3 及以后的模型在每个回合的第一个函数调用上发文档给出的占位签名 `skip_thought_signature_validator`；1.x/2.x 不发。与 Anthropic 的 thinking 块一样，这是日志之外的状态。
+- 用量：`inputTokens` = `promptTokenCount` + `toolUsePromptTokenCount`，`cachedInputTokens` = `cachedContentTokenCount`，`outputTokens` = `candidatesTokenCount` + `thoughtsTokenCount`。
+- `finishReason`：`MAX_TOKENS` → `length`；`SAFETY`、`RECITATION`、`BLOCKLIST`、`PROHIBITED_CONTENT` 等 → `content_filter`；`MALFORMED_FUNCTION_CALL`、`MALFORMED_RESPONSE`、`UNEXPECTED_TOOL_CALL` 当作可重试的失败；提示被拦（`promptFeedback.blockReason`）抛 `ProviderError`。
+- 错误：错误体里的 `RetryInfo.retryDelay` 当作 `Retry-After`；`status`（如 `RESOURCE_EXHAUSTED`）作为错误码。
+
+这两种格式的测试（`anthropic.test.ts`、`gemini.test.ts`）用本机回环地址上的假 HTTP 服务器（`testing.ts`）和真实的 `fetch`。
 
 ### tools/fs
 
