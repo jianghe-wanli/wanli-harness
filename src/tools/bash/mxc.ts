@@ -3,10 +3,16 @@ import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, win32 } from 'node:path'
-import type { Readable } from 'node:stream'
+import type { Readable, Writable } from 'node:stream'
 import { errorMessage } from '../../core/errors.ts'
 import { isPathUnder, samePath } from '../../core/paths.ts'
-import type { NativeSandboxStatus, SandboxBackend, SandboxRequest, SandboxRun } from './backend.ts'
+import type {
+  ConfinedProcess,
+  NativeSandboxStatus,
+  SandboxBackend,
+  SandboxRequest,
+  SandboxRun,
+} from './backend.ts'
 import { readNativeSandboxAck } from './mxc-ack.ts'
 import { networkMode } from './network.ts'
 import type { RunOutcome } from './run.ts'
@@ -35,11 +41,14 @@ export interface MxcRequest {
   workingDirectory: string
   environment: Record<string, string>
   inheritDefaultEnvironment: false
-  timeoutMs: number
+  /** No limit when absent. */
+  timeoutMs?: number
 }
 
 /** A process started by the SDK. */
 export interface MxcProcess {
+  /** Absent in a fake that only runs commands; `null` where the SDK cannot give the process an input. */
+  readonly standardInput?: Writable | null
   readonly standardOutput: Readable | null
   readonly standardError: Readable | null
   wait(): Promise<{ exitCode: number; timedOut: boolean }>
@@ -207,7 +216,10 @@ export function buildMxcPolicy(layout: SandboxLayout, cwd: string, places: MxcPl
   if (typeof readable === 'string') return { ok: false, reason: readable }
   const extraWritable = roots('writableRoots')
   if (typeof extraWritable === 'string') return { ok: false, reason: extraWritable }
-  const writable = sandbox.mode === 'workspace-write' ? [projectRoot, ...extraWritable] : []
+  const writable =
+    sandbox.mode === 'workspace-write'
+      ? [...(layout.projectReadOnly === true ? [] : [projectRoot]), ...extraWritable]
+      : []
 
   const guarded: MxcGuard[] = []
   if (sandbox.mode === 'workspace-write') {
@@ -270,6 +282,14 @@ export function buildMxcPolicy(layout: SandboxLayout, cwd: string, places: MxcPl
     }
   }
 
+  if (layout.privateDir !== undefined) {
+    const dir = resolveNative(layout.privateDir)
+    if (isLink(dir) || entryKind(dir) !== 'directory') {
+      return { ok: false, reason: `${dir} is not a directory` }
+    }
+    // The deepest grant wins, so this holds inside the denied harness home.
+    add(readwrite, dir)
+  }
   for (const root of writable) add(readwrite, root)
   add(readwrite, places.tempDir)
   add(readonly, places.scriptDir)
@@ -776,7 +796,7 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
   const probeTimeoutMs = options.probeTimeoutMs ?? 90_000
   let sdk: MxcSdk | undefined
   // Only success is kept, for the exact policy it was shown with.
-  let proven: string | undefined
+  const proven = new Set<string>()
 
   const powershell = (): string =>
     options.powershell ??
@@ -832,6 +852,7 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
     cwd: string,
     session: Session,
     timeoutMs: number,
+    programDirs: string[] = [],
   ):
     | { ok: true; request: MxcRequest; policy: Extract<MxcPolicy, { ok: true }> }
     | { ok: false; reason: string } => {
@@ -842,7 +863,7 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
     const policy = buildMxcPolicy(request.layout, cwd, {
       scriptDir: session.scriptDir,
       tempDir: session.tempDir,
-      toolDirs: [...toolDirs(), ...gitConfigFiles(environment)],
+      toolDirs: [...toolDirs(), ...programDirs, ...gitConfigFiles(environment)],
     })
     if (!policy.ok) return refuse(policy.reason)
     return {
@@ -889,7 +910,7 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
       const key = JSON.stringify([prepared.policy.filesystem, prepared.request.network])
         .split(session.dir)
         .join('')
-      if (proven === key) return { ok: true }
+      if (proven.has(key)) return { ok: true }
 
       // `isSupported` is true on hosts that cannot start a container; the tier is what counts.
       let facts: ReturnType<MxcSdk['probe']>
@@ -1000,7 +1021,7 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
           `a running container could not be shown to be killed (${result.spawnError ?? (took === undefined ? 'it never started' : `it was still there after ${took} ms`)})`,
         )
       }
-      proven = key
+      proven.add(key)
       return { ok: true }
     } catch (error) {
       return refuse(`the check failed (${errorMessage(error)})`)
@@ -1067,7 +1088,147 @@ export function createMxcBackend(options: MxcOptions = {}): SandboxBackend {
         },
       }
     },
+
+    async serve(request, cwd, command) {
+      const base = await ready(request)
+      if (!base.ok) return base
+      const program = findProgram(command.file, cwd, command.env)
+      if (!program.ok) return program
+      let session: Session
+      try {
+        session = openSession(options.tmpDir)
+      } catch (error) {
+        return refuse(`a temp directory could not be created (${errorMessage(error)})`)
+      }
+      let started: MxcProcess | undefined
+      try {
+        const dir = dirname(program.file)
+        const isSystem = systemDirs().some((system) => isPathUnder(dir, resolveNative(system)))
+        // A read-only grant of its own would win over the writable one the directory lies in.
+        const { layout } = request
+        const granted = [layout.projectRoot, ...layout.sandbox.writableRoots].some((root) =>
+          isPathUnder(dir, resolveNative(root)),
+        )
+        const prepared = prepare(
+          { ...request, env: command.env },
+          cwd,
+          session,
+          0,
+          isSystem || granted ? [] : [dir],
+        )
+        if (!prepared.ok) return prepared
+        const { timeoutMs: _none, ...unlimited } = prepared.request
+        started = await base.sdk.spawn({
+          ...unlimited,
+          command: [program.file, ...command.args].map(quoteWindowsArg).join(' '),
+        })
+        const { standardInput: stdin, standardOutput: stdout } = started
+        if (stdin === undefined || stdin === null || stdout === null) {
+          throw new Error('the container gives the process no input or output to speak over')
+        }
+        const process = started
+        installExitHook()
+        liveServers.add(process)
+        const confined: ConfinedProcess = {
+          stdin,
+          stdout,
+          stderr: process.standardError,
+          exited: process
+            .wait()
+            .then(
+              (result) => `the server process exited with code ${result.exitCode}`,
+              (error: unknown) => `the server process ended (${errorMessage(error)})`,
+            )
+            .finally(() => {
+              liveServers.delete(process)
+              session.remove()
+            }),
+          kill: () => {
+            try {
+              process.kill()
+            } catch {
+              // Already gone, which is the goal.
+            }
+          },
+        }
+        return { ok: true, process: confined }
+      } catch (error) {
+        try {
+          started?.kill()
+        } catch {
+          // Already gone.
+        }
+        started?.wait().catch(() => undefined)
+        session.remove()
+        return refuse(`the server could not be started (${errorMessage(error)})`)
+      }
+    },
   }
+}
+
+/** Containers of servers still running, killed if the harness exits without closing them. */
+const liveServers = new Set<MxcProcess>()
+let exitHookInstalled = false
+
+function installExitHook(): void {
+  if (exitHookInstalled) return
+  exitHookInstalled = true
+  process.on('exit', () => {
+    for (const server of liveServers) {
+      try {
+        server.kill()
+      } catch {
+        // Already gone.
+      }
+    }
+  })
+}
+
+/** One argument as `CommandLineToArgvW` and the C runtime read it back. */
+export function quoteWindowsArg(arg: string): string {
+  if (arg !== '' && !/[\s"]/.test(arg)) return arg
+  let quoted = '"'
+  let slashes = 0
+  for (const char of arg) {
+    if (char === '\\') {
+      slashes += 1
+      continue
+    }
+    // Backslashes before a quote are doubled, and the quote escaped; elsewhere they stand for themselves.
+    quoted += '\\'.repeat(char === '"' ? slashes * 2 + 1 : slashes) + char
+    slashes = 0
+  }
+  return `${quoted}${'\\'.repeat(slashes * 2)}"`
+}
+
+const DIRECT_PROGRAM = /\.(?:exe|com)$/i
+
+/** The program file `name` stands for: itself when it is a path, the first match on `PATH` otherwise. */
+function findProgram(
+  name: string,
+  cwd: string,
+  env: Record<string, string>,
+): { ok: true; file: string } | { ok: false; reason: string } {
+  const value = (wanted: string): string | undefined =>
+    Object.entries(env).find(([key]) => key.toUpperCase() === wanted)?.[1]
+  const extensions = ['', ...(value('PATHEXT') ?? '.COM;.EXE;.BAT;.CMD').split(';')]
+  const candidates = (base: string): string | undefined =>
+    extensions.map((ext) => base + ext).find((file) => entryKind(file) === 'file')
+  // Directory by directory, as Windows searches: an earlier directory wins over an earlier extension.
+  const found = /[\\/]/.test(name)
+    ? candidates(resolve(cwd, name))
+    : (value('PATH') ?? '')
+        .split(';')
+        .filter((dir) => dir !== '' && isAbsolute(dir))
+        .map((dir) => candidates(join(dir, name)))
+        .find((file) => file !== undefined)
+  if (found === undefined) return refuse(`the program "${name}" was not found`)
+  if (!DIRECT_PROGRAM.test(found)) {
+    return refuse(
+      `${found} is a script, and only an .exe can be started in a process container; name the program that runs it as the command (for example node with the path of the script)`,
+    )
+  }
+  return { ok: true, file: resolveNative(found) }
 }
 
 /** What the native sandbox is asked to do and may do on this host, before any probe. */

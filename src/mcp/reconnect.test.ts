@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { McpServerConfig } from '../core/config.ts'
+import { defaultMcpSandbox, type McpServerConfig } from '../core/config.ts'
 import { runTurn } from '../core/loop.ts'
 import { projectTools } from '../core/projection.ts'
 import { ToolRegistry } from '../core/tool.ts'
@@ -53,6 +53,8 @@ function stdio(scenario: Record<string, unknown> = {}): McpServerConfig {
     headers: {},
     enabled: true,
     timeoutMs: 15_000,
+    // These tests are about the protocol; `sandbox.test.ts` covers confinement.
+    sandbox: { ...defaultMcpSandbox(), enabled: false },
   }
 }
 
@@ -115,7 +117,12 @@ describe('a stdio server that exited', () => {
     expect(callsReceived('echo')).toBe(1)
     expect(callsReceived('crash')).toBe(1)
     expect(hub.status()).toEqual([
-      { name: 's', state: 'connected', tools: ['mcp__s__crash', 'mcp__s__echo'] },
+      {
+        name: 's',
+        state: 'connected',
+        tools: ['mcp__s__crash', 'mcp__s__echo'],
+        sandbox: 'unconfined',
+      },
     ])
   })
 
@@ -177,7 +184,12 @@ describe('a stdio server that exited', () => {
     expect(hub.status()[0]?.state).toBe('failed')
 
     expect(await hub.reconnect()).toEqual([
-      { name: 's', state: 'connected', tools: ['mcp__s__crash', 'mcp__s__echo'] },
+      {
+        name: 's',
+        state: 'connected',
+        tools: ['mcp__s__crash', 'mcp__s__echo'],
+        sandbox: 'unconfined',
+      },
     ])
     expect(starts()).toBe(3)
   })

@@ -3,7 +3,15 @@ import { selectSandboxBackend, type SandboxBackend } from './backend.ts'
 import { backendStatus, bashTool, type BashToolOptions, type SandboxStatus } from './tool.ts'
 
 export type { BashToolOptions, SandboxStatus } from './tool.ts'
-export type { NativeSandboxStatus } from './backend.ts'
+export type { ConfinedProcess, NativeSandboxStatus } from './backend.ts'
+export {
+  SERVER_DATA_ENV,
+  createServerLauncher,
+  type ServerLaunch,
+  type ServerLauncher,
+  type ServerLauncherOptions,
+  type ServerStart,
+} from './server.ts'
 export {
   NATIVE_SANDBOX_NOTICE,
   acknowledgeNativeSandbox,

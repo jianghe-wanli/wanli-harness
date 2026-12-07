@@ -93,7 +93,7 @@ src/testing/      测试用内存替身
 
 项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`（`provider.api`、`thinking`、`thinkingBudgetTokens`、地址和密钥变量名都不行）、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`（`subagents.maxConcurrent` 只有用户级文件能设置），以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
 
-其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用；`pricing.models` 按模型名给出各自的价格，没列出的模型用顶层三项；只有用户级文件能配置，`wanli pricing show|set --json` 读写用户级文件的这一节，桌面应用的“模型单价”设置通过它保存）、`checkpoints.enabled`、`subagents`、`mcp.servers`（MCP 服务器是 harness 在沙箱外启动的程序，只有用户级文件能配置；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
+其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用；`pricing.models` 按模型名给出各自的价格，没列出的模型用顶层三项；只有用户级文件能配置，`wanli pricing show|set --json` 读写用户级文件的这一节，桌面应用的“模型单价”设置通过它保存）、`checkpoints.enabled`、`subagents`、`mcp.servers`（只有用户级文件能配置，项目级文件里的整节被忽略并给出警告；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`；stdio 服务器另有 `sandbox`：`enabled`（默认 true，false 表示信任该服务器、不受限运行）、`projectWritable`、`network`、`allowedDomains`、`writableRoots`、`readableRoots`，默认全部关闭，见 mcp 一节）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
 
 路径（`Paths`）：`home` = `$WANLI_HOME` 或 `~/.wanli`；`projectRoot` = 最近的含 `.git` 的祖先目录，否则 cwd；`projectStateDir` = `<home>/projects/<哈希>`；`sessionsDir` = `<home>/sessions`。
 
@@ -341,6 +341,14 @@ Gemini（`gemini.ts`）：
 `connectMcp(options): Promise<McpHub>` —— MCP 客户端。不引入 SDK 依赖，自己实现 JSON-RPC 2.0。
 
 - 传输：stdio（启动 `command`，换行分隔的 JSON；环境 = `options.env` 去掉 `hiddenEnv` 再加上配置的 `env`）和 streamable HTTP（POST 到 `url`，响应可能是 JSON 也可能是 SSE；带上配置的 `headers`，保存并回传 `Mcp-Session-Id`）。不做 OAuth。`env` 和 `headers` 的值里 `${NAME}` 从 `options.env` 取，取不到则该服务器 `failed`。
+- 沙箱：stdio 服务器经 `options.launch`（`app.ts` 注入的 `createServerLauncher`，在 `src/tools/bash/server.ts`，用 bash 工具的同一套后端）启动；`src/mcp` 不引用 `src/tools/bash`。
+  - 默认（`sandbox` 不写）：项目只读，可写的只有服务器自己的数据目录 `<home>/mcp/<server>/`（跨重连和会话保留，路径在环境变量 `WANLI_MCP_DATA` 里）和私有 `/tmp`，没有网络，家目录里的凭据路径和 bash 沙箱一样被遮住。
+  - `sandbox.projectWritable: true` 让项目可写（`.wanli`、git 钩子和配置仍只读）；`writableRoots`、`readableRoots` 是绝对路径；`network: true` 给完整网络；`network` 为 false 且 `allowedDomains` 非空时走和 bash 相同的过滤代理。
+  - fail closed：没有注入 `launch`、平台没有后端、探测失败、名单代理起不来（bash 命令此时退回断网，服务器则不启动）、启动器抛错，服务器都记为 `failed` 并给出原因，不会不受限启动。唯一不受限的路径是用户级配置里该服务器的 `sandbox.enabled: false`；全局 `sandbox.mode: off` 不算。
+  - 断网（没有 `network`，也没有 `allowedDomains`）的服务器启动失败、或连接后 30 秒内断开时，`status()` 另给一个 `hint` 字段（`McpServerStatus.hint`，不并入 `error`，免得被截断）：怎样在用户配置里给它网络；`/mcp` 另起一行显示，启动警告和桌面端附在原因之后。只是提示，harness 不知道失败的真正原因；沙箱拒绝启动时不附。
+  - 后端：bubblewrap 返回包装后的命令，由传输层自己 `spawn`，进程结束后调用 `release()` 关掉代理；MXC 用后端的 `serve()` 直接在进程容器里启动并交回标准流（只能启动 `.exe`/`.com`）；Node 解析脚本真实路径时要 `lstat` 盘符根目录，容器里不允许，所以 Node 写的服务器要带 `--preserve-symlinks --preserve-symlinks-main`）。
+  - 每次重连都重新经过 `launch`，所以沙箱每次都重新套上；关闭时不等待还没建好的沙箱，建好后启动的东西立即被结束。
+  - 状态：`McpServerStatus.sandbox` 为 `sandboxed` 或 `unconfined`（HTTP 服务器没有这一项），CLI 的 `/mcp` 和桌面端显示它；不受限的服务器在 `warnings` 里有一条。
 - 生命周期：对每个启用的服务器并行 `initialize` → `notifications/initialized` → `tools/list`（跟随分页游标），各受 `timeoutMs` 限制。任何一个失败只把它记为 `failed`（带原因），不影响其他服务器，`connectMcp` 不 reject。`close()` 结束所有子进程（先 SIGTERM 后 SIGKILL，不留孤儿）和连接。
 - 重连：stdio 服务器退出或 HTTP 会话被服务器结束（404）后，该服务器记为 `failed`，它的工具留在列表里；**下一次调用它的工具时**重连（新的进程或会话，完整握手，重新 `tools/list`），不在后台自己重连。同一时刻只有一次重连，同时到来的调用共用它。重连失败后退避：1 s 起每次翻倍，上限 60 s（`reconnectDelayMs` 的 1 到 60 倍）；等待期间的调用不排队，立即返回 `isError` 并说明还要等多久。`hub.reconnect(server?)` 是用户发起的（`/mcp`、协议的 `mcp/reconnect`）：无视退避立即重连未连接的服务器，对已连接的重新读工具列表。启动时就没连上的服务器没有工具可调，只能由用户这样重试。
 - **一次调用最多发出一次。** 只有能证明服务器没有执行的请求才会在重连后重发一次：写入前 stdin 已经关闭，或 HTTP 服务器用 404 拒绝了这个请求（`McpError.unsent`）。请求发出之后连接才断开、超时或被中止的调用不重发，结果是 `isError`，并告诉模型服务器可能已经执行过，重复之前先检查。
@@ -544,7 +552,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - **记忆不回退、不加密、不去重。** `/undo`、`/rewind` 不还原记忆文件；文件是明文，凭据检查只认常见形状；`write` 是整文件替换，两个会话同时改同一个文件时后写的覆盖先写的（审批里的 diff 以写入前一刻的内容为准）。
 - **第一轮的版本打不开第二轮写过的会话。** 新事件类型（`compaction_part`、`checkpoint`、`restore`、`tools`）不提升格式版本，而读取方遇到不认识的事件类型会报错并指出行号，不会猜着读。新版本读旧会话没有问题。
 - **会话锁只在同一台机器上能判断持有者是否还活着。** 锁文件记录的主机名不同，或无法判断时，一律当作仍被持有；网络文件系统上的行为没有测过。
-- **MCP 服务器不在沙箱里。** stdio 服务器是以你的身份在宿主机上启动的进程（环境里不带模型密钥），HTTP 服务器由 harness 进程直接访问；约束它们的只有 `mcp` 权限审批。服务器只能在用户级配置里添加。连接断开后不在后台重连，而是在下一次调用或用户执行 `/mcp`（桌面端点「重试」）时重连；连接断开时已经发出的调用不会重发，服务器可能已经执行过它。工具列表会在重连或服务器通知后变化，系统提示里的工具说明不随之更新。配置里直接写的 `env`、`headers` 值短于 8 个字符时不做脱敏（否则 `1`、`info` 这类值会把输出改得面目全非）；密钥请用 `${环境变量}` 引用，引用的值 3 个字符起就脱敏。
+- **stdio MCP 服务器在沙箱里，HTTP 服务器不在。** stdio 服务器默认只能读项目、只能写自己的数据目录和私有 `/tmp`、没有网络；沙箱用不了就不启动。用户在用户级配置里写 `sandbox.enabled: false` 的服务器以你的身份不受限运行（环境里不带模型密钥），启动时有警告。全局的 `sandbox.mode: off` 不会让 MCP 服务器不受限。原生 MXC 引擎只能直接启动 `.exe`/`.com`，`npx` 这类脚本启动器要写成 `node.exe` 加脚本路径。HTTP 服务器由 harness 进程直接访问，约束它的只有 `mcp` 权限审批。服务器只能在用户级配置里添加。连接断开后不在后台重连，而是在下一次调用或用户执行 `/mcp`（桌面端点「重试」）时重连；连接断开时已经发出的调用不会重发，服务器可能已经执行过它。工具列表会在重连或服务器通知后变化，系统提示里的工具说明不随之更新。配置里直接写的 `env`、`headers` 值短于 8 个字符时不做脱敏（否则 `1`、`info` 这类值会把输出改得面目全非）；密钥请用 `${环境变量}` 引用，引用的值 3 个字符起就脱敏。
 - **快照不含被忽略的文件。** `.gitignore` 忽略的文件、`.git/`、`.wanli/`、超过 10 MB 或读不了的文件不记录也不恢复；空目录记录不了；权限位只保留可执行位。恢复会覆盖未记录内容时拒绝执行，不会强行覆盖。
 - **`/undo` 的合并按行、不问人。** 被撤销的回合改过的文件，之后别人又改了同一个文件时做三方合并；改到了同样的行、文件是二进制或符号链接、或者文件是这个回合新建/删除的，就拒绝撤销并列出文件，由人自己处理后再撤销，没有逐个文件选择或强行覆盖的办法。合并干净不代表语义正确（撤销前的状态记在 `restore` 事件的 `before` 快照里）。别的会话在这个回合的工具调用运行期间改的内容会算作这个回合的改动。
 - **回退（`/rewind`、`session/fork` 带 `restoreFiles`）是「撤销若干回合 + 分叉」，不是原子操作。** 撤销到一半失败（例如较早的一个回合合并冲突）时不会建新会话，已经撤销的回合和 `/undo` 做的一样记在原会话里。文件的恢复范围和限制同 `/undo`；新会话的对话里没有被回退的回合，原会话则被告知文件已恢复。
