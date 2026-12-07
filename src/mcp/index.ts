@@ -152,10 +152,11 @@ function openTransport(
   if (config.command !== undefined) {
     const command = config.command
     const expanded = expandValues(config.env, options.env, 'env')
-    const hidden = new Set(options.hiddenEnv)
+    // Windows reads a variable under any casing, so a hidden name is hidden under all of them.
+    const hidden = new Set(options.hiddenEnv.map((name) => name.toUpperCase()))
     const env: Record<string, string> = {}
     for (const [name, value] of Object.entries(options.env)) {
-      if (value !== undefined && !hidden.has(name)) env[name] = value
+      if (value !== undefined && !hidden.has(name.toUpperCase())) env[name] = value
     }
     Object.assign(env, expanded.values)
     const refuse = (reason: string): ServerLaunch => ({

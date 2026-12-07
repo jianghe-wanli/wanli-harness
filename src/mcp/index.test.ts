@@ -396,16 +396,18 @@ describe('environment of a stdio server', () => {
           NODE_NO_WARNINGS: '1',
           INHERITED: 'yes',
           MODEL_API_KEY: 'sk-model-key-123456',
+          Other_Api_Key: 'sk-other-key-123456',
           WANLI_REF: 'abc',
           UNDEFINED_ONE: undefined,
         },
-        hiddenEnv: ['MODEL_API_KEY'],
+        hiddenEnv: ['MODEL_API_KEY', 'OTHER_API_KEY'],
       },
     )
     const env = async (name: string): Promise<string> =>
       (await call(hub, 'mcp__s__env', { name })).content
     expect(await env('INHERITED')).toBe('yes')
     expect(await env('MODEL_API_KEY')).toBe('(unset)')
+    expect(await env('Other_Api_Key')).toBe('(unset)')
     expect(await env('CONFIGURED')).toBe('plain')
     expect(await env('WANLI_TEST_NOT_THERE')).toBe('(unset)')
     // The value built from a reference reaches the server; what comes back is blanked out.
