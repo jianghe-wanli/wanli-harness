@@ -82,6 +82,11 @@ export class LineReader {
       const onAbort = (): void => {
         if (this.#waiter !== waiter) return
         this.#waiter = undefined
+        // What was typed so far answered this prompt; it must not open the next one.
+        if (this.#terminal) {
+          this.#rl.write(null, { ctrl: true, name: 'e' })
+          this.#rl.write(null, { ctrl: true, name: 'u' })
+        }
         reject(new Error('Input aborted.'))
       }
       const waiter: Waiter = {

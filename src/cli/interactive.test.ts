@@ -166,6 +166,32 @@ describe('ask_user', () => {
   })
 })
 
+describe('a prompt cancelled on a terminal', () => {
+  it('drops the half-typed answer: it is not part of the next message', async () => {
+    const t = cli(
+      {
+        steps: [
+          { toolCalls: [call('q1', 'ask_user', { question: 'Which db?' })] },
+          { text: 'fresh start' },
+        ],
+      },
+      { tty: true, env: { NO_COLOR: '1' } },
+    )
+    const exit = t.start()
+    t.type('go\r')
+    await t.waitForOut('answer: ')
+    t.type('half an ans')
+    t.type('\u0003')
+    await t.waitForOut('[interrupted]')
+    t.type('again\r')
+    await t.waitForOut('fresh start')
+    t.type('/exit\r')
+    expect(await exit).toBe(0)
+    const users = (t.world.store.sessions[0]?.messages() ?? []).filter((m) => m.role === 'user')
+    expect(users.map((m) => m.content)).toEqual(['go', 'again'])
+  })
+})
+
 describe('approval prompt', () => {
   const write = { toolCalls: [call('c1', 'write', { path: '/work/a.txt', content: 'new line' })] }
   const writeAgain = {
