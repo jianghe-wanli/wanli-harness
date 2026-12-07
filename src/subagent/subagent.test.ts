@@ -1191,61 +1191,35 @@ describe('a subagent in a git worktree', () => {
     expect(existsSync(join(base, 'worktrees'))).toBe(false)
   })
 
-  it('does not ask again for the request a person answered for the worktree, and asks for any other', async () => {
-    const asking = new StaticPermissions('ask')
-    const asked: unknown[] = []
-    let remembered = false
-    const commands = ['npm test', 'npm test', 'npm test && rm -rf out']
-    const h = isolated(
-      [
-        { toolCalls: [call('bash')] },
-        { toolCalls: [call('bash')] },
-        { toolCalls: [call('bash')] },
-        { text: 'Ran them.' },
-      ],
-      {
-        permissions: asking,
-        approver: {
-          async ask(request) {
-            asked.push(request)
-            return { decision: 'allow', remember: 'session' }
-          },
-        },
-        scope: () => {
-          const bash = fakeTool('bash', {
-            requests: (ctx) => [
-              {
-                kind: 'exec',
-                tool: 'bash',
-                command: commands[bash.contexts.length] ?? 'none',
-                cwd: ctx.cwd,
-              },
-            ],
-          })
-          return {
-            tools: new ToolRegistry([bash]),
-            permissions: {
-              // As the real engine: a command with one remembered part counts as answered.
-              evaluate: () =>
-                remembered
-                  ? { decision: 'allow', reason: 'remembered', answered: true }
-                  : { decision: 'ask', reason: 'default' },
-              async remember() {
-                remembered = true
-              },
-            },
-            createContext: () => ({ ...noContext }),
-          }
-        },
-      },
-    )
+  it.each([
+    ['ask', 'bash ran', 0],
+    ['deny', 'Permission denied', 0],
+  ] as const)(
+    'takes over what the engine of the project denies, not what it asks (%s)',
+    async (decision, outcome, questions) => {
+      const permissions = new StaticPermissions(decision)
+      const h = isolated([{ toolCalls: [call('bash')] }, { text: 'Done.' }], {
+        permissions,
+        scope: () => ({
+          tools: new ToolRegistry([
+            fakeTool('bash', {
+              requests: (ctx) => [
+                { kind: 'exec', tool: 'bash', command: 'npm test', cwd: ctx.cwd },
+              ],
+            }),
+          ]),
+          permissions: new StaticPermissions('allow'),
+          createContext: () => ({ ...noContext }),
+        }),
+      })
 
-    const result = await h.run(WORK)
+      await h.run(WORK)
 
-    expect(result.content).toContain('Ran them.')
-    expect(asked).toHaveLength(2)
-    expect(asking.remembered).toEqual([])
-  })
+      expect(JSON.stringify(h.llm.requests[1]?.messages)).toContain(outcome)
+      expect(h.approver.asked).toHaveLength(questions)
+      expect(permissions.evaluated).toMatchObject([{ kind: 'exec', command: 'npm test' }])
+    },
+  )
 
   it('says so when the subagent changed nothing', async () => {
     const h = isolated([{ text: 'Nothing to do.' }])

@@ -403,13 +403,11 @@ function worktreeNote(changes: WorktreeChanges, projectRoot: string): string {
   return `[${[...lines, ...changes.problems].join('\n')}]`
 }
 
-const STRICTNESS = { allow: 0, ask: 1, deny: 2 } as const
-
 /**
  * The engine of a worktree run. A file of the worktree is a copy of a file of
- * the project, so a rule that names the project's file by its absolute path
- * holds for the copy too: each request is also judged as if it were made in
- * the project, and the stricter verdict counts.
+ * the project, so what the project's engine denies for the project's file is
+ * denied for the copy too. Its questions are not taken over: the answers go to
+ * the worktree's engine, which has the rules of the project for itself.
  */
 function asInProject(
   scoped: PermissionEngine,
@@ -440,26 +438,15 @@ function asInProject(
     }
     return undefined
   }
-  // The requests a person allowed and had remembered in this run. The project engine is not told of them,
-  // so that an answer given for the worktree allows nothing in the workspace; only the very same request
-  // is spared its question, since any other may hold a part the person never saw.
-  const allowed = new Set<string>()
   return {
     evaluate(request, approved) {
       const verdict = scoped.evaluate(request, approved)
       const mirrored = inProject(request)
       if (mirrored === undefined || verdict.decision === 'deny') return verdict
-      const there = project.evaluate(
-        mirrored,
-        approved?.map((given) => inProject(given) ?? given),
-      )
-      if (there.decision === 'ask' && allowed.has(JSON.stringify(request))) return verdict
-      return STRICTNESS[there.decision] > STRICTNESS[verdict.decision] ? there : verdict
+      const there = project.evaluate(mirrored)
+      return there.decision === 'deny' ? there : verdict
     },
-    async remember(request, decision, scope) {
-      await scoped.remember(request, decision, scope)
-      if (decision === 'allow') allowed.add(JSON.stringify(request))
-    },
+    remember: (request, decision, scope) => scoped.remember(request, decision, scope),
   }
 }
 

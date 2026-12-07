@@ -710,9 +710,13 @@ describe('a subagent in a git worktree', () => {
     await app.close()
   })
 
-  it.each(['plain', 'linked'])(
-    'applies a rule that names a file of the project to its copy in the worktree (%s directory)',
-    async (kind) => {
+  it.each([
+    ['plain', 'deny'],
+    ['linked', 'deny'],
+    ['plain', 'ask'],
+  ] as const)(
+    'applies a rule that names a file of the project to its copy in the worktree (%s directory, %s)',
+    async (kind, action) => {
       if (kind === 'linked') {
         if (process.platform === 'win32') return
         await mkdir(join(root, 'elsewhere'))
@@ -723,9 +727,7 @@ describe('a subagent in a git worktree', () => {
         join(root, 'home', 'config.yaml'),
         JSON.stringify({
           permissions: {
-            rules: [
-              { action: 'deny', kind: 'read', match: join(realpathSync.native(project), 'a.txt') },
-            ],
+            rules: [{ action, kind: 'read', match: join(realpathSync.native(project), 'a.txt') }],
           },
         }),
       )
