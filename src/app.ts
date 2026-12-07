@@ -15,7 +15,7 @@ import {
   type ConfigOverrides,
   type Paths,
 } from './core/config.ts'
-import { samePath } from './core/paths.ts'
+import { isPathUnder, realpathExisting, samePath } from './core/paths.ts'
 import { answerUnansweredCalls, runTurn, type RunOptions } from './core/loop.ts'
 import { ToolRegistry } from './core/tool.ts'
 import { undoSpans, undoTarget } from './core/undo.ts'
@@ -256,31 +256,44 @@ export async function createApp(options: AppOptions): Promise<App> {
               env,
               hiddenEnv: [config.provider.apiKeyEnv],
               // The same tools, rules and sandbox as the main agent, with the worktree as the project.
-              scope: async (root, gitDir) => ({
-                tools: new ToolRegistry([
-                  ...[
-                    ...createFsTools({ projectRoot: root }),
-                    createBashTool({
-                      ...bashOptions,
-                      projectRoot: root,
-                      sandbox: {
-                        ...config.sandbox,
-                        readableRoots: [...config.sandbox.readableRoots, gitDir],
-                      },
-                    }),
-                  ].map((tool) => hooks.wrapTool(tool)),
-                  ...webTools,
-                  ...mcpTools.values(),
-                ]),
-                permissions: await createPermissionEngine({
-                  config: config.permissions,
+              scope: async (root, gitDir) => {
+                // The worktree is the project here, so nothing else guards the repository's hooks and config.
+                const writableRoots = config.sandbox.writableRoots.filter(
+                  (dir) => !overlaps(dir, gitDir),
+                )
+                const scopedHooks = createHooks({
+                  config: config.hooks,
+                  env,
+                  hiddenEnv: [config.provider.apiKeyEnv],
                   projectRoot: root,
-                  home: paths.home,
-                  rememberedRulesFile: join(paths.projectStateDir, 'permissions.yaml'),
-                  writableRoots: config.sandbox.writableRoots,
-                }),
-                createContext: () => createContextLoader({ projectRoot: root, home: paths.home }),
-              }),
+                })
+                return {
+                  tools: new ToolRegistry([
+                    ...[
+                      ...createFsTools({ projectRoot: root }),
+                      createBashTool({
+                        ...bashOptions,
+                        projectRoot: root,
+                        sandbox: {
+                          ...config.sandbox,
+                          readableRoots: [...config.sandbox.readableRoots, gitDir],
+                          writableRoots,
+                        },
+                      }),
+                    ].map((tool) => scopedHooks.wrapTool(tool)),
+                    ...webTools,
+                    ...mcpTools.values(),
+                  ]),
+                  permissions: await createPermissionEngine({
+                    config: config.permissions,
+                    projectRoot: root,
+                    home: paths.home,
+                    rememberedRulesFile: join(paths.projectStateDir, 'permissions.yaml'),
+                    writableRoots,
+                  }),
+                  createContext: () => createContextLoader({ projectRoot: root, home: paths.home }),
+                }
+              },
             },
           }),
         ),
@@ -406,6 +419,16 @@ export async function createApp(options: AppOptions): Promise<App> {
     // The caller gets no App to close, so the servers started above are stopped here.
     await mcp.close().catch(() => undefined)
     throw error
+  }
+}
+
+/** Whether one of the two directories is or holds the other, links followed. A path that cannot be read counts as overlapping. */
+function overlaps(a: string, b: string): boolean {
+  try {
+    const [left, right] = [realpathExisting(a), realpathExisting(b)]
+    return isPathUnder(left, right) || isPathUnder(right, left)
+  } catch {
+    return true
   }
 }
 

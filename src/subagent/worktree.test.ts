@@ -196,6 +196,20 @@ describe('createWorktree', () => {
     await worktree.finish('nothing')
   })
 
+  it('starts with an ignored file that was staged', async () => {
+    put(project, 'ignored/wanted.txt', 'wanted\n')
+    put(project, 'ignored/other.txt', 'other\n')
+    git(project, ['add', '-f', 'ignored/wanted.txt'])
+    const staged = git(project, ['diff', '--cached', '--name-only'])
+
+    const worktree = await createWorktree(host)
+
+    expect(readFileSync(join(worktree.root, 'ignored', 'wanted.txt'), 'utf8')).toBe('wanted\n')
+    expect(existsSync(join(worktree.root, 'ignored', 'other.txt'))).toBe(false)
+    expect(git(project, ['diff', '--cached', '--name-only'])).toBe(staged)
+    expect((await worktree.finish('nothing')).branch).toBeUndefined()
+  })
+
   it.skipIf(process.platform === 'win32')('does not run hooks of the repository', async () => {
     const marker = join(base, 'hook-ran')
     const hook = join(project, '.git', 'hooks', 'post-checkout')

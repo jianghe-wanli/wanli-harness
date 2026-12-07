@@ -1170,6 +1170,23 @@ describe('a subagent in a git worktree', () => {
     expect(readdirSync(join(base, 'worktrees'))).toEqual([])
   })
 
+  it('says where to run git for the branch', async () => {
+    const h = isolated([{ toolCalls: [call('write')] }, { text: 'The file is made.' }])
+    const result = await h.run(WORK, { cwd: join(project, 'src') })
+    expect(result.content).toContain(`Run git for them in ${project}`)
+  })
+
+  it('refuses when the session works outside the project', async () => {
+    const h = isolated([{ text: 'never' }])
+
+    const result = await h.run(WORK, { cwd: base })
+
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain('outside the project')
+    expect(h.llm.requests).toHaveLength(0)
+    expect(existsSync(join(base, 'worktrees'))).toBe(false)
+  })
+
   it('says so when the subagent changed nothing', async () => {
     const h = isolated([{ text: 'Nothing to do.' }])
     const result = await h.run(WORK)

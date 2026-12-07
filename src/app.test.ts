@@ -1,6 +1,6 @@
 import { removeTempDir } from './testing/temp.ts'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -706,6 +706,105 @@ describe('a subagent in a git worktree', () => {
 
     expect(toolResults(llm, 1)[0]).toContain('was not started')
     expect(llm.requests).toHaveLength(2)
+    await session.close()
+    await app.close()
+  })
+
+  it('applies a rule that names a file of the project to its copy in the worktree', async () => {
+    await commit()
+    await writeFile(
+      join(root, 'home', 'config.yaml'),
+      JSON.stringify({
+        permissions: {
+          rules: [
+            { action: 'deny', kind: 'read', match: join(realpathSync.native(project), 'a.txt') },
+          ],
+        },
+      }),
+    )
+    const llm = new ScriptedLLM([
+      task('read a.txt'),
+      { toolCalls: [{ id: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt' }) }] },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    expect(toolResults(llm, 2)[0]).toMatch(/denied/i)
+    expect(toolResults(llm, 2)[0]).not.toContain('before')
+    await session.close()
+    await app.close()
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'tells hooks that the worktree is the project',
+    async () => {
+      await commit()
+      const marker = join(root, 'hook-root')
+      await writeFile(
+        join(root, 'home', 'config.yaml'),
+        JSON.stringify({
+          hooks: {
+            PreToolUse: [
+              { command: `printf %s "$WANLI_PROJECT_ROOT" > '${marker}'`, tools: ['write'] },
+            ],
+          },
+        }),
+      )
+      const llm = new ScriptedLLM([
+        task('write a file'),
+        {
+          toolCalls: [
+            { id: 'c1', name: 'write', arguments: JSON.stringify({ path: 'n.txt', content: 'n' }) },
+          ],
+        },
+        { text: 'child done' },
+        { text: 'done' },
+      ])
+      const app = await createApp({ ...options([]), llm })
+      const session = await app.newSession()
+      await app.run(session, 'delegate')
+
+      const seen = await readFile(marker, 'utf8')
+      expect(seen).toContain(join(root, 'home-worktrees'))
+      await session.close()
+      await app.close()
+    },
+  )
+
+  it('keeps the git directory closed when a writable root holds the project', async (test) => {
+    await commit()
+    const made = join(project, '.git', 'made-by-subagent')
+    const llm = new ScriptedLLM([
+      task('run commands'),
+      {
+        toolCalls: [
+          { id: 'c1', name: 'bash', arguments: JSON.stringify({ command: `echo x > '${made}'` }) },
+        ],
+      },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({
+      ...options([]),
+      overrides: {
+        permissions: { mode: 'yolo' },
+        sandbox: { mode: 'workspace-write', writableRoots: [project] },
+      },
+      llm,
+    })
+    if (!(await app.sandboxStatus()).active) {
+      await app.close()
+      test.skip()
+      return
+    }
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    expect(toolResults(llm, 2)[0]).toContain('Exit code: 1')
+    expect(existsSync(made)).toBe(false)
     await session.close()
     await app.close()
   })

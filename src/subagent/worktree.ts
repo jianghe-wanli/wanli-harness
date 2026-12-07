@@ -187,7 +187,9 @@ export async function createWorktree(host: WorktreeHost): Promise<Worktree> {
   const indexFile = join(dir, `${id}.index`)
 
   const headCommit = head.stdout.trim()
-  const tree = await treeOf(run, indexFile, headCommit, {})
+  // What is staged decides what counts as tracked: a file added with `git add -f` is ignored and still wanted.
+  const staged = await run(['write-tree'])
+  const tree = await treeOf(run, indexFile, staged.ok ? staged.stdout.trim() : headCommit, {})
   const base =
     tree === (await need(run, ['rev-parse', `${headCommit}^{tree}`]))
       ? headCommit

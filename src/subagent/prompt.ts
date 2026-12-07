@@ -76,7 +76,7 @@ export function subagentInstructions(input: {
   }
   if (input.worktree !== undefined) {
     lines.push(
-      `- You work in a git worktree at ${input.worktree.root}: a copy of the project at ${input.worktree.projectRoot}, without ignored files such as installed dependencies and build output. Work only in the worktree. Where the task names a path under ${input.worktree.projectRoot}, use the same path under the worktree. Do not commit: your file changes are collected when you finish and handed to the other agent as a branch. In the report, give paths relative to the worktree.`,
+      `- You work in a git worktree at ${input.worktree.root}: a copy of the project at ${input.worktree.projectRoot}, without ignored files such as installed dependencies and build output. Work only in the worktree. Where the task names a path under ${input.worktree.projectRoot}, use the same path under the worktree. Do not commit: your file changes are collected when you finish and handed to the other agent as a branch. Files that git ignores are not collected and are lost; put anything you must hand over in a file git does not ignore, or in the report. In the report, give paths relative to the worktree.`,
     )
   }
   lines.push(

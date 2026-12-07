@@ -1,3 +1,4 @@
+import { join, relative } from 'node:path'
 import type { SubagentsConfig } from '../core/config.ts'
 import { errorMessage, ToolInputError } from '../core/errors.ts'
 import { runTurn, type LoopDeps } from '../core/loop.ts'
@@ -5,6 +6,7 @@ import { addUsage, emptyUsage } from '../core/tokens.ts'
 import { asObject, defineTool, optionalString, requireString, ToolRegistry } from '../core/tool.ts'
 import type {
   Approver,
+  PermissionRequest,
   ContextLoader,
   ModelSpend,
   PermissionEngine,
@@ -15,6 +17,7 @@ import type {
   ToolResult,
   ToolSpec,
 } from '../core/types.ts'
+import { isPathUnder } from '../core/paths.ts'
 import { createWorktree, type Worktree, type WorktreeChanges } from './worktree.ts'
 import {
   EXPLORE_TOOLS,
@@ -223,6 +226,11 @@ export function createTaskTool(options: TaskToolOptions): Tool {
         isError: true,
       }
     }
+    if (!isPathUnder(ctx.cwd, host.projectRoot)) {
+      return refused(
+        `the session works in ${ctx.cwd}, outside the project ${host.projectRoot} the worktree would be made from`,
+      )
+    }
     let worktree: Worktree
     try {
       worktree = await createWorktree(host)
@@ -234,7 +242,12 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       const scoped = await host.scope(worktree.root, worktree.gitDir)
       const scope: Scope = {
         tools: pickTools(scoped.tools, (name) => name !== TASK_TOOL_NAME),
-        permissions: scoped.permissions,
+        permissions: asInProject(
+          scoped.permissions,
+          options.deps.permissions,
+          worktree.root,
+          host.projectRoot,
+        ),
         createContext: () => scoped.createContext(),
         cwd: worktree.cwdFor(ctx.cwd),
         worktree,
@@ -252,7 +265,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
       result.isError = true
       return result
     }
-    result.content += `\n\n${worktreeNote(changes)}`
+    result.content += `\n\n${worktreeNote(changes, host.projectRoot)}`
     return result
   }
 
@@ -376,7 +389,7 @@ export function createTaskTool(options: TaskToolOptions): Tool {
 }
 
 /** What the calling model is told about the worktree after the report: where the changes are and how to take them. */
-function worktreeNote(changes: WorktreeChanges): string {
+function worktreeNote(changes: WorktreeChanges, projectRoot: string): string {
   const lines =
     changes.branch === undefined
       ? [
@@ -385,9 +398,55 @@ function worktreeNote(changes: WorktreeChanges): string {
       : [
           `The subagent worked in a git worktree of its own. Nothing was changed in the workspace: its file changes are on the branch \`${changes.branch}\`.`,
           ...(changes.stat !== undefined && changes.stat !== '' ? [changes.stat] : []),
-          `Review them with \`git show ${changes.branch}\`. To apply them to the workspace run \`git show --format= --binary ${changes.branch} | git apply\`, or take single files with \`git checkout ${changes.branch} -- <path>\`. Delete the branch with \`git branch -D ${changes.branch}\` when it is no longer needed.`,
+          `Run git for them in ${projectRoot}: in a directory below it \`git apply\` leaves out the files outside that directory. Review them with \`git show ${changes.branch}\`. To apply them to the workspace run \`git show --format= --binary ${changes.branch} | git apply\`, or take single files with \`git checkout ${changes.branch} -- <path>\`. Delete the branch with \`git branch -D ${changes.branch}\` when it is no longer needed.`,
         ]
   return `[${[...lines, ...changes.problems].join('\n')}]`
+}
+
+const STRICTNESS = { allow: 0, ask: 1, deny: 2 } as const
+
+/**
+ * The engine of a worktree run. A file of the worktree is a copy of a file of
+ * the project, so a rule that names the project's file by its absolute path
+ * holds for the copy too: each request is also judged as if it were made in
+ * the project, and the stricter verdict counts.
+ */
+function asInProject(
+  scoped: PermissionEngine,
+  project: PermissionEngine,
+  root: string,
+  projectRoot: string,
+): PermissionEngine {
+  const original = (path: string): string =>
+    isPathUnder(path, root) ? join(projectRoot, relative(root, path)) : path
+  const inProject = (request: PermissionRequest): PermissionRequest | undefined => {
+    if (request.kind === 'read' || request.kind === 'write') {
+      return isPathUnder(request.path, root)
+        ? { ...request, path: original(request.path) }
+        : undefined
+    }
+    if (request.kind === 'exec') {
+      return {
+        ...request,
+        command: request.command.split(root).join(projectRoot),
+        cwd: original(request.cwd),
+      }
+    }
+    return undefined
+  }
+  return {
+    evaluate(request, approved) {
+      const verdict = scoped.evaluate(request, approved)
+      const mirrored = inProject(request)
+      if (mirrored === undefined || verdict.decision === 'deny') return verdict
+      const there = project.evaluate(
+        mirrored,
+        approved?.map((given) => inProject(given) ?? given),
+      )
+      return STRICTNESS[there.decision] > STRICTNESS[verdict.decision] ? there : verdict
+    },
+    remember: (request, decision, scope) => scoped.remember(request, decision, scope),
+  }
 }
 
 /** The engine of an `explore` run: whatever its tools ask for, nothing but reading can be allowed. */
