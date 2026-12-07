@@ -2,7 +2,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent, SessionEventBody } from '../../core/types.ts'
-import { describeRequest, replayUpdates, toolCallFields } from './updates.ts'
+import { describeRequest, permissionTitle, replayUpdates, toolCallFields } from './updates.ts'
 
 function log(bodies: SessionEventBody[]): SessionEvent[] {
   return bodies.map((body, index) => ({ ...body, seq: index + 1, ts: '2026-01-01T00:00:00.000Z' }))
@@ -87,5 +87,19 @@ describe('describeRequest', () => {
         { decision: 'ask', reason: 'Deletes files.' },
       ),
     ).toBe('Run in /work:\n\nrm -rf x\n\nDeletes files.')
+  })
+
+  it('says when the command would keep running in the background', () => {
+    const request = {
+      kind: 'exec',
+      tool: 'bash',
+      command: 'npm run dev',
+      cwd: '/work',
+      background: true,
+    } as const
+    expect(describeRequest(request, { decision: 'ask', reason: 'Runs a script.' })).toMatch(
+      /^Start in the background in \/work \(it keeps running until/,
+    )
+    expect(permissionTitle(request)).toBe('Background: npm run dev')
   })
 })

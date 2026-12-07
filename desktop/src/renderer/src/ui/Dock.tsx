@@ -88,6 +88,7 @@ function Chips(props: {
   const mode = store.dockMode()
   const sandbox = props.info?.sandbox
   const percent = Math.round(props.ratio * 100)
+  const running = props.info?.background.filter((job) => job.state === 'running').length ?? 0
   const model = props.info?.provider.model ?? app.settings?.provider.model ?? ''
   return (
     <>
@@ -113,6 +114,17 @@ function Chips(props: {
         <Icon name="chevron" className="cv" />
       </button>
       {sandbox && <SandboxChip sandbox={sandbox} engine={props.engine} />}
+      {running > 0 && (
+        <button
+          type="button"
+          className="chip btnlike"
+          title="Wanli 启动的后台命令仍在运行；点击查看或停止"
+          onClick={() => store.set({ pane: true, paneTab: 'usage', terminal: false })}
+        >
+          <i className="dot" />
+          后台 {running}
+        </button>
+      )}
       <span style={{ flex: 1 }} />
       <button
         type="button"
@@ -347,7 +359,7 @@ function describe(
       }
     case 'exec':
       return {
-        verb: '运行',
+        verb: request.background === true ? '在后台运行' : '运行',
         code: request.command.split('\n')[0] ?? '',
         more: `${request.command}\n\n目录：${request.cwd}`,
       }
@@ -379,7 +391,9 @@ function explain(
     case 'write':
       return `${where}写入项目内的文件前需要你确认。改动内容见右侧，批准之前不会写入磁盘。`
     case 'exec':
-      return `${where}执行命令前需要你确认。批准之前不会运行。`
+      return request.background === true
+        ? `${where}执行命令前需要你确认。这个命令会在后台持续运行，直到被停止或会话结束；批准之前不会运行。`
+        : `${where}执行命令前需要你确认。批准之前不会运行。`
     case 'mcp':
       return `${where}调用 MCP 工具前需要你确认。参数会发送给这个 MCP 服务器。`
     case 'fetch':

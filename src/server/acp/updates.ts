@@ -22,6 +22,8 @@ const KINDS: Record<string, ToolKind> = {
   grep: 'search',
   glob: 'search',
   bash: 'execute',
+  bash_output: 'read',
+  bash_stop: 'execute',
   task: 'think',
 }
 
@@ -82,6 +84,15 @@ function toolTitle(call: ToolCall, args: Record<string, unknown> | undefined): s
       break
     case 'bash':
       title = stringArg(args, 'command')
+      if (title !== undefined && args?.background === true) title = `Background: ${title}`
+      break
+    case 'bash_output':
+      title = stringArg(args, 'id')
+        ? `Read output of ${stringArg(args, 'id')}`
+        : 'List background commands'
+      break
+    case 'bash_stop':
+      title = stringArg(args, 'id') && `Stop ${stringArg(args, 'id')}`
       break
     case 'grep':
       title = stringArg(args, 'pattern') && `Search for ${stringArg(args, 'pattern')}`
@@ -179,7 +190,10 @@ export function describeRequest(request: PermissionRequest, verdict: PermissionV
       what = `Write ${request.path}${request.preview !== undefined ? `\n\n${request.preview}` : ''}`
       break
     case 'exec':
-      what = `Run in ${request.cwd}:\n\n${request.command}`
+      what =
+        request.background === true
+          ? `Start in the background in ${request.cwd} (it keeps running until it is stopped, the turn is cancelled or the session is closed):\n\n${request.command}`
+          : `Run in ${request.cwd}:\n\n${request.command}`
       break
     case 'mcp':
       what = `Call ${request.name} of MCP server ${request.server} with ${request.arguments}`
@@ -198,7 +212,10 @@ export function permissionTitle(request: PermissionRequest): string {
     case 'write':
       return oneLine(`Write ${request.path}`)
     case 'exec':
-      return oneLine(request.command) || request.tool
+      return (
+        oneLine(`${request.background === true ? 'Background: ' : ''}${request.command}`) ||
+        request.tool
+      )
     case 'mcp':
       return oneLine(`${request.server}: ${request.name}`)
     case 'fetch':

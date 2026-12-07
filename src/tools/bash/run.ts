@@ -1,17 +1,19 @@
 import { spawn } from 'node:child_process'
 import { errorMessage } from '../../core/errors.ts'
-import type { OutputCollector } from './output.ts'
 
 export interface RunInput {
   file: string
   args: string[]
   cwd: string
   env: Record<string, string>
-  timeoutMs: number
+  /** Absent for a command with no time limit of its own. */
+  timeoutMs?: number
   /** Delay between SIGTERM and SIGKILL. */
   killGraceMs: number
   signal: AbortSignal
-  output: OutputCollector
+  output: { push(chunk: Buffer): void }
+  /** Called once the process exists, with its process id. */
+  onStart?: (pid: number) => void
 }
 
 export interface RunOutcome {
@@ -68,10 +70,13 @@ export function runProcess(input: RunInput): Promise<RunOutcome> {
       aborted = true
       terminate()
     }
-    const timeoutTimer = setTimeout(() => {
-      timedOut = true
-      terminate()
-    }, input.timeoutMs)
+    const timeoutTimer =
+      input.timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true
+            terminate()
+          }, input.timeoutMs)
 
     const settle = (outcome: Omit<RunOutcome, 'timedOut' | 'aborted'>): void => {
       if (settled) return
@@ -86,6 +91,9 @@ export function runProcess(input: RunInput): Promise<RunOutcome> {
     child.stdout.on('data', (chunk: Buffer) => input.output.push(chunk))
     child.stderr.on('data', (chunk: Buffer) => input.output.push(chunk))
 
+    child.on('spawn', () => {
+      if (child.pid !== undefined) input.onStart?.(child.pid)
+    })
     child.on('error', (error) => {
       settle({ exitCode: null, signal: null, spawnError: errorMessage(error) })
     })

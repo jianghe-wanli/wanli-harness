@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import type { BackgroundCommandStatus } from '../../../../../src/core/types.ts'
 import type { Live } from '../app/store.ts'
 import { highlight, languageOf, type Token } from '../markdown/highlight.ts'
 import type { DiffLine } from '../state/diff.ts'
@@ -280,6 +281,70 @@ function SnapshotsTab(props: { live: Live }) {
   )
 }
 
+/** Stops one background command; the model learns of it the next time it reads the output. */
+function BackgroundStop(props: { id: string }) {
+  const store = useStore()
+  const [busy, setBusy] = useState(false)
+  return (
+    <button
+      type="button"
+      className="btn sm"
+      style={{ marginLeft: 8 }}
+      disabled={busy}
+      title="停止这个后台命令和它启动的所有进程"
+      onClick={() => {
+        setBusy(true)
+        void store.stopBackground(props.id).finally(() => setBusy(false))
+      }}
+    >
+      {busy ? '停止中…' : '停止'}
+    </button>
+  )
+}
+
+function backgroundState(job: BackgroundCommandStatus): string {
+  if (job.state === 'running') return '运行中'
+  if (job.state === 'stopped') {
+    return job.stoppedBy === 'user'
+      ? '已由你停止'
+      : job.stoppedBy === 'model'
+        ? '已由 Wanli 停止'
+        : job.stoppedBy === 'abort'
+          ? '回合中断时已停止'
+          : '已停止'
+  }
+  return job.exitCode !== undefined ? `已退出（${job.exitCode}）` : '已被终止'
+}
+
+function BackgroundSection(props: { jobs: BackgroundCommandStatus[] }) {
+  if (props.jobs.length === 0) return null
+  return (
+    <>
+      <div className="sec-t">后台命令</div>
+      {props.jobs.map((job) => (
+        <div className="srv" key={job.id} title={job.command}>
+          <i
+            className={
+              job.state === 'running'
+                ? 'dot'
+                : job.state === 'exited' && job.exitCode !== 0
+                  ? 'dot r'
+                  : 'dot a'
+            }
+          />
+          <span className="nm">
+            <code>{job.command.split('\n')[0]}</code>
+          </span>
+          <span className="rt">{backgroundState(job)}</span>
+          {job.state === 'running' && <BackgroundStop id={job.id} />}
+        </div>
+      ))}
+      <div className="warns">后台命令在会话关闭、切换权限模式或中断回合时结束。</div>
+      <div className="sep" />
+    </>
+  )
+}
+
 /** Reconnects one failed MCP server in place; a running turn goes on. */
 function McpRetry(props: { server: string }) {
   const store = useStore()
@@ -347,6 +412,7 @@ function UsageSection(props: { live: Live }) {
         <i style={{ width: `${(usage.contextRatio * 100).toFixed(1)}%` }} />
       </div>
       <div className="sep" />
+      <BackgroundSection jobs={info.background} />
       <div className="sec-t">MCP 服务器</div>
       {info.mcp.length === 0 && <div className="warns">这个项目没有配置 MCP 服务器。</div>}
       {info.mcp.map((server) => (

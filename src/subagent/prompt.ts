@@ -33,7 +33,7 @@ export function taskDescription(input: {
     input.worktrees === true
       ? [
           '',
-          'With `worktree: true` a `general` subagent works in a git worktree of its own instead of the workspace. It starts from the workspace as it is now, without ignored files such as installed dependencies and build output, so it may have to install or build before it can run anything. Its changes do not reach the workspace: the result names a branch that holds them and says how to apply it. Use it for changes you want to review before taking them. If no worktree can be made the call fails and nothing runs.',
+          'With `worktree: true` a `general` subagent works in a git worktree of its own instead of the workspace. It starts from the workspace as it is now, without ignored files such as installed dependencies and build output, so it may have to install or build before it can run anything. Its changes do not reach the workspace: the result names a branch that holds them and says how to apply it. Only its file tools and commands are kept to the worktree: MCP tools it calls act where they do for you. Use it for changes you want to review before taking them. If no worktree can be made the call fails and nothing runs.',
           ...(several
             ? [
                 `\`task\` calls with \`worktree: true\` also run at the same time when the reply holds nothing but them and \`explore\` calls, up to ${input.maxConcurrent} at once together. Give them work that does not touch the same files: each returns a branch of its own, and you apply the branches one after another.`,
@@ -82,7 +82,7 @@ export function subagentInstructions(input: {
   }
   if (input.worktree !== undefined) {
     lines.push(
-      `- You work in a git worktree at ${input.worktree.root}: a copy of the project at ${input.worktree.projectRoot}, without ignored files such as installed dependencies and build output. Work only in the worktree. Where the task names a path under ${input.worktree.projectRoot}, use the same path under the worktree. Do not commit: your file changes are collected when you finish and handed to the other agent as a branch. Files that git ignores are not collected and are lost; put anything you must hand over in a file git does not ignore, or in the report. In the report, give paths relative to the worktree.`,
+      `- You work in a git worktree at ${input.worktree.root}: a copy of the project at ${input.worktree.projectRoot}, without ignored files such as installed dependencies and build output. Work only in the worktree. Where the task names a path under ${input.worktree.projectRoot}, use the same path under the worktree. Tools whose names start with mcp__ run outside the worktree and may act on the project itself; use them only when the task needs them. Do not commit: your file changes are collected when you finish and handed to the other agent as a branch. Files that git ignores are not collected and are lost; put anything you must hand over in a file git does not ignore, or in the report. In the report, give paths relative to the worktree.`,
     )
   }
   lines.push(

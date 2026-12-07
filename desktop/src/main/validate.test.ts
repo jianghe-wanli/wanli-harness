@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { checkRequest } from './validate.ts'
+import { checkBackground, checkRequest } from './validate.ts'
 
 test('session/fork from the interface carries only a fork point and the restore flag', () => {
   expect(checkRequest('session/fork', {})).toEqual({ method: 'session/fork', params: {} })
@@ -57,4 +57,39 @@ test('skill requests from the interface name a skill, never a path', () => {
     expect(() => checkRequest('skill/expand', params)).toThrow()
   }
   expect(() => checkRequest('skill/list', { all: true })).toThrow()
+})
+
+test('background/stop from the interface names one command by its id', () => {
+  expect(checkRequest('background/stop', { id: 'bg-3' })).toEqual({
+    method: 'background/stop',
+    params: { id: 'bg-3' },
+  })
+  for (const params of [{}, { id: '' }, { id: 7 }, { id: '../x' }, { id: 'bg-1', all: true }]) {
+    expect(() => checkRequest('background/stop', params)).toThrow()
+  }
+})
+
+test('a background list is rebuilt from known fields, or refused whole', () => {
+  const job = {
+    id: 'bg-1',
+    sessionId: 's',
+    command: 'npm run dev',
+    state: 'running',
+    startedAt: 'T',
+  }
+  expect(checkBackground([{ ...job, extra: 1, stoppedBy: 'nobody' }])).toEqual([job])
+  expect(
+    checkBackground([
+      { ...job, state: 'exited', exitCode: 1, endedAt: 'U', command: 'x'.repeat(5000) },
+    ]),
+  ).toEqual([{ ...job, state: 'exited', exitCode: 1, endedAt: 'U', command: 'x'.repeat(2000) }])
+  for (const bad of [
+    undefined,
+    {},
+    [{ ...job, state: 'odd' }],
+    [{ ...job, id: '../x' }],
+    ['bg-1'],
+  ]) {
+    expect(checkBackground(bad)).toBeUndefined()
+  }
 })
