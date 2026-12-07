@@ -5,7 +5,7 @@ import type { PermissionRequest } from '../../../../../src/core/types.ts'
 import { DOCK_MODES, type Live } from '../app/store.ts'
 import type { SandboxEngine } from '../../../shared/api.ts'
 import { engineText, networkText, relativePath } from '../state/format.ts'
-import type { Approval } from '../state/view.ts'
+import type { Approval, PendingQuestion } from '../state/view.ts'
 import { MODE_TEXT, useApp, useStore } from './context.tsx'
 import { memoryAsk, SCOPE_NAME, type MemoryAsk } from '../state/memory.ts'
 import { Icon } from './icons.tsx'
@@ -514,6 +514,106 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
   )
 }
 
+/** A question of the model (`ask_user`). Its text is model output: plain text, never Markdown, and no button here approves anything. */
+function QuestionCard(props: { question: PendingQuestion }) {
+  const store = useStore()
+  const { question } = props
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    setText('')
+    setSending(false)
+    // With choices the number keys pick one, so the box takes the focus only when asked for.
+    if (question.options.length === 0) input.current?.focus()
+    else input.current?.blur()
+  }, [question.requestId])
+
+  const answer = (value: string | undefined): void => {
+    if (sending) return
+    setSending(true)
+    store.answerQuestion(question.requestId, value).finally(() => setSending(false))
+  }
+
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent): void => {
+      if (e.isComposing) return
+      const typed = text.trim()
+      // A digit typed into the box is the start of an answer, not a choice.
+      const typing = e.target === input.current
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        answer(undefined)
+      } else if (e.key === 'Enter' && typed !== '') {
+        e.preventDefault()
+        answer(typed)
+      } else if (!typing && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const picked = question.options[Number(e.key) - 1]
+        if (picked === undefined) return
+        e.preventDefault()
+        answer(picked)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  return (
+    <div className="ask question" role="alertdialog" aria-label="Wanli 有一个问题">
+      <div className="ask-h">
+        <Icon name="info" />
+        <span className="q">Wanli 想问你</span>
+      </div>
+      <div className="ask-more">{question.question}</div>
+      {question.options.length > 0 && (
+        <div className="question-o">
+          {question.options.map((option, index) => (
+            <button
+              key={option}
+              type="button"
+              className="btn"
+              disabled={sending}
+              onClick={() => answer(option)}
+            >
+              <kbd>{index + 1}</kbd>
+              {option}
+            </button>
+          ))}
+        </div>
+      )}
+      <input
+        ref={input}
+        className="ask-in"
+        value={text}
+        maxLength={10000}
+        placeholder={question.options.length > 0 ? '或者用自己的话回答…' : '输入回答…'}
+        aria-label="回答"
+        onChange={(e) => setText(e.target.value)}
+      />
+      <div className="ask-b">
+        <button
+          type="button"
+          className="btn g"
+          disabled={sending}
+          onClick={() => answer(undefined)}
+        >
+          不回答<kbd>Esc</kbd>
+        </button>
+        <span style={{ flex: 1 }} />
+        <button
+          type="button"
+          className="btn p"
+          disabled={sending || text.trim() === ''}
+          onClick={() => answer(text.trim())}
+        >
+          回答<kbd>Enter</kbd>
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** Shown above the input while the session is in plan mode: what the mode does, and the way out. */
 function PlanBar(props: { back: PermissionMode; ready: boolean; disabled: boolean }) {
   const store = useStore()
@@ -569,6 +669,11 @@ export function Dock(props: { live: Live }) {
         {view.approval ? (
           <>
             <Ask approval={view.approval} waiting={view.approvalsWaiting} live={live} />
+            <div className="under">{chips}</div>
+          </>
+        ) : view.question ? (
+          <>
+            <QuestionCard question={view.question} />
             <div className="under">{chips}</div>
           </>
         ) : (

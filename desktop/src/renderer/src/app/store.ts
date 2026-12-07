@@ -675,6 +675,23 @@ export class Store {
     }
   }
 
+  /** Answers an `ask_user` question; `undefined` declines it. */
+  async answerQuestion(requestId: number, answer: string | undefined): Promise<void> {
+    const live = this.current()
+    if (!live) return
+    const id = live.summary.meta.id
+    try {
+      await this.api.answerQuestion(
+        live.connectionId,
+        requestId,
+        answer === undefined ? { declined: true } : { answer },
+      )
+      this.dispatch(id, { type: 'question_closed', requestId })
+    } catch (error) {
+      this.dispatch(id, { type: 'error', message: `回答没有送达：${messageOf(error)}` })
+    }
+  }
+
   /** Opens confirmation before reverting workspace files via `session/undo`. */
   askUndo(steps = 1, snapshot?: Snapshot): void {
     this.set({ popover: undefined })

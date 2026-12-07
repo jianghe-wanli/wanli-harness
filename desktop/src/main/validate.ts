@@ -286,6 +286,27 @@ export function checkRequestId(value: unknown): number {
   return value
 }
 
+/** As the kernel's `ask_user` tool: longer answers are cut there anyway. */
+const MAX_QUESTION_ANSWER_CHARS = 10_000
+
+export function checkQuestionAnswer(value: unknown): { answer: string } | { declined: true } {
+  const raw = record(value, 'answer')
+  if (raw.declined !== undefined) {
+    onlyKeys(raw, ['declined'], 'answer')
+    if (raw.declined !== true) throw invalid('answer')
+    return { declined: true }
+  }
+  onlyKeys(raw, ['answer'], 'answer')
+  if (
+    typeof raw.answer !== 'string' ||
+    raw.answer.trim() === '' ||
+    raw.answer.length > MAX_QUESTION_ANSWER_CHARS
+  ) {
+    throw invalid('answer')
+  }
+  return { answer: raw.answer }
+}
+
 export function checkApprovalAnswer(value: unknown): ApprovalAnswer {
   const raw = record(value, 'answer')
   onlyKeys(raw, ['decision', 'remember', 'feedback'], 'answer')

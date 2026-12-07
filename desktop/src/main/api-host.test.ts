@@ -38,6 +38,7 @@ function setup() {
       connect: vi.fn(async () => 'connection'),
       request: vi.fn(async () => 'result'),
       answer: vi.fn(),
+      answerQuestion: vi.fn(),
       disconnect: vi.fn(async () => {}),
       disconnectProject: vi.fn(async () => {}),
       listSessions: vi.fn(async () => []),
@@ -70,6 +71,7 @@ describe('createApiHost', () => {
       connect: true,
       request: true,
       answer: true,
+      answerQuestion: true,
       disconnect: true,
       windowControl: true,
     }
@@ -178,6 +180,8 @@ describe('createApiHost', () => {
     expect(options.connections.request).toHaveBeenCalledWith(ID, 'turn/run', { input: 'x' })
     await host('answer', [ID, 3, { decision: 'deny' }])
     expect(options.connections.answer).toHaveBeenCalledWith(ID, 3, { decision: 'deny' })
+    await host('answerQuestion', [ID, 4, { answer: 'yes' }])
+    expect(options.connections.answerQuestion).toHaveBeenCalledWith(ID, 4, { answer: 'yes' })
     await host('disconnect', [ID])
     expect(options.connections.disconnect).toHaveBeenCalledWith(ID)
     expect(await host('windowControl', ['minimize'])).toEqual({ ok: true, value: undefined })

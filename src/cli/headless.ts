@@ -3,6 +3,7 @@ import { HarnessError, RunLimitError, errorMessage } from '../core/errors.ts'
 import { costOf } from '../core/tokens.ts'
 import type { AgentEvent, Session, TurnEndReason, TurnResult, Usage } from '../core/types.ts'
 import { createHeadlessApprover } from './approval.ts'
+import { HEADLESS_NO_USER } from './question.ts'
 import { UsageError } from './args.ts'
 import { Printer } from './printer.ts'
 import { createRenderer } from './render.ts'
@@ -127,7 +128,7 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
   const controller = new AbortController()
   const unsubscribe = runtime.onInterrupt(() => controller.abort())
   try {
-    app = await openApp(runtime, createHeadlessApprover())
+    app = await openApp(runtime, createHeadlessApprover(), { unavailable: HEADLESS_NO_USER })
     const status = await probeSandbox(app)
     printBanner(err, style, { app, cwd: runtime.cwd, version: runtime.version, status })
 

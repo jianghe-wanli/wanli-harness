@@ -37,6 +37,8 @@ const api: DesktopApi = {
   connect: (input) => call('connect', input),
   request: (connectionId, method, params) => call('request', connectionId, method, params),
   answer: (connectionId, requestId, result) => call('answer', connectionId, requestId, result),
+  answerQuestion: (connectionId, requestId, result) =>
+    call('answerQuestion', connectionId, requestId, result),
   disconnect: (connectionId) => call('disconnect', connectionId),
   onMessage: (listener) => {
     // Each subscription gets its own identity so subscribing the same function twice works.

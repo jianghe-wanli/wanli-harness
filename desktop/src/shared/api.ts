@@ -105,6 +105,14 @@ export type ConnectionMessage =
       params: ServerMethods['approval/ask']['params']
     }
   | {
+      /** A question of the model. Answer with `DesktopApi.answerQuestion`. */
+      kind: 'request'
+      connectionId: string
+      requestId: number
+      method: 'question/ask'
+      params: ServerMethods['question/ask']['params']
+    }
+  | {
       /** The process ended; the connection id is no longer valid. */
       kind: 'closed'
       connectionId: string
@@ -175,6 +183,12 @@ export interface DesktopApi {
     connectionId: string,
     requestId: number,
     result: ServerMethods['approval/ask']['result'],
+  ): Promise<void>
+  /** Answers a `question/ask` message. It is a separate call so that an answer to a question can never be taken for an approval. */
+  answerQuestion(
+    connectionId: string,
+    requestId: number,
+    result: ServerMethods['question/ask']['result'],
   ): Promise<void>
   /** Aborts a running turn and ends the process. */
   disconnect(connectionId: string): Promise<void>

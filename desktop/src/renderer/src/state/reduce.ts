@@ -43,6 +43,9 @@ export type Action =
     }
   | { type: 'approval_cancelled'; id: number }
   | { type: 'approval_answered'; requestId: number }
+  | { type: 'question_asked'; requestId: number; question: string; options: string[] }
+  /** Cancelled by the kernel, or answered here. */
+  | { type: 'question_closed'; requestId: number }
   | {
       type: 'status'
       status: Pick<ServerInfo, 'mcp' | 'warnings'> & Partial<Pick<ServerInfo, 'sandbox'>>
@@ -57,6 +60,7 @@ const IDLE: Overlay = {
   durations: {},
   subs: {},
   approvals: [],
+  questions: [],
   running: false,
 }
 
@@ -211,6 +215,7 @@ function fold(state: SessionState, action: Action): Partial<SessionState> {
         ...IDLE,
         echoed: [],
         approvals: state.approvals,
+        questions: state.questions,
         running: true,
         end: undefined,
         error: undefined,
@@ -233,6 +238,7 @@ function fold(state: SessionState, action: Action): Partial<SessionState> {
         running: false,
         stream: { text: '', reasoning: '' },
         approvals: [],
+        questions: [],
         // The server sends what it logged before it answers `turn/run`; what is still unconfirmed
         // then was never logged, except when the request itself failed.
         pending: action.error === undefined ? [] : state.pending,
@@ -258,6 +264,16 @@ function fold(state: SessionState, action: Action): Partial<SessionState> {
       return { approvals: state.approvals.filter((a) => a.requestId !== action.id) }
     case 'approval_answered':
       return { approvals: state.approvals.filter((a) => a.requestId !== action.requestId) }
+    case 'question_asked':
+      if (state.questions.some((q) => q.requestId === action.requestId)) return {}
+      return {
+        questions: [
+          ...state.questions,
+          { requestId: action.requestId, question: action.question, options: action.options },
+        ],
+      }
+    case 'question_closed':
+      return { questions: state.questions.filter((q) => q.requestId !== action.requestId) }
     case 'status':
       return { info: { ...state.info, ...action.status } }
     case 'error':
@@ -266,6 +282,7 @@ function fold(state: SessionState, action: Action): Partial<SessionState> {
       return {
         running: false,
         approvals: [],
+        questions: [],
         stream: { text: '', reasoning: '' },
         closed: action.error === undefined ? {} : { error: action.error },
         ...(state.running ? { end: { reason: 'aborted' as const, turns: -1 } } : {}),
@@ -295,6 +312,14 @@ export function messageAction(message: ConnectionMessage, at: string): Action {
   if (message.kind === 'closed') {
     return { type: 'closed', ...(message.error === undefined ? {} : { error: message.error }) }
   }
+  if (message.kind === 'request' && message.method === 'question/ask') {
+    return {
+      type: 'question_asked',
+      requestId: message.requestId,
+      question: message.params.question,
+      options: message.params.options ?? [],
+    }
+  }
   if (message.kind === 'request') {
     return {
       type: 'approval_asked',
@@ -311,5 +336,7 @@ export function messageAction(message: ConnectionMessage, at: string): Action {
       return { type: 'appended', events: message.params.events }
     case 'approval/cancelled':
       return { type: 'approval_cancelled', id: message.params.id }
+    case 'question/cancelled':
+      return { type: 'question_closed', requestId: message.params.id }
   }
 }

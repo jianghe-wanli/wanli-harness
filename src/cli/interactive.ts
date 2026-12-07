@@ -40,6 +40,7 @@ import {
   usageDetail,
 } from './usage.ts'
 import { memoryCommand } from './memory.ts'
+import { createInteractiveQuestioner } from './question.ts'
 import { BUILTIN_COMMANDS, completeSlash, parseSlash, skillHelpLines } from './skills.ts'
 
 const COMMANDS_HELP = [
@@ -116,6 +117,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     },
     columns: () => (runtime.stdout as { columns?: number }).columns,
   })
+  const questioner = createInteractiveQuestioner({ reader, out, style })
 
   let app: App | undefined
   let status: SandboxReport
@@ -130,6 +132,7 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         ? runtime
         : { ...runtime, options: { ...runtime.options, mode: modeOverride } },
       approver,
+      questioner,
     )
   const warn = (warning: string): void => out.line(style.yellow(`! ${warning}`))
 

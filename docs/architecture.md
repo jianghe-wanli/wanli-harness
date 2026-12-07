@@ -410,6 +410,7 @@ src/testing/      测试用内存替身
 - `serve(argv, io)` 实现协议的全部方法；`argv` 接受 `--mode`、`--model`、`--sandbox`（含义与 CLI 相同），以及 `--base-url`、`--api-key-env`（覆盖 provider 的地址和密钥所在的环境变量名，供桌面端传入设置）和 `--windows-sandbox <wsl2|mxc>`（等同用户级配置的 `sandbox.windows`，桌面端在用户选了原生引擎时传入；`mxc` 仍然需要已记录的告知确认）（复用不了 `src/cli` 的代码，模块互不引用）。
 - stdout 只写协议行；日志和警告走 stderr 或 `ServerInfo.warnings`。一行一个 JSON，输入行大小设上限，坏行回 `invalid_message`，不退出。
 - `Approver` 把 `ask` 变成 `approval/ask` 请求并等回应（请求来自子 agent 时 `params.origin.toolCallId` 是所属的 `task` 调用）；回合中止时发 `approval/cancelled`，界面断开（stdin 结束）时按拒绝处理、中止回合、关闭会话和 MCP 后退出。
+- `Questioner`（`ask_user` 工具，`src/tools/ask/`）把问题变成 `question/ask` 请求并等回应，和审批分开登记：对问题的回应永远不会被当作审批，反过来也一样。只有在 `initialize` 里声明了 `capabilities.questions: true` 的界面才会收到；没声明时工具直接告诉模型没人可问（旧界面不会被一个不认识的请求卡住）。回应是 `{ answer }` 或 `{ declined: true }`，错误回应和格式不对的回应按不回答处理；回合中止时发 `question/cancelled`，界面断开时结束等待。回答是普通的 tool 消息，写在日志里（模型可见 ⟺ 已记录）。这些都是协议的增量，`PROTOCOL_VERSION` 不变。组装根只把工具给主 agent；`AppOptions.questioner` 缺省时（无界面模式）每次调用立刻以 `isError` 返回。
 - `session/appended`：每次循环事件之后以及每个请求回应之前，把会话里新追加的事件发出去，顺序和 `seq` 一致，不重不漏。
 - `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
 - `memory/list`、`memory/read`、`memory/write`、`memory/delete`（`src/server/memory.ts`）：界面替用户查看和修改长期记忆，等同于 CLI 的 `/memory`，是用户自己的动作，所以不经过模型的审批。只需要 `initialize`，不需要打开会话；参数只有 `scope`（`user`/`project`）和可选的 `topic`，没有路径，未知字段一律拒绝；读写全部交给 `MemoryStore`（主题名校验、预算、凭据检查、不跟随符号链接都在那里）。`memory/read` 带回内容的 SHA-256 作为 `revision`，写和删可以带 `ifRevision`，对不上就回 `memory_conflict`、不动文件。这些请求不往任何会话日志里写东西，也不改变已打开会话的系统提示：改动只对之后新开的会话生效，而新会话看到的记忆照旧记在它自己的系统消息里（模型可见 ⟺ 已记录不变）。

@@ -168,6 +168,31 @@ describe('flags that restrict a run', () => {
     expect(t.apps[0]?.tools.get('task')).toBeUndefined()
   })
 
+  it('ask_user fails at once in a headless run and tells the model to go on without asking', async () => {
+    const t = real([
+      { toolCalls: [call('q1', 'ask_user', { question: 'Which db?', options: ['pg', 'sqlite'] })] },
+      { text: 'assumed sqlite' },
+    ])
+    expect(await t.run(['-p', 'go', '--json'])).toBe(0)
+    const [result] = toolResults(t.llm)
+    expect(result).toContain(
+      'No user is available to answer questions in this run (headless mode (-p))',
+    )
+    expect(result).toContain('Do not ask again')
+    expect(resultLine(t.out())).toMatchObject({ reason: 'done', text: 'assumed sqlite' })
+  })
+
+  it('--deny-tool ask_user does not offer the tool', async () => {
+    const offered = real([{ text: 'ok' }])
+    expect(await offered.run(['-p', 'go'])).toBe(0)
+    expect(offered.llm.requests[0]?.tools?.map((tool) => tool.name)).toContain('ask_user')
+
+    const t = real([{ text: 'ok' }])
+    expect(await t.run(['-p', 'go', '--deny-tool', 'ask_user'])).toBe(0)
+    expect(t.llm.requests[0]?.tools?.map((tool) => tool.name)).not.toContain('ask_user')
+    expect(t.apps[0]?.tools.get('ask_user')).toBeUndefined()
+  })
+
   it('refuses to run with a --deny-tool that names no tool', async () => {
     const t = real([{ text: 'ok' }])
     expect(await t.run(['-p', 'go', '--deny-tool', 'bsah'])).toBe(2)

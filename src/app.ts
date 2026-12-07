@@ -26,6 +26,7 @@ import type {
   LLMProvider,
   McpServerStatus,
   PermissionEngine,
+  Questioner,
   Session,
   SessionStore,
   TurnResult,
@@ -44,6 +45,7 @@ import {
   type BashToolOptions,
   type SandboxStatus,
 } from './tools/bash/index.ts'
+import { askUserDenied, createAskUserTool } from './tools/ask/index.ts'
 import { createFsTools } from './tools/fs/index.ts'
 
 // The interface layers may import only this file, so what they need of memory is handed on here.
@@ -56,6 +58,8 @@ export {
   revokeNativeSandboxAck,
 } from './tools/bash/index.ts'
 
+export { ASK_USER_TOOL_NAME, createAskUserTool } from './tools/ask/index.ts'
+
 export { splitSkillCommand } from './context/index.ts'
 export type { Skill, SkillExpansion } from './context/index.ts'
 
@@ -63,6 +67,10 @@ export interface AppOptions {
   /** Absolute working directory. */
   cwd: string
   approver: Approver
+  /** Puts the model's `ask_user` questions to the user. Absent: the tool tells the model nobody can be asked. */
+  questioner?: Questioner
+  /** With no `questioner`: the kind of run, named in that error (e.g. `headless mode (-p)`). */
+  noQuestionerReason?: string
   env?: Record<string, string | undefined>
   overrides?: ConfigOverrides
   /** Replaces the configured provider; for tests. */
@@ -203,6 +211,19 @@ export async function createApp(options: AppOptions): Promise<App> {
     const ownsProject = (cwd: string): boolean =>
       samePath(resolvePaths({ cwd, env }).projectStateDir, paths.projectStateDir)
     tools.register(hooks.wrapTool(createMemoryTool(memory, { ownsProject })))
+    // Main agent only: nobody answers a subagent.
+    if (!askUserDenied(config.permissions.rules)) {
+      tools.register(
+        hooks.wrapTool(
+          createAskUserTool({
+            ...(options.questioner !== undefined ? { questioner: options.questioner } : {}),
+            ...(options.noQuestionerReason !== undefined
+              ? { unavailable: options.noQuestionerReason }
+              : {}),
+          }),
+        ),
+      )
+    }
     const permissions: PermissionEngine = await createPermissionEngine({
       config: config.permissions,
       projectRoot: paths.projectRoot,
