@@ -371,7 +371,10 @@ export class BackgroundCommands {
   }
 
   #trim(): void {
-    const ended = [...this.#commands.values()].filter((each) => !each.running)
+    // Oldest end first: the command that ended just now is the one the model has not read yet.
+    const ended = [...this.#commands.values()]
+      .filter((each) => !each.running)
+      .sort((a, b) => (a.endedAt ?? '').localeCompare(b.endedAt ?? ''))
     for (const old of ended.slice(0, Math.max(0, ended.length - this.#limits.maxEnded))) {
       this.#commands.delete(old.id)
     }
