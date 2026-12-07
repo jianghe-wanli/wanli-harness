@@ -184,7 +184,7 @@ src/testing/      测试用内存替身
   - `/proc` 下 uid 0 不需要任何权能就能写的内核接口（`/proc/sys`、`/proc/sysrq-trigger`、`/proc/bus`、`/proc/irq`、`/proc/fs`、`/proc/acpi`、`/proc/scsi`、`/proc/dynamic_debug`、`/proc/latency_stats`、`/proc/mtrr`、`/proc/pressure`）只读挂载。这些文件按属主位放行，丢掉权能挡不住；`/proc/sys/kernel/core_pattern`、`modprobe` 这类设置能让内核在沙箱外以 root 启动程序。向 `/proc/sysrq-trigger` 写一个字符就能让整台机器重启。bubblewrap 自己只在调用者对 `/proc/sys` 写权限检查失败时才遮盖它，root 恰好通过。`/proc/pressure/{cpu,io,memory}` 权限是 0666，任何用户都能写：按内核文档 `Documentation/accounting/psi.rst`，写入 `<some|full> <阈值 us> <窗口 us>` 会在主机内核里注册一个 PSI 触发器（没有 `CAP_SYS_RESOURCE` 时窗口必须是 2 秒的整数倍），触发器随文件描述符关闭而注销。它不能让内核执行程序，但这是主机全局的内核状态，沙箱里的命令没有理由改它，所以同样只读；读取压力数据不受影响。探测时核对存在的每一项都在只读挂载上，不是就拒绝。
   - `off`：不加沙箱。
 - **失败即拒绝**：`mode` 不是 `off` 而沙箱无法启用（未安装、内核禁用用户命名空间、非 Linux）时，每次调用返回错误并说明原因和处理办法，绝不裸跑。已知沙箱不可用时（启动时的 `sandboxStatus` 或上一条命令的探测失败），权限引擎本来要问人的命令不再声明权限请求，直接返回同样的错误，不让人批准一条必然被拒的命令；策略拒绝的命令照旧报拒绝。这样的调用在执行时重新探测：仍不可用就返回原因；已经可用也不运行（没有人批准过），让模型重新调用，下一次照常询问。`sandboxStatus` 用一次真实探测给出状态。
-- v1 不做后台进程和持久 shell。
+- v1 不做持久 shell。后台命令见下面的「tools/bash（后台命令，#124）」。
 - 测试：用真实 bash；沙箱测试验证项目外写入被拒、断网生效、`.wanli` 只读、超时杀进程组。沙箱不可用的环境里跳过沙箱用例，但「失败即拒绝」的路径必须有不依赖 bwrap 的测试。
 
 ### permissions
@@ -385,6 +385,7 @@ src/testing/      测试用内存替身
 - **只读模式下的沙箱**：权限模式是 `read-only`（含计划模式）而 `sandbox.mode` 是 `workspace-write` 时，`openApp` 通过既有的配置覆盖把 `sandbox.mode` 改成 `read-only`，所以 bash 里只有私有 `/tmp` 可写；`wanli serve` 做同样的事，桌面端因此一致。用户把沙箱设成 `off` 时保持 `off`（此时只剩权限引擎这一层）。
 - **`/rewind [n]` 和 `/fork [n]`**：回合按日志里人输入的 user 消息编号（撤销后的告知消息和空回复提醒不算）。`/fork` 调 `sessions.fork` 把当前会话整个复制成新会话并切过去，`/fork n` 只带上第 n 回合之前的事件；不动文件。`/rewind` 不带参数列出回合；`/rewind n` 先对当前会话连续调 `app.undo` 把第 n 回合及其后的回合的文件改动撤销，再像 `/fork n` 一样切到新会话。第 n 回合及其后只要有一个回合没有回合开始的快照，或者快照没有开启，`/rewind n` 就什么都不做并说明原因，提示改用 `/fork n`（只回退对话）。两个命令都不截断也不改写原会话的日志：原会话只会多出撤销追加的 `restore` 事件和告知消息，`/resume` 可以回去。回合进行中不可用。写进 `/help`。
 - **子 agent 显示**：`subagent` 事件缩进显示在所属的 `task` 调用下面：子 agent 的工具调用各一行，文本增量不逐字显示，结束时显示步数。审批提示来自子 agent 时标明是哪个 `task` 调用（按请求里的 `origin`；没有时按正在运行的那个）。几个子 agent 同时运行时它们的行交替出现，换到另一个子 agent 时重新显示它的标题行。`--json` 原样输出 `subagent` 事件。
+- **后台命令（#124）**：`/jobs` 列出模型启动的后台命令及状态，`/jobs stop <id>`、`/jobs stop all` 结束它们；`/status` 在有后台命令时多一行计数；`background: true` 的审批提示写明命令会一直运行到被停止或会话结束；换会话或切换权限模式导致后台命令结束时说明结束了几个。
 - **MCP**：`mcp` 类型的审批提示显示服务器名、工具名和参数（JSON，多行，过长截断并说明），选项与其他类型相同；`/mcp` 先重连没连上的服务器、重新读已连接服务器的工具列表（`app.reconnectMcp()`），再列出每个服务器的状态、工具数和失败原因；启动横幅显示已连接的服务器数。
 - **生命周期**：退出前（正常退出、出错、Ctrl-C）调用 `session.close()` 和 `app.close()`；`/new`、`/resume` 换会话时关闭旧会话。`createApp` 传入 `version`。`session_locked` 错误显示成一句清楚的话（哪个进程占着这个会话）。
 - 测试沿用注入假 `App` 的做法（`src/cli/testkit.test.ts`）。
@@ -414,6 +415,7 @@ src/testing/      测试用内存替身
 - `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
 - `memory/list`、`memory/read`、`memory/write`、`memory/delete`（`src/server/memory.ts`）：界面替用户查看和修改长期记忆，等同于 CLI 的 `/memory`，是用户自己的动作，所以不经过模型的审批。只需要 `initialize`，不需要打开会话；参数只有 `scope`（`user`/`project`）和可选的 `topic`，没有路径，未知字段一律拒绝；读写全部交给 `MemoryStore`（主题名校验、预算、凭据检查、不跟随符号链接都在那里）。`memory/read` 带回内容的 SHA-256 作为 `revision`，写和删可以带 `ifRevision`，对不上就回 `memory_conflict`、不动文件。这些请求不往任何会话日志里写东西，也不改变已打开会话的系统提示：改动只对之后新开的会话生效，而新会话看到的记忆照旧记在它自己的系统消息里（模型可见 ⟺ 已记录不变）。
 - `mcp/reconnect`：用户发起的 MCP 重连（`app.reconnectMcp(server?)`），可指定一个服务器，回重连之后的 `mcp` 状态和 `warnings`。只需要 `initialize`，回合进行中也可以发；服务器仍然连不上不算错误，体现在状态里。桌面端 MCP 列表里失败服务器的「重试」发的就是它，不再重启整个进程。
+- `background/stop`、`background/changed`（#124，增量，不提升协议版本）：`ServerInfo.background` 和 `status/get` 的 `background` 是模型启动的后台命令列表；列表变化时发 `background/changed`（整个列表）；`background/stop {id}` 是用户发起的停止，回 `stopped` 和新列表，只需要 `initialize`，回合进行中也可以发。
 - `skill/list`、`skill/expand`（#105）：界面列出可以当命令运行的 skill（名称、描述、`scope`、`SKILL.md` 路径、参数提示），以及把 `{ name, arguments? }` 展开成一回合的输入 `{ input, skill }`。和 `memory/*` 一样只需要 `initialize`、不需要打开会话，不往任何日志里写东西；`name` 只能是 skill 名（不是路径），未知字段拒绝。界面随后用 `turn/run` 把 `input` 原样发出去，所以模型看到的就是日志里的那条用户消息。这是协议的增量扩展，`PROTOCOL_VERSION` 不变；旧内核回 `unknown_method`，界面就不提供 skill 命令。
 - `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
 - stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
@@ -424,6 +426,18 @@ src/testing/      测试用内存替身
 - 把 bubblewrap 相关代码整理到一个 `SandboxBackend` 接口之后（探测、为一次命令生成启动参数、名字），`createBashTool` 和 `sandboxStatus` 只通过接口使用它。对外行为、导出的工厂签名、错误措辞都不变。后端由平台决定，不加配置项。
 - WSL2：在 WSL 里（`/proc/sys/fs/binfmt_misc/WSLInterop*` 存在或内核版本串含 `microsoft`），沙箱内的命令不得能启动 Windows 程序（`cmd.exe`、`powershell.exe` 经 binfmt 互操作会在沙箱外以用户身份运行）。无论 `sandbox.network` 取何值都要挡住：去掉 `WSL_INTEROP` 等互操作环境变量，遮住 `/run/WSL` 和互操作用的套接字，并在探测时实际验证挡住了；验证不了就让探测失败（fail closed）；`/run/WSL` 存在而项目之外找不到可以试着启动的 Windows 程序（比如没有挂载 Windows 盘）也算验证不了。`/mnt/<盘符>` 下的项目要能正常读写。启动时“Windows 程序启动不了”的检查在不遮盘的挂载布局下进行（其余挂载相同）：盘被遮住后候选程序本身就不存在，那样检查会什么都没试就通过。
 - 非 Linux 平台的探测失败信息要说明：Windows 上请通过桌面应用或在 WSL2 里运行。
+
+### tools/bash（后台命令，#124）
+
+`createBashTools(options, limits?)` 返回 `{ tools, background }`：带 `background` 参数的 `bash`、`bash_output`、`bash_stop`，以及 `src/app.ts` 用的控制对象（状态、停止、按会话中止、关闭、变化通知）。`createBashTool` 不变，没有后台能力；子 agent 用的是它。
+
+- **启动**：`bash {command, background: true}` 不能带 `timeout_ms`。权限请求和前台一样是 `exec`，多一个 `background: true`（审批提示据此说明命令会一直运行）；沙箱探测和包装走同一条路径。探测失败、包装失败、或后端自己执行命令（原生 Windows 的 MXC/PowerShell）时拒绝，不会不受限地运行；MXC 后端下模型看不到 `background` 参数。结果里是命令的 id（`bg-1`）和完整输出的日志文件路径，不等命令结束。
+- **读取**：`bash_output {id, wait_ms?}` 只返回上次读取之后的输出，并说明仍在运行、退出码或被谁停止；`wait_ms`（上限 120 s）等到有新输出、命令结束或回合中止。不带 `id` 列出本会话的命令。输出只通过工具结果到达模型，因此都在会话日志里；harness 不会主动把后台输出塞给模型。
+- **停止**：`bash_stop {id}` 结束整个进程组（SIGTERM，`killGraceMs` 后 SIGKILL）并返回剩余输出。用户也可以停（CLI `/jobs stop`、协议 `background/stop`），模型下次读取时被告知是用户停的、不要自行重启。
+- **归属**：命令属于启动它的会话；别的会话的 id 等同于不存在。`bash_output`、`bash_stop` 不需要权限：它们只触及本会话已经批准启动的命令。
+- **上限**：同时运行 8 个；已结束的保留 16 个供读取；每个命令未读输出在内存里最多 256 000 字符（超出丢中间并说明丢了多少），单次读取不超过 `bash.maxOutputChars`；日志文件不超过前台溢出文件的上限（64 MiB），超出后不再写并说明。
+- **生命周期**：回合被中止（Ctrl-C、`turn/abort`）时结束该会话的后台命令；`app.close()` 结束全部（CLI 的 `/new`、`/resume`、切换权限模式、退出；桌面端关闭或重连会话）。回合正常结束不影响它们。harness 进程退出时还有一个 `exit` 钩子杀掉残留的进程组。不随会话恢复。
+- **网络**：每次 bash 调用有自己的网络命名空间，后台命令也是：之后的前台命令连不到后台命令监听的端口（`sandbox.network: true` 或没有沙箱时可以）。域名白名单代理在命令存活期间保留，结束时关闭。
 
 ### tools/bash（原生 Windows：MXC 后端）
 
@@ -484,6 +498,8 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - 文档：`desktop/README.md` 追加如何本地打包、安装包里有什么。
 
 ## 已知限制
+
+- **后台命令的限制。** 原生 Windows 沙箱（MXC）下不可用；不随会话恢复，换会话、切换权限模式、中止回合都会结束它们；没有 stdin；命令有新输出或退出时模型不会被主动告知，要它自己用 `bash_output` 读。沙箱关闭网络或使用域名白名单时，后台启动的服务只能在它自己那条命令里访问，别的命令和宿主机上的浏览器都连不到。
 
 - **Windows 原生沙箱（MXC）比 WSL2 弱，默认关闭。** 沙箱里的程序能截屏、能清空剪贴板、能按标题探知宿主窗口；MXC 向微软发送必需诊断数据。域名白名单不可用（设置了就是断网）。只在 Windows 11 25H2（ARM64，build 26200.9974）的 GitHub 托管机上实测过，x64 的 Windows 11 没有实测；`windows-latest`（Server 2025）没有进程容器。读取范围是逐路径授权，项目之外的工具链要用 `sandbox.readableRoots` 授权。
 - **记忆不回退、不加密、不去重。** `/undo`、`/rewind` 不还原记忆文件；文件是明文，凭据检查只认常见形状；`write` 是整文件替换，两个会话同时改同一个文件时后写的覆盖先写的（审批里的 diff 以写入前一刻的内容为准）。
