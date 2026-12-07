@@ -13,6 +13,8 @@ export function taskDescription(input: {
   exploreTools: readonly string[]
   /** How many `explore` subagents of one step run at the same time. */
   maxConcurrent?: number
+  /** Whether a `general` subagent can be given a git worktree of its own. */
+  worktrees?: boolean
 }): string {
   const agents = input.agents.map((agent) =>
     agent === 'general'
@@ -24,6 +26,13 @@ export function taskDescription(input: {
       ? [
           '',
           `To run independent investigations at the same time, put several \`task\` calls with \`agent: "explore"\` in one reply and nothing else: up to ${input.maxConcurrent} run at once. With any other call in the same reply they run one after another.`,
+        ]
+      : []
+  const isolated =
+    input.worktrees === true
+      ? [
+          '',
+          'With `worktree: true` a `general` subagent works in a git worktree of its own instead of the workspace. It starts from the workspace as it is now, without ignored files such as installed dependencies and build output, so it may have to install or build before it can run anything. Its changes do not reach the workspace: the result names a branch that holds them and says how to apply it. Only its file tools and commands are kept to the worktree: MCP tools it calls act where they do for you. Use it for changes you want to review before taking them. If no worktree can be made the call fails and nothing runs.',
         ]
       : []
   return [
@@ -40,13 +49,19 @@ export function taskDescription(input: {
     'Agents:',
     ...agents,
     ...together,
+    ...isolated,
     '',
     'A subagent cannot start further subagents. Its permissions and sandbox are the same as yours. The call returns when the subagent is finished. The user does not see the report, so pass on what matters, and check a claim the rest of your work depends on. If the subagent stops early, the result is an error that says why and includes what it had written so far.',
   ].join('\n')
 }
 
 /** Appended to the system prompt of a subagent session. */
-export function subagentInstructions(input: { agent: AgentKind; maxSteps: number }): string {
+export function subagentInstructions(input: {
+  agent: AgentKind
+  maxSteps: number
+  /** Set when the subagent works in a git worktree at `root` instead of the project at `projectRoot`. */
+  worktree?: { root: string; projectRoot: string }
+}): string {
   const lines = [
     'You are running as a subagent. Another agent gave you the task in the next message and is waiting for your report. Where this section and the sections above disagree, this section wins.',
     '- Nobody answers questions: neither the other agent nor the user reads your messages while you work. When something is unclear, choose the most reasonable reading, continue, and state the assumption in your report.',
@@ -57,6 +72,11 @@ export function subagentInstructions(input: { agent: AgentKind; maxSteps: number
   if (input.agent === 'explore') {
     lines.push(
       '- You can only read and search. If the task needs a file changed or a command run, say so in the report instead of trying.',
+    )
+  }
+  if (input.worktree !== undefined) {
+    lines.push(
+      `- You work in a git worktree at ${input.worktree.root}: a copy of the project at ${input.worktree.projectRoot}, without ignored files such as installed dependencies and build output. Work only in the worktree. Where the task names a path under ${input.worktree.projectRoot}, use the same path under the worktree. Tools whose names start with mcp__ run outside the worktree and may act on the project itself; use them only when the task needs them. Do not commit: your file changes are collected when you finish and handed to the other agent as a branch. Files that git ignores are not collected and are lost; put anything you must hand over in a file git does not ignore, or in the report. In the report, give paths relative to the worktree.`,
     )
   }
   lines.push(

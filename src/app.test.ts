@@ -1,9 +1,9 @@
 import { removeTempDir } from './testing/temp.ts'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp, currentTodos, TODO_NOTE_HEAD, type AppOptions } from './app.ts'
@@ -22,7 +22,7 @@ beforeEach(async () => {
   project = join(root, 'project')
   await mkdir(join(root, 'home'), { recursive: true })
   await mkdir(project)
-  execFileSync('git', ['init', '-q', project])
+  execFileSync('git', ['init', '-q', '-b', 'main', project])
   env = { WANLI_HOME: join(root, 'home'), PATH: process.env.PATH }
 })
 
@@ -824,6 +824,366 @@ describe('long-term memory', () => {
     expect(String(llm.requests[1]?.messages[0]?.content)).not.toContain('PROJECT-NOTE')
     expect(JSON.stringify(llm.requests[2]?.messages)).toContain('Unknown tool \\"memory\\"')
     expect(readFileSync(join(projectMemoryDir(), 'MEMORY.md'), 'utf8')).toBe('- PROJECT-NOTE\n')
+    await session.close()
+    await app.close()
+  })
+})
+
+describe('a subagent in a git worktree', () => {
+  const git = (args: string[]): string =>
+    execFileSync('git', args, {
+      cwd: project,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        TEMP: process.env.TEMP,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_AUTHOR_NAME: 't',
+        GIT_AUTHOR_EMAIL: 't@localhost',
+        GIT_COMMITTER_NAME: 't',
+        GIT_COMMITTER_EMAIL: 't@localhost',
+      },
+    })
+
+  const commit = async (): Promise<void> => {
+    await writeFile(join(project, 'a.txt'), 'before\n')
+    git(['add', '-A'])
+    git(['commit', '-q', '-m', 'first'])
+  }
+
+  const task = (prompt: string): ScriptedStep => ({
+    toolCalls: [
+      {
+        id: 't1',
+        name: 'task',
+        arguments: JSON.stringify({ description: 'change a file', prompt, worktree: true }),
+      },
+    ],
+  })
+
+  const toolResults = (llm: ScriptedLLM, request: number): string[] =>
+    (llm.requests[request]?.messages ?? [])
+      .filter((message) => message.role === 'tool')
+      .map((message) => String(message.content))
+
+  it('keeps file tools in the worktree and hands the changes back as a branch', async () => {
+    await commit()
+    const llm = new ScriptedLLM([
+      task('change a.txt'),
+      {
+        toolCalls: [
+          {
+            id: 'c1',
+            name: 'write',
+            arguments: JSON.stringify({ path: 'new.txt', content: 'from the subagent\n' }),
+          },
+          {
+            id: 'c2',
+            name: 'write',
+            arguments: JSON.stringify({ path: join(project, 'leak.txt'), content: 'leak\n' }),
+          },
+        ],
+      },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    // In `yolo` a write inside the project needs no approval; the workspace is outside the subagent's project.
+    const [made, leaked] = toolResults(llm, 2)
+    expect(made).not.toMatch(/denied/i)
+    expect(leaked).toMatch(/denied/i)
+    expect(existsSync(join(project, 'new.txt'))).toBe(false)
+    expect(existsSync(join(project, 'leak.txt'))).toBe(false)
+    expect(git(['status', '--porcelain'])).toBe('')
+
+    const result = toolResults(llm, 3)[0] as string
+    const branch = /`(wanli\/task-[0-9a-f]{8})`/.exec(result)?.[1] as string
+    expect(result).toContain('child done')
+    expect(git(['show', '--stat', '--format=', branch])).toContain('new.txt')
+    expect(String(llm.requests[1]?.messages[0]?.content)).toContain(join(root, 'home-worktrees'))
+    expect(git(['worktree', 'list']).trim().split('\n')).toHaveLength(1)
+    await session.close()
+    await app.close()
+  })
+
+  it('gives the subagent the tools of a subagent in the workspace, none of them for the main agent only', async () => {
+    await commit()
+    const plain: ScriptedStep = {
+      toolCalls: [
+        { id: 't2', name: 'task', arguments: JSON.stringify({ description: 'd', prompt: 'p' }) },
+      ],
+    }
+    const llm = new ScriptedLLM([
+      task('look around'),
+      { text: 'child done' },
+      plain,
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    const tools = (index: number) => llm.requests[index]?.tools ?? []
+    const names = (index: number) => tools(index).map((tool) => tool.name)
+    expect(names(0)).toEqual(expect.arrayContaining(['task', 'memory', 'ask_user', 'todo']))
+    expect(names(1)).toContain('bash')
+    expect([...names(1)].sort()).toEqual([...names(3)].sort())
+    for (const name of ['task', 'memory', 'ask_user', 'todo', 'bash_output', 'bash_stop']) {
+      expect(names(1)).not.toContain(name)
+    }
+    const bash = tools(1).find((tool) => tool.name === 'bash')
+    expect(Object.keys(bash?.parameters.properties as object)).not.toContain('background')
+    await session.close()
+    await app.close()
+  })
+
+  it('refuses when the project is not a git repository', async () => {
+    await rm(join(project, '.git'), { recursive: true })
+    const llm = new ScriptedLLM([task('change a.txt'), { text: 'done' }])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    expect(toolResults(llm, 1)[0]).toContain('was not started')
+    expect(llm.requests).toHaveLength(2)
+    await session.close()
+    await app.close()
+  })
+
+  it.each([
+    ['plain', 'deny'],
+    ['linked', 'deny'],
+    ['plain', 'ask'],
+  ] as const)(
+    'applies a rule that names a file of the project to its copy in the worktree (%s directory, %s)',
+    async (kind, action) => {
+      if (kind === 'linked') {
+        if (process.platform === 'win32') return
+        await mkdir(join(root, 'elsewhere'))
+        await symlink(join(root, 'elsewhere'), join(root, 'home-worktrees'))
+      }
+      await commit()
+      await writeFile(
+        join(root, 'home', 'config.yaml'),
+        JSON.stringify({
+          permissions: {
+            rules: [{ action, kind: 'read', match: join(realpathSync.native(project), 'a.txt') }],
+          },
+        }),
+      )
+      const llm = new ScriptedLLM([
+        task('read a.txt'),
+        { toolCalls: [{ id: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt' }) }] },
+        { text: 'child done' },
+        { text: 'done' },
+      ])
+      const app = await createApp({ ...options([]), llm })
+      const session = await app.newSession()
+      await app.run(session, 'delegate')
+
+      expect(toolResults(llm, 2)[0]).toMatch(/denied/i)
+      expect(toolResults(llm, 2)[0]).not.toContain('before')
+      await session.close()
+      await app.close()
+    },
+  )
+
+  it('applies a rule that names a file of the project to its copy in another worktree', async () => {
+    await commit()
+    await writeFile(
+      join(root, 'home', 'config.yaml'),
+      JSON.stringify({
+        permissions: {
+          rules: [
+            { action: 'deny', kind: 'read', match: join(realpathSync.native(project), 'a.txt') },
+          ],
+        },
+      }),
+    )
+    const llm = new ScriptedLLM([
+      task('read a.txt'),
+      async (request) => {
+        // What a subagent that runs at the same time, or one that was killed, has: a worktree beside this one.
+        const system = String(request.messages[0]?.content)
+        const own = system.slice(system.indexOf(join(root, 'home-worktrees'))).split(/[\s`'"]/)[0]
+        const other = join(dirname(own as string), '0badf00d')
+        await mkdir(other)
+        await writeFile(join(other, 'a.txt'), 'before\n')
+        return {
+          toolCalls: [
+            { id: 'c1', name: 'read', arguments: JSON.stringify({ path: join(other, 'a.txt') }) },
+            {
+              id: 'c2',
+              name: 'bash',
+              arguments: JSON.stringify({ command: `cat ${join(other, 'a.txt')}` }),
+            },
+          ],
+        }
+      },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    const results = toolResults(llm, 2)
+    expect(results).toHaveLength(2)
+    for (const result of results) {
+      expect(result).toMatch(/denied/i)
+      expect(result).not.toContain('before')
+    }
+    await session.close()
+    await app.close()
+  })
+
+  it('keeps an approval remembered for a worktree out of the answers of the workspace', async () => {
+    await commit()
+    const command = { command: 'touch made.txt' }
+    const llm = new ScriptedLLM([
+      task('say hello'),
+      { toolCalls: [{ id: 'c1', name: 'bash', arguments: JSON.stringify(command) }] },
+      { text: 'child done' },
+      task('say hello again'),
+      { toolCalls: [{ id: 'c2', name: 'bash', arguments: JSON.stringify(command) }] },
+      { text: 'child done' },
+      { toolCalls: [{ id: 'c3', name: 'bash', arguments: JSON.stringify(command) }] },
+      { text: 'done' },
+    ])
+    const approver = staticApprover({ decision: 'allow', remember: 'project' })
+    const app = await createApp({
+      ...options([]),
+      overrides: { permissions: { mode: 'default' }, sandbox: { mode: 'off' } },
+      approver,
+      llm,
+    })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    // Once for the two worktrees, and again in the workspace.
+    expect(approver.asked).toMatchObject([
+      { kind: 'exec', command: 'touch made.txt' },
+      { kind: 'exec', command: 'touch made.txt' },
+    ])
+    expect(JSON.stringify(approver.asked[0])).toContain('home-worktrees')
+    expect(JSON.stringify(approver.asked[1])).not.toContain('home-worktrees')
+    await session.close()
+    await app.close()
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'tells hooks that the worktree is the project',
+    async () => {
+      await commit()
+      const marker = join(root, 'hook-root')
+      await writeFile(
+        join(root, 'home', 'config.yaml'),
+        JSON.stringify({
+          hooks: {
+            PreToolUse: [
+              { command: `printf %s "$WANLI_PROJECT_ROOT" > '${marker}'`, tools: ['write'] },
+            ],
+          },
+        }),
+      )
+      const llm = new ScriptedLLM([
+        task('write a file'),
+        {
+          toolCalls: [
+            { id: 'c1', name: 'write', arguments: JSON.stringify({ path: 'n.txt', content: 'n' }) },
+          ],
+        },
+        { text: 'child done' },
+        { text: 'done' },
+      ])
+      const app = await createApp({ ...options([]), llm })
+      const session = await app.newSession()
+      await app.run(session, 'delegate')
+
+      const seen = await readFile(marker, 'utf8')
+      expect(seen).toContain(join(root, 'home-worktrees'))
+      await session.close()
+      await app.close()
+    },
+  )
+
+  it('keeps the git directory closed when a writable root holds the project', async (test) => {
+    await commit()
+    const made = join(project, '.git', 'made-by-subagent')
+    const llm = new ScriptedLLM([
+      task('run commands'),
+      {
+        toolCalls: [
+          { id: 'c1', name: 'bash', arguments: JSON.stringify({ command: `echo x > '${made}'` }) },
+        ],
+      },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({
+      ...options([]),
+      overrides: {
+        permissions: { mode: 'yolo' },
+        sandbox: { mode: 'workspace-write', writableRoots: [project] },
+      },
+      llm,
+    })
+    if (!(await app.sandboxStatus()).active) {
+      await app.close()
+      test.skip()
+      return
+    }
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    expect(toolResults(llm, 2)[0]).toContain('Exit code: 1')
+    expect(existsSync(made)).toBe(false)
+    await session.close()
+    await app.close()
+  })
+
+  it('confines sandboxed commands to the worktree', async (test) => {
+    await commit()
+    const bash = (id: string, command: string) => ({
+      id,
+      name: 'bash',
+      arguments: JSON.stringify({ command }),
+    })
+    const llm = new ScriptedLLM([
+      task('run commands'),
+      { toolCalls: [bash('c1', 'echo inside > made.txt && git status --short')] },
+      { toolCalls: [bash('c2', `echo leak > '${join(project, 'leak.txt')}'`)] },
+      { toolCalls: [bash('c3', 'git add -A && git commit -q -m x')] },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({
+      ...options([]),
+      overrides: { permissions: { mode: 'yolo' }, sandbox: { mode: 'workspace-write' } },
+      llm,
+    })
+    if (!(await app.sandboxStatus()).active) {
+      await app.close()
+      test.skip()
+      return
+    }
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    expect(toolResults(llm, 2)[0]).toContain('made.txt')
+    // The project's git directory can be read but not written: the subagent cannot commit.
+    expect(toolResults(llm, 4)[2]).toContain('Exit code: 128')
+    expect(existsSync(join(project, 'leak.txt'))).toBe(false)
+    expect(existsSync(join(project, 'made.txt'))).toBe(false)
+    expect(git(['log', '--format=%s', 'main']).trim()).toBe('first')
+    const result = toolResults(llm, 5)[0] as string
+    const branch = /`(wanli\/task-[0-9a-f]{8})`/.exec(result)?.[1] as string
+    expect(git(['show', '--stat', '--format=', branch])).toContain('made.txt')
     await session.close()
     await app.close()
   })
