@@ -109,6 +109,55 @@ describe('undo', () => {
     await app.close()
   })
 
+  /** A model that reads `a.txt` and overwrites it with `content`. */
+  const rewriteTo = (content: string): ScriptedStep[] => [
+    { toolCalls: [{ id: 'call-1', name: 'read', arguments: JSON.stringify({ path: 'a.txt' }) }] },
+    {
+      toolCalls: [
+        { id: 'call-2', name: 'write', arguments: JSON.stringify({ path: 'a.txt', content }) },
+      ],
+    },
+    { text: 'done' },
+  ]
+
+  it('keeps what somebody changed in the same file after the turn', async () => {
+    await writeFile(join(project, 'a.txt'), 'one\ntwo\nthree\nfour\n')
+    const app = await createApp(options(rewriteTo('one\nTURN\nthree\nfour\n')))
+    const session = await app.newSession()
+    await app.run(session, 'change a.txt')
+    await writeFile(join(project, 'a.txt'), 'one\nTURN\nthree\nfour\nlater\n')
+
+    expect(await app.undo(session)).toEqual({ files: ['a.txt'] })
+
+    expect(await readFile(join(project, 'a.txt'), 'utf8')).toBe('one\ntwo\nthree\nfour\nlater\n')
+    expect(session.messages().at(-1)?.content).toContain('since then were kept')
+    await session.close()
+    await app.close()
+  })
+
+  it('refuses, changing and logging nothing, when a later change does not merge', async () => {
+    await writeFile(join(project, 'a.txt'), 'one\ntwo\nthree\n')
+    const app = await createApp(options(rewriteTo('one\nTURN\nthree\n')))
+    const session = await app.newSession()
+    await app.run(session, 'change a.txt')
+    await writeFile(join(project, 'a.txt'), 'one\nLATER\nthree\n')
+    const logged = session.events().length
+
+    await expect(app.undo(session)).rejects.toMatchObject({
+      code: 'checkpoint_failed',
+      message: expect.stringContaining('a.txt'),
+    })
+
+    expect(await readFile(join(project, 'a.txt'), 'utf8')).toBe('one\nLATER\nthree\n')
+    expect(session.events()).toHaveLength(logged)
+    // The turn can still be undone once the file is as the turn left it.
+    await writeFile(join(project, 'a.txt'), 'one\nTURN\nthree\n')
+    expect(await app.undo(session)).toEqual({ files: ['a.txt'] })
+    expect(await readFile(join(project, 'a.txt'), 'utf8')).toBe('one\ntwo\nthree\n')
+    await session.close()
+    await app.close()
+  })
+
   it('changes nothing when another writer holds the session', async () => {
     await writeFile(join(project, 'a.txt'), 'before\n')
     const app = await createApp(options(rewriteFile))

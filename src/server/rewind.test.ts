@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -276,6 +276,100 @@ describe('session/fork with the real app', () => {
   // The write tool only overwrites a file the model has read.
   const read = (id: string, path: string): ScriptedStep => ({
     toolCalls: [{ id, name: 'read', arguments: JSON.stringify({ path }) }],
+  })
+
+  /** A real app on a project where `a.txt` is rewritten by each of two turns. */
+  const twoRewrites = async (root: string) => {
+    const project = join(root, 'project')
+    await mkdir(join(root, 'home'))
+    await mkdir(project)
+    execFileSync('git', ['init', '-q', project])
+    await writeFile(join(project, 'a.txt'), '1\n2\n3\n4\n5\n6\n7\n')
+    const llm = new ScriptedLLM([
+      read('r1', 'a.txt'),
+      write('c1', 'a.txt', 'FIRST\n2\n3\n4\n5\n6\n7\n'),
+      { text: 'first done' },
+      read('r2', 'a.txt'),
+      write('c2', 'a.txt', 'FIRST\n2\n3\n4\n5\n6\nSECOND\n'),
+      { text: 'second done' },
+    ])
+    const env = { WANLI_HOME: join(root, 'home'), PATH: process.env.PATH }
+    const world: FakeWorld = {
+      ...fakeWorld(),
+      createApp: (options) =>
+        createApp({
+          ...options,
+          env,
+          llm,
+          overrides: { permissions: { mode: 'yolo' }, sandbox: { mode: 'off' } },
+        }),
+    }
+    const server = startServer(world, [], project)
+    await server.request('initialize', { protocolVersion: 1, client: { name: 't', version: '0' } })
+    const opened = (await server.request('session/open', {})) as {
+      session: { meta: { id: string } }
+    }
+    for (const input of ['first', 'second']) await server.request('turn/run', { input })
+    const logPath = join(root, 'home', 'sessions', `${opened.session.meta.id}.jsonl`)
+    const events = async (): Promise<SessionEvent[]> =>
+      (await readFile(logPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .slice(1)
+        .map((line) => JSON.parse(line) as SessionEvent)
+    const sessions = async (): Promise<number> =>
+      (await readdir(join(root, 'home', 'sessions'))).filter((name) => name.endsWith('.jsonl'))
+        .length
+    return { server, file: join(project, 'a.txt'), events, sessions }
+  }
+
+  it('keeps what a person changed in a file the rewound turns also changed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wanli-rewind-'))
+    try {
+      const { server, file, events } = await twoRewrites(root)
+      await writeFile(file, 'FIRST\n2\n3\nmine\n5\n6\nSECOND\n')
+      const first = turnPoints(await events())[0]
+      if (first === undefined) throw new Error('no turn in the log')
+
+      const result = (await server.request('session/fork', {
+        uptoSeq: first.cut,
+        restoreFiles: true,
+      })) as { files: string[] }
+
+      expect(result.files).toEqual(['a.txt'])
+      expect(await readFile(file, 'utf8')).toBe('1\n2\n3\nmine\n5\n6\n7\n')
+      server.disconnect()
+      await server.exit
+    } finally {
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    }
+  })
+
+  it('stops a rewind at a turn whose changes do not merge, and makes no session', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wanli-rewind-'))
+    try {
+      const { server, file, events, sessions } = await twoRewrites(root)
+      // Clashes with what the first turn wrote, not with the second.
+      await writeFile(file, 'MINE\n2\n3\n4\n5\n6\nSECOND\n')
+      const first = turnPoints(await events())[0]
+      if (first === undefined) throw new Error('no turn in the log')
+
+      const error = await server.failure('session/fork', { uptoSeq: first.cut, restoreFiles: true })
+
+      expect(error.code).toBe('checkpoint_failed')
+      expect(error.message).toContain('a.txt')
+      // The second turn was undone, as `session/undo` would; the first was refused whole.
+      expect(await readFile(file, 'utf8')).toBe('MINE\n2\n3\n4\n5\n6\n7\n')
+      expect((await events()).filter((event) => event.type === 'restore')).toHaveLength(1)
+      expect(await sessions()).toBe(1)
+      const undo = await server.failure('session/undo', {})
+      expect(undo.code).toBe('checkpoint_failed')
+      expect(await readFile(file, 'utf8')).toBe('MINE\n2\n3\n4\n5\n6\n7\n')
+      server.disconnect()
+      await server.exit
+    } finally {
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    }
   })
 
   it('rewinds files and conversation, and the first session log only grows', async () => {
