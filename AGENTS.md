@@ -7,7 +7,7 @@ wanli-harness is a small-kernel agent harness. Read [docs/architecture.md](docs/
 ```
 src/core/         kernel contracts, loop, config, projection (contract-owned)
 src/app.ts        composition root: the only place modules are wired together
-src/llm/          OpenAI-compatible provider
+src/llm/          model providers: OpenAI-compatible, Anthropic, Gemini
 src/tools/fs/     read, write, edit, grep, glob
 src/tools/bash/   bash tool and sandbox
 src/permissions/  allow/ask/deny engine and hard floors
@@ -18,7 +18,7 @@ src/subagent/     task tool (subagents)
 src/mcp/          MCP client and tools
 src/memory/       long-term memory: plain-file store and the memory tool
 src/cli/          interactive and headless CLI
-src/server/       `wanli serve`: the protocol service interface processes drive
+src/server/       `wanli serve`: the protocol service interface processes drive; `wanli acp` (src/server/acp)
 src/testing/      in-memory fakes for tests (not shipped)
 desktop/          the desktop app, a separate npm package (see desktop/README.md)
 ```

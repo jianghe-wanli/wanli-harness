@@ -10,6 +10,7 @@ import {
 import { HarnessError } from './core/errors.ts'
 import {
   loadConfig,
+  PROVIDER_API_DEFAULTS,
   resolvePaths,
   type Config,
   type ConfigOverrides,
@@ -142,19 +143,26 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   const llm = options.llm ?? createProvider({ config: config.provider, env })
+  // Every built-in key variable, not only the active one: a key left set for another provider stays out of commands too.
+  const hiddenEnv = [
+    ...new Set([
+      config.provider.apiKeyEnv,
+      ...Object.values(PROVIDER_API_DEFAULTS).map((defaults) => defaults.apiKeyEnv),
+    ]),
+  ]
   const bashOptions: BashToolOptions = {
     bash: config.bash,
     sandbox: config.sandbox,
     projectRoot: paths.projectRoot,
     home: paths.home,
     env,
-    hiddenEnv: [config.provider.apiKeyEnv],
+    hiddenEnv,
   }
   let background: BackgroundControl | undefined
   const mcp = await connectMcp({
     config: config.mcp,
     env,
-    hiddenEnv: [config.provider.apiKeyEnv],
+    hiddenEnv,
     cwd: paths.projectRoot,
     client: { name: 'wanli-harness', version: options.version ?? '0.0.0' },
   })
@@ -183,7 +191,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     const hooks = createHooks({
       config: config.hooks,
       env,
-      hiddenEnv: [config.provider.apiKeyEnv],
+      hiddenEnv,
       projectRoot: paths.projectRoot,
     })
     const sharedTools = [

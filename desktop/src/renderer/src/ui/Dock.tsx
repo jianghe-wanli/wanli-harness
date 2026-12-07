@@ -438,6 +438,7 @@ function Ask(props: { approval: Approval; waiting: number; live: Live }) {
       if (
         e.isComposing ||
         store.state.settingsOpen ||
+        store.state.pricingOpen ||
         store.state.searchOpen ||
         store.state.memory ||
         store.state.undoConfirm ||

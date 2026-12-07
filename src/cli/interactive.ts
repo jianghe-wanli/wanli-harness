@@ -40,6 +40,7 @@ import {
   formatUsage,
   usageDetail,
 } from './usage.ts'
+import { exportCommand } from './export.ts'
 import { memoryCommand } from './memory.ts'
 import { BUILTIN_COMMANDS, completeSlash, parseSlash, skillHelpLines } from './skills.ts'
 
@@ -57,6 +58,7 @@ const COMMANDS_HELP = [
   '/mcp           MCP servers: reconnect the failed ones, read the tool lists again, then show state and tools',
   '/jobs          background commands the model started (/jobs stop <id> or /jobs stop all ends them)',
   '/memory        long-term memory: what is remembered (/memory show, add, edit, rm, clear change it)',
+  '/export        write this session as Markdown to <WANLI_HOME>/exports/<session-id>.md',
   '/<skill> [args] run a skill as a command: its SKILL.md becomes your message (Tab completes names)',
   '/exit          quit (also Ctrl-D, or Ctrl-C twice when idle)',
   'Ctrl-C         interrupt the running turn',
@@ -608,6 +610,9 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
           env: runtime.env,
           terminal,
         })
+        return false
+      case '/export':
+        exportCommand(arg, app, session, (text) => out.line(visible(text)))
         return false
       case '/compact': {
         const current = session

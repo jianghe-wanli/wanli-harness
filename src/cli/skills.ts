@@ -15,6 +15,7 @@ export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
   'mcp',
   'jobs',
   'memory',
+  'export',
   'exit',
   'quit',
 ])

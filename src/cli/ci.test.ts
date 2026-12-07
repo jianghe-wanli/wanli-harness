@@ -190,7 +190,7 @@ describe('flags that restrict a run', () => {
       currency: 'USD',
       usage: { inputTokens: 20, outputTokens: 10 },
     })
-    expect(t.err()).toContain('cost limit reached')
+    expect(t.err()).toContain('of --max-cost 15; stopping]')
     // The call the limit cut short says so; nobody interrupted it.
     expect(t.out()).toContain('Stopped because the --max-cost limit was reached before')
     expect(t.out()).not.toContain('Interrupted by the user')
@@ -211,6 +211,19 @@ describe('flags that restrict a run', () => {
     const t = real([{ text: 'answer' }], PRICED)
     expect(await t.run(['-p', 'go', '--max-cost', '5'])).toBe(0)
     expect(t.out()).toBe('answer\n')
+    // The limit did not stop anything, and the line about it does not say it did.
+    expect(t.err()).toContain('cost limit reached: ')
+    expect(t.err()).toContain('of --max-cost 5, by the final reply; the run completed]')
+    expect(t.err()).not.toContain('stopping')
+  })
+
+  it('says it is stopping when an empty reply reaches --max-cost and would have been retried', async () => {
+    const t = real([{ text: '' }, { text: 'never' }], PRICED)
+    expect(await t.run(['-p', 'go', '--json', '--max-cost', '5'])).toBe(3)
+    expect(t.llm.requests).toHaveLength(1)
+    expect(resultLine(t.out())).toMatchObject({ reason: 'cost_budget' })
+    expect(t.err()).toContain('of --max-cost 5; stopping]')
+    expect(t.err()).not.toContain('the run completed')
   })
 
   it('refuses --max-cost when no price is configured', async () => {
