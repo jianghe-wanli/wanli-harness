@@ -440,6 +440,10 @@ function asInProject(
     }
     return undefined
   }
+  // The requests a person allowed and had remembered in this run. The project engine is not told of them,
+  // so that an answer given for the worktree allows nothing in the workspace; only the very same request
+  // is spared its question, since any other may hold a part the person never saw.
+  const allowed = new Set<string>()
   return {
     evaluate(request, approved) {
       const verdict = scoped.evaluate(request, approved)
@@ -449,11 +453,13 @@ function asInProject(
         mirrored,
         approved?.map((given) => inProject(given) ?? given),
       )
-      // A person's remembered answer for the worktree settles what the project engine would only ask about.
-      if (there.decision === 'ask' && verdict.answered === true) return verdict
+      if (there.decision === 'ask' && allowed.has(JSON.stringify(request))) return verdict
       return STRICTNESS[there.decision] > STRICTNESS[verdict.decision] ? there : verdict
     },
-    remember: (request, decision, scope) => scoped.remember(request, decision, scope),
+    async remember(request, decision, scope) {
+      await scoped.remember(request, decision, scope)
+      if (decision === 'allow') allowed.add(JSON.stringify(request))
+    },
   }
 }
 

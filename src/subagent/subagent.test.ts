@@ -1191,12 +1191,18 @@ describe('a subagent in a git worktree', () => {
     expect(existsSync(join(base, 'worktrees'))).toBe(false)
   })
 
-  it('does not ask again for what a person answered for the worktree', async () => {
+  it('does not ask again for the request a person answered for the worktree, and asks for any other', async () => {
     const asking = new StaticPermissions('ask')
     const asked: unknown[] = []
-    const answered = new Set<string>()
+    let remembered = false
+    const commands = ['npm test', 'npm test', 'npm test && rm -rf out']
     const h = isolated(
-      [{ toolCalls: [call('bash')] }, { toolCalls: [call('bash')] }, { text: 'Ran twice.' }],
+      [
+        { toolCalls: [call('bash')] },
+        { toolCalls: [call('bash')] },
+        { toolCalls: [call('bash')] },
+        { text: 'Ran them.' },
+      ],
       {
         permissions: asking,
         approver: {
@@ -1205,33 +1211,39 @@ describe('a subagent in a git worktree', () => {
             return { decision: 'allow', remember: 'session' }
           },
         },
-        scope: () => ({
-          tools: new ToolRegistry([
-            fakeTool('bash', {
-              requests: (ctx) => [
-                { kind: 'exec', tool: 'bash', command: 'npm test', cwd: ctx.cwd },
-              ],
-            }),
-          ]),
-          permissions: {
-            evaluate: (request) =>
-              request.kind === 'exec' && answered.has(request.command)
-                ? { decision: 'allow', reason: 'remembered', answered: true }
-                : { decision: 'ask', reason: 'default' },
-            async remember(request) {
-              if (request.kind === 'exec') answered.add(request.command)
+        scope: () => {
+          const bash = fakeTool('bash', {
+            requests: (ctx) => [
+              {
+                kind: 'exec',
+                tool: 'bash',
+                command: commands[bash.contexts.length] ?? 'none',
+                cwd: ctx.cwd,
+              },
+            ],
+          })
+          return {
+            tools: new ToolRegistry([bash]),
+            permissions: {
+              // As the real engine: a command with one remembered part counts as answered.
+              evaluate: () =>
+                remembered
+                  ? { decision: 'allow', reason: 'remembered', answered: true }
+                  : { decision: 'ask', reason: 'default' },
+              async remember() {
+                remembered = true
+              },
             },
-          },
-          createContext: () => ({ ...noContext }),
-        }),
+            createContext: () => ({ ...noContext }),
+          }
+        },
       },
     )
 
     const result = await h.run(WORK)
 
-    expect(result.content).toContain('Ran twice.')
-    expect(asked).toHaveLength(1)
-    expect(asking.evaluated.every((request) => request.kind === 'exec')).toBe(true)
+    expect(result.content).toContain('Ran them.')
+    expect(asked).toHaveLength(2)
     expect(asking.remembered).toEqual([])
   })
 
