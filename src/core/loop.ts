@@ -223,7 +223,12 @@ export async function runTurn(
     text = response.message.content
     await session.append({ type: 'message', message: response.message })
     await session.append({ type: 'usage', usage: response.usage, model: deps.llm.model })
-    emit({ type: 'assistant_message', message: response.message, usage: response.usage })
+    emit({
+      type: 'assistant_message',
+      message: response.message,
+      usage: response.usage,
+      model: deps.llm.model,
+    })
 
     const calls = response.message.toolCalls ?? []
     if (calls.length === 0) {

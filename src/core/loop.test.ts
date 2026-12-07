@@ -70,6 +70,15 @@ describe('runTurn', () => {
     ])
   })
 
+  it('names the model that made a reply in its event', async () => {
+    const { run, events } = setup([{ text: 'hello' }])
+    await run('hi')
+
+    expect(events.find((event) => event.type === 'assistant_message')).toMatchObject({
+      model: 'scripted-model',
+    })
+  })
+
   it('executes tool calls and feeds results back to the model', async () => {
     const { run, llm, session } = setup([
       { toolCalls: [call('c1', 'echo', { text: 'a' }), call('c2', 'echo', { text: 'b' })] },

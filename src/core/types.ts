@@ -578,7 +578,8 @@ export type TurnEndReason = 'done' | 'length' | 'max_steps' | 'token_budget' | '
 export type AgentEvent =
   | { type: 'text_delta'; text: string }
   | { type: 'reasoning_delta'; text: string }
-  | { type: 'assistant_message'; message: AssistantMessage; usage: Usage }
+  /** `model` is the model that made the reply; a nested run may use another one than the run around it. */
+  | { type: 'assistant_message'; message: AssistantMessage; usage: Usage; model?: string }
   | { type: 'tool_start'; call: ToolCall }
   | {
       type: 'tool_end'
