@@ -27,6 +27,20 @@ provider:
   model: some-model
 ```
 
+也可以直接用 Anthropic 或 Gemini 的原生接口（只能写在用户级配置里）：
+
+```yaml
+provider:
+  api: anthropic # openai（默认）| anthropic | gemini
+  model: 模型名
+  thinking: medium # 可选：off，或接口接受的思考强度；不写用模型默认
+  # thinkingBudgetTokens: 8000 # 可选：按预算计的模型用这个
+```
+
+不写 `baseUrl` 和 `apiKeyEnv` 时，`anthropic` 用官方地址和 `ANTHROPIC_API_KEY`，`gemini` 用官方地址和 `GEMINI_API_KEY`。
+
+`apiKeyEnv` 指定的变量，以及 `DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 这三个内置变量（不管当前用哪种接口），都不会传给 bash 命令、MCP 服务和钩子，模型发起的命令读不到密钥。代价是你在 harness 里运行的脚本也读不到这几个变量；MCP 服务需要时在它的 `env` 配置里显式写出。
+
 ```sh
 export MY_API_KEY=...
 cd 你的项目
@@ -36,6 +50,22 @@ wanli -c             # 接着这个目录最近的会话继续
 ```
 
 默认模式下写文件和执行命令需要你批准（`-p` 下无人可问，这类请求会被拒绝，用 `--mode` 调整），bash 在沙箱里运行且不能联网（可以[只放行指定的域名](#让沙箱里的命令访问指定的网站)）；`wanli --help` 列出权限模式和其他选项。
+
+### 在编辑器里用（ACP）
+
+`wanli acp` 把 wanli 作为 [Agent Client Protocol](https://agentclientprotocol.com)（v1）的 agent 跑在标准输入输出上，Zed 等支持 ACP 的编辑器可以直接驱动它。以 Zed 为例，在 `settings.json` 里加：
+
+```json
+{
+  "agent_servers": {
+    "wanli": { "command": "wanli", "args": ["acp"] }
+  }
+}
+```
+
+- 支持：新建、列出、加载（回放历史）、恢复、关闭会话；提示词（文本、文件链接、内嵌的文本资源）；流式输出正文和思考；工具调用及结果（`edit` 带差异）；审批（允许一次 / 本会话始终允许 / 本项目始终允许 / 拒绝）；取消；把技能作为斜杠命令。
+- 参数同 `wanli serve`：`--model`、`--base-url`、`--api-key-env`、`--mode`、`--sandbox`、`--windows-sandbox`。权限模式、沙箱、项目配置的行为与 CLI 完全一样；审批没有得到明确的“允许”一律按拒绝处理。
+- 不做：编辑器传来的 MCP 服务器不会被启动（MCP 只取自用户级配置）；不使用编辑器的 `fs/*`、`terminal/*`；不支持图片和音频；不能在编辑器里切换权限模式或模型；ACP v2（预览）。
 
 ### 在 CI 里运行
 
@@ -49,7 +79,7 @@ wanli -c             # 接着这个目录最近的会话继续
 | `--max-cost <金额>`     | 本次运行的费用（含子 agent 和压缩）达到这个数就停止；只用于 `-p`，需要配置 `pricing` |
 | `--deny-tool <名字>`    | 拒绝这个工具的所有调用，可重复；任何模式、允许规则都不能放行。名字不存在时拒绝运行   |
 
-限额在一次模型请求结束后检查，所以实际用量可能比限额多出最后一次请求（压缩和子 agent 内部的压缩在完成后才计入）。子 agent 有自己的回合 token 限额，`--max-turn-tokens` 同样收紧它，但它的用量在 `task` 返回后才计入主回合。`ask` 在 `-p` 下无人可答，一律拒绝。
+限额在一次模型请求结束后检查，所以实际用量可能比限额多出最后一次请求（压缩和子 agent 内部的压缩在完成后才计入）。只是最后一条回复让费用超过 `--max-cost` 时，运行已经完成，退出码仍是 0，stderr 里的提示写「the run completed」而不是「stopping」。子 agent 有自己的回合 token 限额，`--max-turn-tokens` 同样收紧它，但它的用量在 `task` 返回后才计入主回合。`ask` 在 `-p` 下无人可答，一律拒绝。
 
 `--json` 的最后一行：
 
@@ -82,6 +112,7 @@ wanli -c             # 接着这个目录最近的会话继续
 
 交互模式里 `/plan` 进入计划模式（只读，模型先调查并给出计划），`/go` 批准计划并回到原来的权限模式执行；`/undo` 撤销上一回合对文件的改动（只动文件，对话不变；被 `.gitignore` 忽略的文件不在其内；这之后你或别的回合对同一个文件的修改会合并保留，合并不了就拒绝撤销、什么都不改），`/rewind n` 回到第 n 回合之前（恢复文件，并在一个新会话里从那里继续对话；原会话的记录不变，`/resume` 可以回去），`/fork [n]` 只分叉对话、不动文件，`/status` 显示本会话的 token 用量，`/mcp` 显示 MCP 服务器状态。
 
+导出会话：交互模式里 `/export` 把当前会话写成 Markdown，放在 `~/.wanli/exports/<会话 id>.md`（目录 0700、文件 0600，不在仓库里；不接受路径参数）。`wanli export <会话 id>` 把同样的内容打印到标准输出，要存到别处自己重定向：`wanli export <id> > session.md`。内容有用户和助手的消息、工具调用及其结果、上下文压缩和撤销的位置；不含系统提示；消息里的图片和 HTML 按文字显示，打开导出文件不会联网。导出不启动 MCP 服务，也不需要模型密钥。导出文件里有会话里出现过的一切（文件内容、命令输出），分享前自己检查。
 长期记忆：跨会话保留的笔记，是 `~/.wanli` 下的纯 Markdown 文件（用户级 `~/.wanli/memory/`，项目级 `~/.wanli/projects/<项目>/memory/`，都不在仓库里）。新会话开始时把 `MEMORY.md` 和主题列表放进系统提示，并注明它们只是背景、不是指令，也不能授予任何权限。模型用 `memory` 工具写或删记忆时每次都要你批准（审批里显示 diff；只读和计划模式下直接拒绝，无头模式下没人可问也是拒绝；「本项目始终允许」不覆盖用户级记忆）。你自己用 `/memory` 查看，`/memory show`、`/memory add [--user] <文字>`、`/memory edit`、`/memory rm <主题>`、`/memory clear [--user]` 修改；改动对新会话生效。不要往里放密钥。桌面端在侧栏的「记忆」里查看、编辑和删除同样的文件，模型要写记忆时在对话里弹出审批。
 
 Skill 命令：`~/.wanli/skills/<名字>/SKILL.md`（用户级）和项目里 `.wanli/skills/`、`.agents/skills/` 下的 skill 都可以直接敲 `/名字 [参数]` 运行，`/help` 会列出它们，Tab 补全名字；`wanli -p "/名字 参数"` 也行。运行一个 skill 就是把它的 `SKILL.md` 正文作为你的这条消息发给模型（正文里的 `$ARGUMENTS` 换成参数），权限、沙箱和审批跟平时一样；项目里的 skill 是仓库内容，不比别的仓库文件更可信，它不能执行命令，也不能顶替 `/undo` 这样的内置命令。frontmatter 里可以写 `argument-hint: "[环境]"`，或者 `user-invocable: false` 让它不出现在命令里。桌面端在输入框里敲 `/` 可以看到同样的 skill（新建会话的页面上还没有连接，不显示列表，但直接敲 `/名字` 照样运行）。
@@ -94,6 +125,8 @@ pricing: # 每百万 token 的价格；不填就只显示 token 数
   cachedInputPerMillion: 0.03
   outputPerMillion: 2.5
   currency: USD
+  models: # 可选：某个模型自己的价格，没列出的模型用上面三项
+    some-model: { inputPerMillion: 1, cachedInputPerMillion: 0.1, outputPerMillion: 4 }
 mcp:
   servers:
     files: # stdio 服务器；在沙箱里运行：项目只读、只能写自己的数据目录（$WANLI_MCP_DATA）、默认断网

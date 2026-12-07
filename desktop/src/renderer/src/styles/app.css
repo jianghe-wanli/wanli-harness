@@ -1342,6 +1342,38 @@ html.mock .shade {
   flex: none;
 }
 
+.dlg.prices {
+  width: 620px;
+}
+.prices-grid,
+.prices-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr)) 26px;
+  gap: 6px;
+  align-items: center;
+}
+.prices-row {
+  grid-column: 1 / -1;
+}
+.prices-grid i {
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--text3);
+}
+.prices-grid b {
+  font-weight: 500;
+  font-size: 12.5px;
+  color: var(--text2);
+}
+.fld input.bad {
+  border-color: var(--red);
+}
+.dlg-note code {
+  font: 11px var(--mono);
+  user-select: text;
+  word-break: break-all;
+}
+
 /* long-term memory */
 .dlg.mem {
   width: 900px;

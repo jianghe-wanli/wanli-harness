@@ -47,6 +47,42 @@ describe('loadConfig', () => {
     expect(config.provider.baseUrl).toBe(DEFAULT_CONFIG.provider.baseUrl)
   })
 
+  it('moves the address and key variable to the chosen API unless the user names them', () => {
+    const chosen = workspace({ user: 'provider:\n  api: anthropic\n  model: claude-x\n' })
+    const anthropic = loadConfig({ cwd: chosen.project, env: chosen.env }).config.provider
+    expect(anthropic).toMatchObject({
+      api: 'anthropic',
+      baseUrl: 'https://api.anthropic.com',
+      apiKeyEnv: 'ANTHROPIC_API_KEY',
+    })
+
+    const named = workspace({
+      user: 'provider:\n  api: gemini\n  baseUrl: https://proxy.example/v1beta\n  thinking: low\n',
+    })
+    const gemini = loadConfig({ cwd: named.project, env: named.env }).config.provider
+    expect(gemini).toMatchObject({
+      api: 'gemini',
+      baseUrl: 'https://proxy.example/v1beta',
+      apiKeyEnv: 'GEMINI_API_KEY',
+      thinking: 'low',
+    })
+  })
+
+  it('takes the provider API and thinking settings from the user file only', () => {
+    const { project, env } = workspace({
+      project: 'provider:\n  api: gemini\n  thinking: high\n  thinkingBudgetTokens: 9\n',
+    })
+    const { config, warnings } = loadConfig({ cwd: project, env })
+
+    expect(config.provider).toEqual(DEFAULT_CONFIG.provider)
+    expect(warnings).toHaveLength(3)
+
+    const bad = workspace({ user: 'provider:\n  api: bedrock\n' })
+    expect(() => loadConfig({ cwd: bad.project, env: bad.env })).toThrow(
+      /provider\.api must be one of/,
+    )
+  })
+
   it('ignores project settings that would weaken safety', () => {
     const { project, env } = workspace({
       project: [
@@ -332,6 +368,37 @@ describe('loadConfig', () => {
     expect(config.pricing.inputPerMillion).toBe(0)
     expect(config.checkpoints.enabled).toBe(true)
     expect(warnings).toHaveLength(4)
+  })
+
+  it('reads prices by model from the user file and never from the project file', () => {
+    const { project, env } = workspace({
+      user: [
+        'pricing:',
+        '  inputPerMillion: 2',
+        '  models:',
+        '    big: { inputPerMillion: 10, outputPerMillion: 40 }',
+      ].join('\n'),
+      project: 'pricing: { models: { big: { inputPerMillion: 0.001 }, other: {} } }',
+    })
+    const { config, warnings } = loadConfig({ cwd: project, env })
+
+    expect(config.pricing.inputPerMillion).toBe(2)
+    expect(config.pricing.models).toEqual({
+      big: { inputPerMillion: 10, cachedInputPerMillion: 0, outputPerMillion: 40 },
+    })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toMatch(/pricing\.models: ignored/)
+  })
+
+  it('rejects model prices that are not numbers from 0 or have unknown fields', () => {
+    const load = (user: string) => {
+      const { project, env } = workspace({ user })
+      return () => loadConfig({ cwd: project, env })
+    }
+    expect(load('pricing: { models: { m: { inputPerMillion: -1 } } }')).toThrow(/0 or more/)
+    expect(load('pricing: { models: { m: { inputPerMillion: "1" } } }')).toThrow(/number/)
+    expect(load('pricing: { models: { m: { currency: EUR } } }')).toThrow(/unknown key/)
+    expect(load('pricing: { models: [] }')).toThrow(/pricing\.models/)
   })
 
   it('reads hooks from the user file and never from the project file', () => {

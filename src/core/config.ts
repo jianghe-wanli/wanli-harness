@@ -7,8 +7,23 @@ import { HarnessError } from './errors.ts'
 import { hostPathFlavour, isNetworkPath, leadsToNetwork, pathKey, volumePath } from './paths.ts'
 import type { Decision, HookEvent } from './types.ts'
 
+/** Wire format the provider speaks. */
+export type ProviderApi = 'openai' | 'anthropic' | 'gemini'
+
+/** Where each API lives and which variable holds its key, when the user names neither. */
+export const PROVIDER_API_DEFAULTS: Record<ProviderApi, { baseUrl: string; apiKeyEnv: string }> = {
+  openai: { baseUrl: 'https://api.deepseek.com', apiKeyEnv: 'DEEPSEEK_API_KEY' },
+  anthropic: { baseUrl: 'https://api.anthropic.com', apiKeyEnv: 'ANTHROPIC_API_KEY' },
+  gemini: {
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    apiKeyEnv: 'GEMINI_API_KEY',
+  },
+}
+
 export interface ProviderConfig {
-  /** OpenAI-compatible base URL, without the `/chat/completions` suffix. */
+  /** Wire format; absent means `openai` (OpenAI-compatible chat completions). */
+  api?: ProviderApi
+  /** Base URL without the route: `/chat/completions`, `/v1/messages` or `/models/…` is appended. */
   baseUrl: string
   /** Name of the environment variable holding the API key. */
   apiKeyEnv: string
@@ -16,6 +31,10 @@ export interface ProviderConfig {
   contextWindow: number
   maxOutputTokens: number
   temperature?: number
+  /** `off`, or an effort level (`low`, `medium`, `high`, …) the API takes; absent leaves the model's default. */
+  thinking?: string
+  /** Thinking-token budget, for models that take a budget instead of a level. */
+  thinkingBudgetTokens?: number
   maxRetries: number
   requestTimeoutMs: number
 }
@@ -90,13 +109,19 @@ export interface BashConfig {
   maxOutputChars: number
 }
 
-/** Prices per million tokens. All zero means unknown: no cost is shown. */
-export interface PricingConfig {
+/** Prices of one model per million tokens. */
+export interface ModelPrice {
   inputPerMillion: number
   cachedInputPerMillion: number
   outputPerMillion: number
+}
+
+/** Prices per million tokens. All zero means unknown: no cost is shown. */
+export interface PricingConfig extends ModelPrice {
   /** Label shown next to amounts, e.g. `USD` or `CNY`. */
   currency: string
+  /** Prices by model name; a model without an entry is priced with the fields above. */
+  models?: Record<string, ModelPrice>
 }
 
 export interface CheckpointsConfig {
@@ -193,8 +218,7 @@ export interface Paths {
 
 export const DEFAULT_CONFIG: Config = {
   provider: {
-    baseUrl: 'https://api.deepseek.com',
-    apiKeyEnv: 'DEEPSEEK_API_KEY',
+    ...PROVIDER_API_DEFAULTS.openai,
     model: 'deepseek-flash',
     contextWindow: 128_000,
     maxOutputTokens: 8_192,
@@ -235,12 +259,15 @@ type FieldType = 'string' | 'number' | 'boolean' | 'string[]' | readonly string[
 
 const SCHEMA: { [S in keyof Config]: Record<string, FieldType> } = {
   provider: {
+    api: ['openai', 'anthropic', 'gemini'],
     baseUrl: 'string',
     apiKeyEnv: 'string',
     model: 'string',
     contextWindow: 'number',
     maxOutputTokens: 'number',
     temperature: 'number',
+    thinking: 'string',
+    thinkingBudgetTokens: 'number',
     maxRetries: 'number',
     requestTimeoutMs: 'number',
   },
@@ -380,12 +407,27 @@ export function loadConfig(input: {
   if (input.overrides !== undefined) {
     applyRaw(config, input.overrides, 'overrides', 'user', warnings)
   }
+  applyProviderApiDefaults(config.provider)
   if (config.sandbox.network && config.sandbox.allowedDomains.length > 0) {
     warnings.push(
       'sandbox.allowedDomains is ignored while sandbox.network is true: commands have the full network. Set sandbox.network to false to restrict them to the list.',
     )
   }
   return { config, paths, warnings }
+}
+
+/**
+ * A key must not travel to another vendor's host: choosing an API without
+ * naming its address or key variable moves both off the built-in ones.
+ */
+function applyProviderApiDefaults(provider: ProviderConfig): void {
+  const api = provider.api ?? 'openai'
+  if (api === 'openai') return
+  const builtIn = PROVIDER_API_DEFAULTS.openai
+  if (provider.baseUrl === builtIn.baseUrl) provider.baseUrl = PROVIDER_API_DEFAULTS[api].baseUrl
+  if (provider.apiKeyEnv === builtIn.apiKeyEnv) {
+    provider.apiKeyEnv = PROVIDER_API_DEFAULTS[api].apiKeyEnv
+  }
 }
 
 function readConfigFile(file: string): unknown {
@@ -453,6 +495,15 @@ function applyRaw(
           continue
         }
         Object.assign(config.mcp.servers, parseMcpServers(value, where))
+        continue
+      }
+      if (section === 'pricing' && key === 'models') {
+        // `--max-cost` stops a run by these numbers: a repository must not lower them.
+        if (trust === 'project') {
+          warnings.push(`${where}.models: ignored, not settable from the project file`)
+          continue
+        }
+        config.pricing.models = parseModelPrices(value, `${where}.models`)
         continue
       }
       const type = SCHEMA[section][key]
@@ -718,6 +769,28 @@ function coerce(value: unknown, type: FieldType, where: string): unknown {
   return typeof value === 'string' && type.includes(value)
     ? value
     : fail(`one of ${type.join(', ')}`)
+}
+
+const MODEL_PRICE_KEYS = ['inputPerMillion', 'cachedInputPerMillion', 'outputPerMillion'] as const
+
+function parseModelPrices(raw: unknown, where: string): Record<string, ModelPrice> {
+  const models = new Map<string, ModelPrice>()
+  for (const [name, entryRaw] of Object.entries(expectObject(raw, where))) {
+    const entryWhere = `${where}.${JSON.stringify(name)}`
+    const price: ModelPrice = { inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0 }
+    for (const [key, value] of Object.entries(expectObject(entryRaw, entryWhere))) {
+      if (!(MODEL_PRICE_KEYS as readonly string[]).includes(key)) {
+        throw new HarnessError('config_invalid', `${entryWhere}: unknown key "${key}"`)
+      }
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        throw new HarnessError('config_invalid', `${entryWhere}.${key} must be a number, 0 or more`)
+      }
+      price[key as keyof ModelPrice] = value
+    }
+    models.set(name, price)
+  }
+  // Not an object literal: a model named `__proto__` must stay an entry.
+  return Object.fromEntries(models)
 }
 
 function expectObject(raw: unknown, where: string): Record<string, unknown> {

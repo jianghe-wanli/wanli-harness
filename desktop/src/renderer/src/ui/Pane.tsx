@@ -331,6 +331,12 @@ function UsageSection(props: { live: Live }) {
         <span>费用</span>
         <b>{usage.cost === undefined ? '未配置单价' : formatCost(usage.cost, usage.currency)}</b>
       </div>
+      <div className="kv">
+        <span />
+        <button type="button" className="lnk" onClick={() => void store.openPricing()}>
+          {usage.cost === undefined ? '设置单价' : '修改单价'}
+        </button>
+      </div>
       <div className="kv" style={{ marginTop: 6 }}>
         <span>上下文</span>
         <b>

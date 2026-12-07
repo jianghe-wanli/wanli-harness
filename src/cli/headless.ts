@@ -144,13 +144,19 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
     const current = session
     /** Cost of subagent requests not in the log yet, by the `task` call they run in. */
     const unlogged = new Map<string, number>()
+    /** Prints the line about the cost limit, held back until it is known whether the limit stopped the run. */
+    let costNotice: ((stopped: boolean) => void) | undefined
+    const noticeCost = (stopped: boolean): void => {
+      costNotice?.(stopped)
+      costNotice = undefined
+    }
     const checkCost = (event: AgentEvent): void => {
       // What an interrupted run still logs did not stop it.
       if (options.maxCost === undefined || overBudget || controller.signal.aborted) return
       if (event.type === 'subagent') {
         const inner = innermost(event)
         if (inner.type !== 'assistant_message') return
-        const cost = (unlogged.get(event.call.id) ?? 0) + (costOf(inner.usage, pricing) ?? 0)
+        const cost = (unlogged.get(event.call.id) ?? 0) + (costOf(inner.usage, pricing, model) ?? 0)
         unlogged.set(event.call.id, cost)
       } else if (event.type === 'tool_end') {
         unlogged.delete(event.call.id)
@@ -162,11 +168,19 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
       // Sums of decimal prices fall a rounding error short of the amount they add up to.
       if (spent < options.maxCost * (1 - 1e-9)) return
       overBudget = true
-      err.line(
-        style.yellow(
-          `[cost limit reached: ${formatCost(spent, pricing) ?? spent} of --max-cost ${options.maxCost}; stopping]`,
-        ),
-      )
+      const reached = `cost limit reached: ${formatCost(spent, pricing) ?? spent} of --max-cost ${options.maxCost}`
+      costNotice = (stopped) =>
+        err.line(
+          style.yellow(
+            stopped
+              ? `[${reached}; stopping]`
+              : `[${reached}, by the final reply; the run completed]`,
+          ),
+        )
+      // A reply without tool calls usually ends the turn: how it ends decides what the line says.
+      const last =
+        event.type === 'assistant_message' && (event.message.toolCalls ?? []).length === 0
+      if (!last) noticeCost(true)
       controller.abort(new RunLimitError('the --max-cost limit was reached'))
     }
 
@@ -174,6 +188,7 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
     const onEvent = (event: AgentEvent): void => {
       if (options.json) stdout.write(`${JSON.stringify(event)}\n`)
       // The run stopped itself: nobody interrupted it, and the cost line already says why.
+      if (event.type === 'turn_end') noticeCost(event.reason === 'aborted')
       if (!(overBudget && event.type === 'turn_end' && event.reason === 'aborted')) render(event)
       checkCost(event)
     }
@@ -206,6 +221,7 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
     try {
       turn = await app.run(session, input, { signal: controller.signal, onEvent })
     } catch (error) {
+      noticeCost(true)
       summary()
       throw error
     }

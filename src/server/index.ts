@@ -23,7 +23,7 @@ const SIGNALS: readonly ServeSignal[] = ['SIGINT', 'SIGTERM', 'SIGHUP']
 /** After a real run, how long stray handles may keep the process alive before it is ended. */
 const EXIT_DEADLINE_MS = 5_000
 
-function onProcessSignal(handler: (signal: ServeSignal) => void): () => void {
+export function onProcessSignal(handler: (signal: ServeSignal) => void): () => void {
   const listeners = SIGNALS.map((signal) => {
     const listener = (): void => handler(signal)
     process.on(signal, listener)
@@ -34,7 +34,7 @@ function onProcessSignal(handler: (signal: ServeSignal) => void): () => void {
   }
 }
 
-function readVersion(): string {
+export function readVersion(): string {
   try {
     const raw: unknown = JSON.parse(
       readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),

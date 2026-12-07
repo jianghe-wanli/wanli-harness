@@ -47,6 +47,7 @@ export function createRedactor(apiKey: string): (text: string) => string {
       .replaceAll(apiKey, '[redacted]')
       .replace(/(bearer\s+)[^\s"',]+/gi, '$1[redacted]')
       .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '[redacted]')
+      .replace(/\bAIza[A-Za-z0-9_-]{16,}/g, '[redacted]')
 }
 
 const MAX_DETAIL_CHARS = 500
@@ -57,9 +58,30 @@ function clip(text: string): string {
   return flat.length > MAX_DETAIL_CHARS ? `${flat.slice(0, MAX_DETAIL_CHARS)}…` : flat
 }
 
-function parseErrorBody(body: string): { message: string; code: string } {
+interface ErrorBody {
+  message: string
+  code: string
+  /** Wait a Google `RetryInfo` detail asks for. */
+  retryAfterMs?: number
+}
+
+/** `"34s"` or `"1.5s"`, the form of `google.rpc.RetryInfo.retryDelay`. */
+function parseRetryDelay(details: unknown): number | undefined {
+  if (!Array.isArray(details)) return undefined
+  for (const detail of details) {
+    if (typeof detail !== 'object' || detail === null) continue
+    const delay = (detail as Record<string, unknown>).retryDelay
+    const match = typeof delay === 'string' ? /^(\d+(?:\.\d+)?)s$/.exec(delay.trim()) : null
+    if (match) return Number(match[1]) * 1000
+  }
+  return undefined
+}
+
+function parseErrorBody(body: string): ErrorBody {
   try {
-    const parsed: unknown = JSON.parse(body)
+    let parsed: unknown = JSON.parse(body)
+    // Gemini wraps the error of a streaming request in an array.
+    if (Array.isArray(parsed)) parsed = parsed[0]
     if (typeof parsed === 'object' && parsed !== null) {
       const root = parsed as Record<string, unknown>
       const error = root.error
@@ -69,13 +91,19 @@ function parseErrorBody(body: string): { message: string; code: string } {
         unknown
       >
       const message = typeof source.message === 'string' ? source.message : ''
+      // OpenAI: `code` or `type`; Anthropic: `type`; Google: numeric `code` and a `status` name.
       const code =
-        typeof source.code === 'string'
-          ? source.code
-          : typeof source.type === 'string'
-            ? source.type
-            : ''
-      if (message !== '' || code !== '') return { message: message || code, code }
+        [source.code, source.type, source.status].find(
+          (value): value is string => typeof value === 'string' && value !== '',
+        ) ?? ''
+      if (message !== '' || code !== '') {
+        const retryAfterMs = parseRetryDelay(source.details)
+        return {
+          message: message || code,
+          code,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        }
+      }
     }
   } catch {
     // Not JSON: fall through and report the raw text.
@@ -97,24 +125,33 @@ export interface FailureContext {
   apiKeyEnv: string
 }
 
+/** Statuses worth another attempt when the server does not say otherwise. */
+function isTransient(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500
+}
+
 export function httpFailure(
   ctx: FailureContext,
   status: number,
   body: string,
-  retryAfter: string | null,
+  headers: Headers,
 ): HarnessError {
-  const { message, code } = parseErrorBody(body)
+  const { message, code, retryAfterMs } = parseErrorBody(body)
   const detail = clip(ctx.redact(message)) || 'no error details'
   if (isContextOverflow(status, code, message)) {
     return new ContextOverflowError(`The request exceeds the model context window: ${detail}`)
   }
   let text = `Model request failed (HTTP ${status}): ${detail}`
-  if (status === 401 || status === 403) text += ` Check the API key in ${ctx.apiKeyEnv}.`
-  const transient = status === 408 || status === 429 || status >= 500
+  if (status === 401 || status === 403 || /api[ _-]?key/i.test(message)) {
+    text += ` Check the API key in ${ctx.apiKeyEnv}.`
+  }
+  // Anthropic says outright whether another attempt can help.
+  const advice = headers.get('x-should-retry')
+  const transient = advice === 'true' || (advice !== 'false' && isTransient(status))
   if (transient && code !== 'insufficient_quota') {
     return new RetryableProviderError(text, {
       status,
-      retryAfterMs: parseRetryAfter(retryAfter, Date.now()),
+      retryAfterMs: parseRetryAfter(headers.get('retry-after'), Date.now()) ?? retryAfterMs,
     })
   }
   return new ProviderError(text, { status })

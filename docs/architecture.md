@@ -64,7 +64,7 @@ src/testing/      测试用内存替身
 计时与中止的约定：
 
 - `tool_end.durationMs` 只算 `tool.execute` 的时间，不含等人审批；没有执行的调用（被拒绝、参数无效、已中止）为 0。
-- 模型请求在流式输出途中被中止时，provider 抛 `RequestAbortedError`，带上到那时为止的用量：服务端已经报过用量就用它，否则按已发送和已收到的文本估算（`estimated: true`）。循环把它记成一条 usage 事件（`aborted: true`，估算的再带 `estimated: true`），计入回合用量和费用；这类事件不用于判断是否压缩（回复没有进入对话）。压缩器的摘要请求被中止时，由压缩器自己记一条 `source: 'compaction'` 的同类事件。响应头到达之前就中止的请求没有用量可记。
+- 模型请求在流式输出途中被中止时，provider 抛 `RequestAbortedError`，带上到那时为止的用量：服务端已经报过用量就用它，否则按已发送和已收到的文本估算（`estimated: true`；中日韩文字每字算 1 个 token，其余每 4 个字符算 1 个）。循环把它记成一条 usage 事件（`aborted: true`，估算的再带 `estimated: true`），计入回合用量和费用；这类事件不用于判断是否压缩（回复没有进入对话）。压缩器的摘要请求被中止时，由压缩器自己记一条 `source: 'compaction'` 的同类事件。响应头到达之前就中止的请求没有用量可记。
 - 中止信号的 `reason` 是 `RunLimitError` 时（无界面模式的 `--max-cost`），被打断的工具调用的结果写「Stopped because the --max-cost limit was reached …」，否则写「Interrupted by the user …」（`stoppedBy(signal)`）。
 
 快照：给了 `checkpointer` 时，回合开始前（user 消息之前）`save` 一次，追加带 `turnStart` 的 `checkpoint` 事件。工具调用真正开始执行之前（权限已经放行之后）再 `save` 一次，事件带 `beforeTools: true`；这一批执行完、或者中途要停下来等人审批之前 `save` 一次，带 `beforeTools: false`。id 没变也照记：撤销靠这些事件确定工具是在哪几段时间里运行的，模型作答和等人审批的时间不算在内。没有执行的调用（被拒绝、参数不合法、被打断）不产生快照。`save` 失败不影响回合。
@@ -91,9 +91,9 @@ src/testing/      测试用内存替身
 
 加载顺序：内置默认 ← `~/.wanli/config.yaml`（用户级，可信）← `<项目根>/.wanli/config.yaml`（项目级，不可信）← 命令行覆盖。
 
-项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`（`subagents.maxConcurrent` 只有用户级文件能设置），以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
+项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`（`provider.api`、`thinking`、`thinkingBudgetTokens`、地址和密钥变量名都不行）、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`（`subagents.maxConcurrent` 只有用户级文件能设置），以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
 
-其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用）、`checkpoints.enabled`、`subagents`、`mcp.servers`（只有用户级文件能配置，项目级文件里的整节被忽略并给出警告；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`；stdio 服务器另有 `sandbox`：`enabled`（默认 true，false 表示信任该服务器、不受限运行）、`projectWritable`、`network`、`allowedDomains`、`writableRoots`、`readableRoots`，默认全部关闭，见 mcp 一节）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
+其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用；`pricing.models` 按模型名给出各自的价格，没列出的模型用顶层三项；只有用户级文件能配置，`wanli pricing show|set --json` 读写用户级文件的这一节，桌面应用的“模型单价”设置通过它保存）、`checkpoints.enabled`、`subagents`、`mcp.servers`（只有用户级文件能配置，项目级文件里的整节被忽略并给出警告；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`；stdio 服务器另有 `sandbox`：`enabled`（默认 true，false 表示信任该服务器、不受限运行）、`projectWritable`、`network`、`allowedDomains`、`writableRoots`、`readableRoots`，默认全部关闭，见 mcp 一节）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
 
 路径（`Paths`）：`home` = `$WANLI_HOME` 或 `~/.wanli`；`projectRoot` = 最近的含 `.git` 的祖先目录，否则 cwd；`projectStateDir` = `<home>/projects/<哈希>`；`sessionsDir` = `<home>/sessions`。
 
@@ -103,17 +103,43 @@ src/testing/      测试用内存替身
 
 ### llm
 
-`createProvider(options): LLMProvider` —— OpenAI 兼容的 `/chat/completions`。
+`createProvider(options): LLMProvider` —— 按 `provider.api` 选线路格式：`openai`（默认，OpenAI 兼容的 `/chat/completions`）、`anthropic`（Messages API）、`gemini`（`generateContent`）。重试、超时、中止、SSE 解码和密钥脱敏是共用的一层（`transport.ts`），三种格式只各自提供请求体和流的组装；下面先写共用和 OpenAI 兼容的部分，另两种见本节末尾。
 
 - 始终流式请求（`stream: true`，并请求 usage）；`max_tokens` 取请求的 `maxOutputTokens`，没有给就用 `provider.maxOutputTokens`（provider 把它作为 `maxOutputTokens` 暴露给调用方）；按 `index` 组装工具调用增量；缺失的工具调用 id 自行生成。
-- 消息映射：`toolCalls` ↔ `tool_calls`，`toolCallId` ↔ `tool_call_id`。`reasoning`（如 DeepSeek 的 `reasoning_content`）要采集并经 `onDelta` 发出；是否回传给模型按目标接口的现行文档决定，不改内核类型。带工具调用或带文本的 assistant 消息回传 `reasoning_content`；既无文本也无工具调用的 assistant 消息不回传（有的网关对这种消息返回 HTTP 400）。
-- 用量：`inputTokens` 为含缓存的提示 token 总数；`cachedInputTokens` 兼容 OpenAI（`prompt_tokens_details.cached_tokens`）和 DeepSeek（`prompt_cache_hit_tokens`）两种字段。流里没有 usage 时用 `estimateTokens` 估算。
+- 消息映射：`toolCalls` ↔ `tool_calls`，`toolCallId` ↔ `tool_call_id`。`reasoning`（如 DeepSeek 的 `reasoning_content`）要采集并经 `onDelta` 发出；是否回传给模型按目标接口的现行文档决定，不改内核类型。带工具调用或带文本的 assistant 消息回传 `reasoning_content`；既无文本也无工具调用的 assistant 消息不回传（有的网关对这种消息返回 HTTP 400）。 OpenAI 兼容接口不读 `AssistantMessage.providerData`。
+- 用量：`inputTokens` 为含缓存的提示 token 总数；`cachedInputTokens` 兼容 OpenAI（`prompt_tokens_details.cached_tokens`）和 DeepSeek（`prompt_cache_hit_tokens`）两种字段。流里没有 usage 时自己估算：中日韩文字（汉字、假名、谚文、全角标点）每字 1 个 token，其余每 4 个字符 1 个，每条消息另加 4 个；没有中日韩文字时与内核的 `estimateTokens` 结果相同。
 - 重试：网络错误、408、429、5xx，指数退避加抖动，遵守 `Retry-After`，最多 `maxRetries` 次。只在尚未发出任何增量时重试；已发出增量后中断则抛 `ProviderError`（`retryable: true`）。
 - 上下文溢出（错误码或错误信息可识别时）抛 `ContextOverflowError`；其他失败抛 `ProviderError`，带 HTTP 状态码，错误信息里不得包含 API key。
 - API key 从 `env[config.apiKeyEnv]` 读取；缺失时在第一次 `chat()` 抛 `HarnessError('missing_api_key')`，说明要设置哪个环境变量。
+- 组装根把四个变量名作为 `hiddenEnv` 交给 bash 工具、MCP stdio 服务和钩子：`config.provider.apiKeyEnv`，加上三种接口的内置变量 `DEEPSEEK_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`，不管当前用的是哪种接口。换了接口之后，环境里留着的另一家的密钥同样进不了模型发起的命令。代价：在 harness 里运行的用户自己的脚本、MCP 服务和钩子也读不到这几个变量；需要其中某个密钥的 MCP 服务在它的 `env` 配置里显式给出，脚本则从别的变量名或文件取。
 - `requestTimeoutMs` 与调用方的 `signal` 合并；中止后立即 reject。
 - `finishReason` 归一到 `stop | tool_calls | length | content_filter`。
 - 测试：注入 `fetch`，用构造的 SSE 流覆盖分片边界、工具调用拼接、重试、溢出、中止。不访问真实网络。
+
+`provider.api`、`provider.thinking`、`provider.thinkingBudgetTokens` 只有用户级文件能设置。选了 `anthropic` 或 `gemini` 而没有写 `baseUrl` / `apiKeyEnv` 时，两者换成该接口的默认值（`https://api.anthropic.com` + `ANTHROPIC_API_KEY`，`https://generativelanguage.googleapis.com/v1beta` + `GEMINI_API_KEY`），密钥不会发到别家的地址。`thinking` 是 `off` 或接口接受的强度名（原样小写后传给接口），不写就用模型默认；`thinkingBudgetTokens` 给按预算计的模型用。
+
+Anthropic（`anthropic.ts`）：
+
+- `POST {baseUrl}/v1/messages`（`baseUrl` 已以 `/v1` 结尾时不再重复），密钥放 `x-api-key` 头，`anthropic-version: 2023-06-01`。
+- 开头的 system 消息进顶层 `system`；工具调用 ↔ `tool_use`，工具结果 ↔ user 消息里的 `tool_result`（`isError` ↔ `is_error`）；相邻同角色消息合并；工具调用 id 里接口不接受的字符换成 `_`。
+- 提示缓存：system 的最后一块和最后一条消息的最后一块带 `cache_control: ephemeral`（5 分钟）。
+- thinking：`thinking: <强度>` → `thinking: {type: adaptive, display: summarized}` + `output_config.effort`；`thinkingBudgetTokens` → `{type: enabled, budget_tokens}`，预算压到本次 `max_tokens` 以下，不足 1024 时这次请求不带 thinking；`off` → `{type: disabled}`。开了 thinking 时不发 `temperature`。thinking 摘要作为 `reasoning` 增量发出并记入 `AssistantMessage.reasoning`。
+- 带工具调用的回合里的 thinking 块（含签名和 `redacted_thinking`）必须原样回传。provider 把这一回合的块序列（thinking、文本、`tool_use` 的 id）以 JSON 文本记在 `AssistantMessage.providerData` 里，随消息写进会话日志；回传时从消息上读，只在它与消息的文本和工具调用一致时使用（逐字段重建，日志里多出来的字段不进请求）。恢复会话后回传的内容与当时相同。没有这个字段的消息（旧会话、别的 provider 留下的历史、被改写过的消息）不带 thinking 回传。
+- 用量：`inputTokens` = `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`，`cachedInputTokens` = `cache_read_input_tokens`。写缓存的 token 按普通输入计价（`Usage` 没有对应字段），费用会略低于账单。
+- `stop_reason`：`max_tokens` / `model_context_window_exceeded` → `length`，`refusal` → `content_filter`，有工具调用 → `tool_calls`，其余 → `stop`。
+- 错误：响应头 `x-should-retry` 优先于状态码；529 按 5xx 重试；流里的 `error` 事件在还没有发出增量时重试。
+
+Gemini（`gemini.ts`）：
+
+- `POST {baseUrl}/models/{model}:streamGenerateContent?alt=sse`，密钥放 `x-goog-api-key` 头，不进 URL。
+- 开头的 system 消息进 `systemInstruction`；工具声明用 `parametersJsonSchema`；工具调用 ↔ `functionCall`，工具结果 ↔ `functionResponse`（`{output}` 或 `{error}`），id 原样带回；接口没给 id 时自行生成。
+- thinking：默认带 `includeThoughts: true`，thought 摘要作为 `reasoning` 增量发出；`thinking: <级别>` → `thinkingLevel`，否则 `thinkingBudgetTokens` → `thinkingBudget`；`off` 不请求摘要，同时 `thinkingBudgetTokens: 0` 才真正关掉思考（只有按预算计的模型支持）。
+- `thoughtSignature`：函数调用上的签名按工具调用 id 记在 `AssistantMessage.providerData` 里，随消息写进会话日志并原样回传，恢复会话后也一样。没有记录时（旧会话、别的 provider 留下的历史），对 Gemini 3 及以后的模型在每个回合的第一个函数调用上发文档给出的占位签名 `skip_thought_signature_validator`；1.x/2.x 不发。
+- 用量：`inputTokens` = `promptTokenCount` + `toolUsePromptTokenCount`，`cachedInputTokens` = `cachedContentTokenCount`，`outputTokens` = `candidatesTokenCount` + `thoughtsTokenCount`。
+- `finishReason`：`MAX_TOKENS` → `length`；`SAFETY`、`RECITATION`、`BLOCKLIST`、`PROHIBITED_CONTENT` 等 → `content_filter`；`MALFORMED_FUNCTION_CALL`、`MALFORMED_RESPONSE`、`UNEXPECTED_TOOL_CALL` 当作可重试的失败；提示被拦（`promptFeedback.blockReason`）抛 `ProviderError`。
+- 错误：错误体里的 `RetryInfo.retryDelay` 当作 `Retry-After`；`status`（如 `RESOURCE_EXHAUSTED`）作为错误码。
+
+这两种格式的测试（`anthropic.test.ts`、`gemini.test.ts`）用本机回环地址上的假 HTTP 服务器（`testing.ts`）和真实的 `fetch`。
 
 ### tools/fs
 
@@ -396,6 +422,7 @@ src/testing/      测试用内存替身
 - **计划模式（`/plan [任务]`、`/go [补充]`、`/plan off`，`src/cli/plan.ts`）**：计划模式不是第五种权限模式，而是 `read-only` 加一段写给模型的说明，不改任何契约。`/plan` 以 `read-only` 重建 App（同一个会话接着用，「本会话始终允许」的记忆随旧 App 丢弃），并记住进入前的模式；安全来自权限引擎和沙箱对 `read-only` 的处理，不来自说明文字。说明（`[Plan mode on]` 开头）拼在下一条用户消息的末尾，所以模式变化和给模型的指示都在会话日志里，模型看到的就是日志里的；压缩把它摘要掉之后会再说一次。`/go` 回到进入前的模式（进入前就是 `read-only` 时改用 `default`），并发出带 `[Plan mode off: plan approved]` 的一回合让模型执行；模型还没回答过就没有可批准的计划，`/go` 拒绝。`/plan off` 不批准直接退出，下一条消息带 `[Plan mode off]`。会话是否处于计划模式由日志里最后一个标记决定，所以 `--resume`、`/resume` 接回一个停在计划模式的会话时仍然只读。无头模式没有计划模式（用 `--mode read-only`）。
 - **只读模式下的沙箱**：权限模式是 `read-only`（含计划模式）而 `sandbox.mode` 是 `workspace-write` 时，`openApp` 通过既有的配置覆盖把 `sandbox.mode` 改成 `read-only`，所以 bash 里只有私有 `/tmp` 可写；`wanli serve` 做同样的事，桌面端因此一致。用户把沙箱设成 `off` 时保持 `off`（此时只剩权限引擎这一层）。
 - **`/rewind [n]` 和 `/fork [n]`**：回合按日志里人输入的 user 消息编号（撤销后的告知消息和空回复提醒不算）。`/fork` 调 `sessions.fork` 把当前会话整个复制成新会话并切过去，`/fork n` 只带上第 n 回合之前的事件；不动文件。`/rewind` 不带参数列出回合；`/rewind n` 先对当前会话连续调 `app.undo` 把第 n 回合及其后的回合的文件改动撤销，再像 `/fork n` 一样切到新会话。第 n 回合及其后只要有一个回合没有回合开始的快照，或者快照没有开启，`/rewind n` 就什么都不做并说明原因，提示改用 `/fork n`（只回退对话）。两个命令都不截断也不改写原会话的日志：原会话只会多出撤销追加的 `restore` 事件和告知消息，`/resume` 可以回去。回合进行中不可用。写进 `/help`。
+- **导出（`src/cli/export.ts`，#118）**：`renderSessionMarkdown(meta, events)` 把日志渲染成 Markdown：user 和 assistant 消息（含思考内容）、每个工具调用及其结果（按 `toolCallId` 配对，没有结果的注明）、`compaction` 标记及摘要、`restore` 标记；system 消息和 `usage`、`permission`、`checkpoint`、`hook`、`tools`、`compaction_part` 事件不导出，子 agent 的会话不内联。消息正文仍按 Markdown 输出，但代码之外的图片语法（`![` 写成 `!\[`）和 HTML（`<` 写成 `&lt;`）都变成文字，打开导出文件不会向任何地址发请求；只有顶格的围栏代码块和在同一行内闭合的行内代码按代码保留（上文有未配对的反引号、或行里有 `|` 时整行都转义，缩进的围栏按正文处理：宁可多转义）；正文里没闭合的顶格围栏会补上结束行，不会把后面的回合吞进代码块。同一个 `toolCallId` 被后面的回复再次使用时，每个调用配它之后记录的第一个结果。工具参数和结果放在围栏代码块里，围栏比内容里最长的反引号串多一个，内容不能提前结束代码块伪造标题；终端控制字符去掉；单个结果超过 20000 字符时截断并注明省略的字符数。写文件只有一处：`/export` 写到 `<home>/exports/<会话 id>.md`，不接受路径参数。这是用户自己的操作，不经过模型；没有走权限引擎，因为 `App` 不暴露它，而且目标固定在 harness home 里（仓库之外，日志本身就在那里，模型的写工具和沙箱都碰不到）。目录 0700、文件 0600；`exports` 不是真实目录（比如被换成符号链接）就拒绝；先以 `wx` 写临时文件再 rename，目标位置的符号链接被替换而不是被跟随。`wanli export <id>` 只写标准输出，不写任何文件；id 必须是 `[A-Za-z0-9][A-Za-z0-9_-]*`；它用把所有 MCP 服务器设为 `enabled: false` 的覆盖项建 `App`，所以不启动任何 MCP 进程，也不发模型请求、不需要密钥。
 - **子 agent 显示**：`subagent` 事件缩进显示在所属的 `task` 调用下面：子 agent 的工具调用各一行，文本增量不逐字显示，结束时显示步数。审批提示来自子 agent 时标明是哪个 `task` 调用（按请求里的 `origin`；没有时按正在运行的那个）。几个子 agent 同时运行时它们的行交替出现，换到另一个子 agent 时重新显示它的标题行。`--json` 原样输出 `subagent` 事件。
 - **MCP**：`mcp` 类型的审批提示显示服务器名、工具名和参数（JSON，多行，过长截断并说明），选项与其他类型相同；`/mcp` 先重连没连上的服务器、重新读已连接服务器的工具列表（`app.reconnectMcp()`），再列出每个服务器的状态、工具数和失败原因；启动横幅显示已连接的服务器数。
 - **生命周期**：退出前（正常退出、出错、Ctrl-C）调用 `session.close()` 和 `app.close()`；`/new`、`/resume` 换会话时关闭旧会话。`createApp` 传入 `version`。`session_locked` 错误显示成一句清楚的话（哪个进程占着这个会话）。
@@ -430,6 +457,19 @@ src/testing/      测试用内存替身
 - `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败（包括某个回合的改动和之后的修改合并不了）时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
 - stdin 结束、SIGTERM、SIGINT 都要干净退出：不留会话锁、不留 MCP 子进程、不留正在跑的命令。
 - 测试用 `src/testing` 的替身和内存流，覆盖每个方法、审批往返、中止、断开、坏输入。
+
+### server/acp（`src/server/acp/`）
+
+`wanli acp`：ACP v1 的 agent，和 `serve` 同属 server 模块（只有 cli 和 server 可以引用 `src/app.ts`），复用它的分行、参数解析和退出方式。没有改动内核契约，也没有新依赖。
+
+- `acp(argv, io)`：stdout 只写 JSON-RPC 2.0 的行；`initialize` 之前的请求回 `-32600`；总是回答协议版本 1。
+- 每个 ACP 会话有自己的 `App`（按 `session/new`、`session/load`、`session/resume` 给的 `cwd` 创建，所以配置、权限引擎、沙箱都和在那个目录里跑 CLI 一样）。`Approver.ask` 不带会话 id，一个会话一个 App 才能把审批对应到会话。一个连接上可以有多个会话，每个会话同时只跑一个回合。
+- `session/load` 先把日志回放成 `session/update`（用户/助手消息、思考、工具调用及其结果）再回应；只能用会话创建时的目录加载，并立刻 `claim()`。`cwd` 是网络路径、或者经由链接绕开了它真实所在的项目（项目配置按 `cwd` 的上级目录查找）时拒绝。
+- 事件映射：`text_delta`→`agent_message_chunk`，`reasoning_delta`→`agent_thought_chunk`，`tool_start`→`tool_call`，`tool_end`→`tool_call_update`，`assistant_message`→`usage_update`；子代理的工具调用以 `父调用id/子调用id` 上报，它的文字不上报。回合结束原因映射为 `end_turn`、`max_tokens`、`max_turn_requests`、`cancelled`。
+- 审批：`ask` 变成 `session/request_permission`，选项对应 `ApprovalAnswer`（一次 / `session` / `project` / 拒绝）。`cancelled`、未知选项、错误回应、格式不对（包括同时带 `result` 和 `error`、不是 JSON-RPC 2.0）、回合中止、客户端断开都按拒绝处理。
+- 取消：`session/cancel` 和指向进行中 `session/prompt` 的 `$/cancel_request` 中止回合，`session/prompt` 回 `stopReason: cancelled` 而不是错误。
+- 客户端传来的 `mcpServers` 不启动（MCP 在沙箱外运行，只取自用户级配置），在 stderr 记一行；不调用客户端的 `fs/*`、`terminal/*`。
+- 提示词里的 `text`、`resource_link`、文本 `resource` 合成一条用户消息写进日志；图片、音频、二进制资源回 `-32602`。以 `/技能名` 开头时按技能展开。
 
 ### tools/bash（第三轮）
 

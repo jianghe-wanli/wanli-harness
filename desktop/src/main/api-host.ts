@@ -1,6 +1,8 @@
+import type { PricingConfig } from '../../../src/core/config.ts'
 import type {
   EnvironmentStatus,
   NativeSandboxState,
+  PricingState,
   Project,
   SandboxEngine,
   Settings,
@@ -9,7 +11,7 @@ import { API_METHODS } from './channels.ts'
 import type { ApiMethod, CallOutcome } from './channels.ts'
 import type { ConnectionManager } from './connections.ts'
 import { DesktopError } from './errors.ts'
-import { checkId, checkWindowAction } from './validate.ts'
+import { checkId, checkPricingArg, checkPricingHome, checkWindowAction } from './validate.ts'
 
 export interface ApiHostOptions {
   launcher: {
@@ -18,6 +20,10 @@ export interface ApiHostOptions {
       engine?: SandboxEngine
     }): Promise<EnvironmentStatus>
     nativeSandbox(command: 'status' | 'acknowledge' | 'revoke'): Promise<NativeSandboxState>
+    pricing(
+      settings: { wslDistro: string | undefined; engine?: SandboxEngine },
+      next?: PricingConfig,
+    ): Promise<PricingState>
   }
   store: {
     settings(): Settings
@@ -103,6 +109,19 @@ export function createApiHost(
         options.settingsChanged(store.update({ sandboxEngine: 'wsl2' }))
       }
       return state
+    },
+    getPricing: () => {
+      const { wslDistro, sandboxEngine } = store.settings()
+      return options.launcher.pricing({ wslDistro, engine: sandboxEngine })
+    },
+    setPricing: ([pricing, where]) => {
+      const next = checkPricingArg(pricing)
+      const home = checkPricingHome(where)
+      // Saved where the editor read them, whatever the settings say by now.
+      return options.launcher.pricing(
+        { wslDistro: home.distro ?? store.settings().wslDistro, engine: home.engine },
+        next,
+      )
     },
     listProjects: () => store.projects(),
     addProject: async () => {
