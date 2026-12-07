@@ -112,7 +112,15 @@ export type PermissionRequest =
   | { kind: 'read'; tool: string; path: string }
   | { kind: 'write'; tool: string; path: string; preview?: string }
   /** `shell` names the shell that will run `command`, so the engine reads its syntax; absent means a POSIX shell. */
-  | { kind: 'exec'; tool: string; command: string; cwd: string; shell?: 'bash' | 'powershell' }
+  | {
+      kind: 'exec'
+      tool: string
+      command: string
+      cwd: string
+      shell?: 'bash' | 'powershell'
+      /** Set when the command keeps running after the call returns, until it is stopped or the session ends. */
+      background?: true
+    }
   /** A call to tool `name` of the MCP server `server`. `arguments` is the JSON text of the call, for display. */
   | { kind: 'mcp'; tool: string; server: string; name: string; arguments: string }
   /** A GET of `url`, sent to `host`: the URL's lower-case host name or IP literal, which rules match. */
@@ -224,6 +232,25 @@ export interface ToolResult {
    * appends its `feedback` to the content, after the size cap.
    */
   hooks?: HookRun[]
+}
+
+/** A command the model started in the background, as the interfaces show it. */
+export interface BackgroundCommandStatus {
+  /** What the model and the user name it by, such as `bg-1`. */
+  id: string
+  /** The session whose `bash` call started it. */
+  sessionId: string
+  command: string
+  /** `exited`: ended by itself. `stopped`: ended because someone or something stopped it. */
+  state: 'running' | 'exited' | 'stopped'
+  startedAt: string
+  endedAt?: string
+  /** With `exited`, when the command ended with an exit code. */
+  exitCode?: number
+  /** With `exited`, when a signal nobody here sent ended it. */
+  signal?: string
+  /** With `stopped`: the model (`bash_stop`), the user, an interrupted turn, or the app closing. */
+  stoppedBy?: 'model' | 'user' | 'abort' | 'close'
 }
 
 // ───────────────────────── Hooks ─────────────────────────

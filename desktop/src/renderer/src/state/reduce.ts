@@ -48,7 +48,7 @@ export type Action =
   | { type: 'question_closed'; requestId: number }
   | {
       type: 'status'
-      status: Pick<ServerInfo, 'mcp' | 'warnings'> & Partial<Pick<ServerInfo, 'sandbox'>>
+      status: Partial<Pick<ServerInfo, 'sandbox' | 'mcp' | 'background' | 'warnings'>>
     }
   /** The user saved other prices; what the log says was used is priced again. */
   | { type: 'pricing'; pricing: ServerInfo['pricing'] }
@@ -340,6 +340,8 @@ export function messageAction(message: ConnectionMessage, at: string): Action {
       return { type: 'appended', events: message.params.events }
     case 'approval/cancelled':
       return { type: 'approval_cancelled', id: message.params.id }
+    case 'background/changed':
+      return { type: 'status', status: { background: message.params.background } }
     case 'question/cancelled':
       return { type: 'question_closed', requestId: message.params.id }
   }

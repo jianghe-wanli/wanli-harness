@@ -1,6 +1,6 @@
 import type { ClientMethod, ClientMethods } from '../../../src/core/protocol.ts'
 import type { PermissionMode, PricingConfig } from '../../../src/core/config.ts'
-import type { ApprovalAnswer } from '../../../src/core/types.ts'
+import type { ApprovalAnswer, BackgroundCommandStatus } from '../../../src/core/types.ts'
 import type { MemoryMethod, PricingHome, SandboxEngine, SettingsPatch } from '../shared/api.ts'
 import { checkPricing, PricingProblem } from '../shared/pricing.ts'
 import { DesktopError } from './errors.ts'
@@ -21,6 +21,9 @@ const MAX_SKILL_ARGS_CHARS = 100_000
 const MAX_FEEDBACK_CHARS = 20_000
 const MAX_KEY_CHARS = 4096
 const MAX_SERVER_NAME_CHARS = 200
+const BACKGROUND_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const MAX_BACKGROUND_COMMANDS = 256
+const MAX_BACKGROUND_COMMAND_CHARS = 2000
 const MAX_MEMORY_CHARS = 256 * 1024
 const TOPIC_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
 
@@ -204,6 +207,10 @@ export function checkRequest(
       }
       return { method, params: { server } }
     }
+    case 'background/stop':
+      onlyKeys(raw, ['id'], 'parameters')
+      if (typeof raw.id !== 'string' || !BACKGROUND_ID.test(raw.id)) throw invalid('parameters')
+      return { method, params: { id: raw.id } }
     case 'skill/expand': {
       onlyKeys(raw, ['name', 'arguments'], 'parameters')
       const { name } = raw
@@ -336,6 +343,43 @@ export function checkWindowAction(value: unknown): 'minimize' | 'toggle-maximize
 function hasControl(text: string): boolean {
   // eslint-disable-next-line no-control-regex
   return /[\u0000-\u001f\u007f]/.test(text)
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const BACKGROUND_STATES = ['running', 'exited', 'stopped'] as const
+const STOPPED_BY = ['model', 'user', 'abort', 'close'] as const
+
+/**
+ * The list of a `background/changed` notification, rebuilt from checked fields, or `undefined`
+ * when it is not one. The command text is the model's; it is cut to what a list row can show.
+ */
+export function checkBackground(value: unknown): BackgroundCommandStatus[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_BACKGROUND_COMMANDS) return undefined
+  const list: BackgroundCommandStatus[] = []
+  for (const raw of value) {
+    if (!isRecord(raw)) return undefined
+    const { id, sessionId, command, state, startedAt, endedAt, exitCode, signal, stoppedBy } = raw
+    if (typeof id !== 'string' || !BACKGROUND_ID.test(id)) return undefined
+    if (typeof sessionId !== 'string' || typeof command !== 'string') return undefined
+    if (typeof startedAt !== 'string') return undefined
+    const known = BACKGROUND_STATES.find((name) => name === state)
+    if (known === undefined) return undefined
+    const by = STOPPED_BY.find((name) => name === stoppedBy)
+    list.push({
+      id,
+      sessionId,
+      command: command.slice(0, MAX_BACKGROUND_COMMAND_CHARS),
+      state: known,
+      startedAt,
+      ...(typeof endedAt === 'string' ? { endedAt } : {}),
+      ...(typeof exitCode === 'number' ? { exitCode } : {}),
+      ...(typeof signal === 'string' ? { signal } : {}),
+      ...(by !== undefined ? { stoppedBy: by } : {}),
+    })
+  }
+  return list
 }
 
 /** Prices as the renderer sent them: only known fields, numbers in range, names without control characters. */

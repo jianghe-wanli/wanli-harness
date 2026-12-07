@@ -15,7 +15,9 @@ const PREVIEW_MAX_LINE_CHARS = 240
 
 /** One-line description of what a request wants to do. */
 export function summarizeRequest(request: PermissionRequest): string {
-  if (request.kind === 'exec') return `run ${oneLine(request.command, 160)}`
+  if (request.kind === 'exec') {
+    return `run ${request.background === true ? 'in the background ' : ''}${oneLine(request.command, 160)}`
+  }
   if (request.kind === 'mcp') {
     return `call ${visible(oneLine(`${request.server}/${request.name}`, 160))}`
   }
@@ -61,7 +63,11 @@ export function describeRequest(
     lines.push(style.cyan(`Asked by a subagent (${options.origin}), not by the main agent:`))
   }
   if (request.kind === 'exec') {
-    lines.push(`${style.yellow('Permission required')} — ${tool} wants to run a command:`)
+    lines.push(
+      request.background === true
+        ? `${style.yellow('Permission required')} — ${tool} wants to start a command in the background (it keeps running until it is stopped or the session ends):`
+        : `${style.yellow('Permission required')} — ${tool} wants to run a command:`,
+    )
     const all = sanitize(request.command).split('\n')
     for (const line of all.slice(0, COMMAND_MAX_LINES)) {
       lines.push(`  $ ${style.bold(line)}`)

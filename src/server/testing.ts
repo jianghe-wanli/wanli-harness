@@ -14,6 +14,7 @@ import { runTurn } from '../core/loop.ts'
 import type { ClientCapabilities, ProtocolError } from '../core/protocol.ts'
 import { ToolRegistry, asObject, defineTool, requireString } from '../core/tool.ts'
 import type {
+  BackgroundCommandStatus,
   ChatRequest,
   Decision,
   McpServerStatus,
@@ -113,6 +114,8 @@ export interface FakeAppSpec {
   mcp?: McpServerStatus[]
   /** What `reconnectMcp` turns the status into; it is left as it is when absent. */
   reconnectMcp?: (server: string | undefined) => McpServerStatus[]
+  /** The background commands the app reports; `stopBackground` marks a running one as stopped by the user. */
+  background?: BackgroundCommandStatus[]
   /** Makes `createApp` fail this many times before it works. */
   createErrors?: Error[]
   config?: (config: Config) => void
@@ -136,6 +139,7 @@ export interface FakeWorld {
   readonly remembered: Array<{ request: PermissionRequest; decision: string; scope: string }>
   /** Times `app.close()` was called. */
   appClosed: number
+  backgroundListeners: Set<() => void>
 }
 
 export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
@@ -155,6 +159,7 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
     executed,
     remembered: [],
     appClosed: 0,
+    backgroundListeners: new Set(),
     async createApp(options) {
       world.appOptions.push(options)
       const failure = createErrors.shift()
@@ -255,6 +260,19 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         async reconnectMcp(server) {
           if (spec.reconnectMcp !== undefined) spec.mcp = spec.reconnectMcp(server)
           return spec.mcp ?? []
+        },
+        background: () => spec.background ?? [],
+        async stopBackground(id) {
+          const found = spec.background?.find((each) => each.id === id && each.state === 'running')
+          if (found === undefined) return false
+          found.state = 'stopped'
+          found.stoppedBy = 'user'
+          for (const listener of world.backgroundListeners) listener()
+          return true
+        },
+        onBackgroundChange(listener) {
+          world.backgroundListeners.add(listener)
+          return () => world.backgroundListeners.delete(listener)
         },
         async close() {
           world.appClosed += 1

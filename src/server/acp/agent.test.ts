@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, describe, expect, it } from 'vitest'
+import type { BackgroundCommandStatus } from '../../core/types.ts'
 import { MAX_LINE_BYTES, type ServeSignal } from '../server.ts'
 import { call, fakeWorld, hang, type FakeWorld, type Line } from '../testing.ts'
 import { acp } from './index.ts'
@@ -771,6 +772,26 @@ describe('shutdown', () => {
     client.signal(signal)
     expect(await client.exit).toBe(code)
     expect(world.appClosed).toBe(1)
+  })
+
+  it('stops the background commands as soon as it is told to shut down', async () => {
+    const background: BackgroundCommandStatus[] = [
+      {
+        id: 'bg-1',
+        sessionId: 's1',
+        command: 'npm run dev',
+        state: 'running',
+        startedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]
+    const world = fakeWorld({ steps: [hang], background })
+    const client = connect(world)
+    const id = await client.start(tempDir())
+    void client.response('session/prompt', { sessionId: id, prompt: text('go') })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    client.signal('SIGTERM')
+    expect(background[0]?.state).toBe('stopped')
+    expect(await client.exit).toBe(143)
   })
 
   it('writes nothing but JSON-RPC 2.0 lines to stdout', async () => {

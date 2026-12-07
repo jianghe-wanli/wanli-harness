@@ -829,6 +829,202 @@ describe('long-term memory', () => {
   })
 })
 
+describe.skipIf(process.platform === 'win32')('background commands', () => {
+  const bash = (id: string, name: string, args: unknown): ScriptedStep => ({
+    toolCalls: [{ id, name, arguments: JSON.stringify(args) }],
+  })
+  const toolResults = (session: { messages(): Array<{ role: string; content?: unknown }> }) =>
+    session
+      .messages()
+      .filter((message) => message.role === 'tool')
+      .map((message) => String(message.content))
+  const ticking = (file: string): string =>
+    `(while true; do echo tick >> '${file}'; sleep 0.05; done) & echo up; sleep 60`
+  const size = (file: string): number => (existsSync(file) ? readFileSync(file).length : 0)
+  async function stoppedTicking(file: string): Promise<boolean> {
+    const before = size(file)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    return before > 0 && size(file) === before
+  }
+
+  it('the model starts one, reads it and stops it; every output it saw is in the session log', async () => {
+    const llm = new ScriptedLLM([
+      bash('b1', 'bash', { command: 'echo hello-from-bg; sleep 60', background: true }),
+      bash('b2', 'bash_output', { id: 'bg-1', wait_ms: 5000 }),
+      bash('b3', 'bash_stop', { id: 'bg-1' }),
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const changes: string[][] = []
+    app.onBackgroundChange(() => changes.push(app.background().map((each) => each.state)))
+    const session = await app.newSession()
+    await app.run(session, 'start the server')
+
+    const results = toolResults(session)
+    expect(results[0]).toContain('Started in the background as bg-1')
+    expect(results[1]).toContain('hello-from-bg')
+    expect(results[2]).toContain('Stopped by bash_stop')
+    const sent = JSON.stringify(llm.requests.at(-1)?.messages)
+    for (const result of results) expect(sent).toContain(JSON.stringify(result).slice(1, -1))
+    expect(app.background()).toMatchObject([
+      { id: 'bg-1', sessionId: session.meta.id, state: 'stopped', stoppedBy: 'model' },
+    ])
+    expect(changes).toEqual([['running'], ['stopped']])
+    await session.close()
+    await app.close()
+  })
+
+  it('asks for the same approval as a foreground command, marked as background, and a denial starts nothing', async () => {
+    const approver = staticApprover({ decision: 'deny' })
+    const marker = join(project, 'ran')
+    const app = await createApp({
+      ...options([
+        bash('b1', 'bash', { command: `touch '${marker}'; sleep 60`, background: true }),
+        { text: 'done' },
+      ]),
+      approver,
+      overrides: { permissions: { mode: 'default' }, sandbox: { mode: 'off' } },
+    })
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    expect(approver.asked).toMatchObject([{ kind: 'exec', tool: 'bash', background: true }])
+    expect(app.background()).toEqual([])
+    expect(existsSync(marker)).toBe(false)
+    await session.close()
+    await app.close()
+  })
+
+  it('read-only mode refuses a background command like a foreground one', async () => {
+    const marker = join(project, 'ran')
+    const app = await createApp({
+      ...options([
+        bash('b1', 'bash', { command: `touch '${marker}'`, background: true }),
+        { text: 'done' },
+      ]),
+      overrides: { permissions: { mode: 'read-only' }, sandbox: { mode: 'off' } },
+    })
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    expect(app.background()).toEqual([])
+    expect(existsSync(marker)).toBe(false)
+    await session.close()
+    await app.close()
+  })
+
+  it('interrupting the turn stops what the session has running', async () => {
+    const ticks = join(project, 'ticks')
+    const controller = new AbortController()
+    const app = await createApp(
+      options([
+        bash('b1', 'bash', { command: ticking(ticks), background: true }),
+        async () => {
+          await waitFor(() => size(ticks) > 0)
+          controller.abort()
+          throw new Error('request aborted')
+        },
+      ]),
+    )
+    const session = await app.newSession()
+    const result = await app.run(session, 'go', { signal: controller.signal })
+    expect(result.reason).toBe('aborted')
+    expect(app.background()).toMatchObject([{ id: 'bg-1', state: 'stopped', stoppedBy: 'abort' }])
+    expect(await stoppedTicking(ticks)).toBe(true)
+    await session.close()
+    await app.close()
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'interrupting a later turn while its hook runs stops it too',
+    async () => {
+      await writeFile(
+        join(root, 'home', 'config.yaml'),
+        JSON.stringify({ hooks: { UserPromptSubmit: [{ command: 'sleep 0.3' }] } }),
+      )
+      const ticks = join(project, 'ticks')
+      const app = await createApp(
+        options([
+          bash('b1', 'bash', { command: ticking(ticks), background: true }),
+          { text: 'started' },
+          { text: 'never asked' },
+        ]),
+      )
+      const session = await app.newSession()
+      await app.run(session, 'go')
+      await waitFor(() => size(ticks) > 0)
+      const controller = new AbortController()
+      setTimeout(() => controller.abort(), 100)
+      await app.run(session, 'again', { signal: controller.signal }).catch(() => undefined)
+      expect(app.background()).toMatchObject([{ id: 'bg-1', state: 'stopped', stoppedBy: 'abort' }])
+      expect(await stoppedTicking(ticks)).toBe(true)
+      await session.close()
+      await app.close()
+    },
+  )
+
+  it('a finished turn leaves it running, and closing the app stops it', async () => {
+    const ticks = join(project, 'ticks')
+    const app = await createApp(
+      options([
+        bash('b1', 'bash', { command: ticking(ticks), background: true }),
+        { text: 'done' },
+      ]),
+    )
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    await waitFor(() => size(ticks) > 0)
+    expect(app.background()).toMatchObject([{ id: 'bg-1', state: 'running' }])
+    expect(await stoppedTicking(ticks)).toBe(false)
+    await session.close()
+    await app.close()
+    expect(await stoppedTicking(ticks)).toBe(true)
+  })
+
+  it('the user stops one, and the model is told so when it next reads it', async () => {
+    const ticks = join(project, 'ticks')
+    const app = await createApp(
+      options([
+        bash('b1', 'bash', { command: ticking(ticks), background: true }),
+        { text: 'started' },
+        bash('b2', 'bash_output', { id: 'bg-1' }),
+        { text: 'ok' },
+      ]),
+    )
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    expect(await app.stopBackground('bg-1')).toBe(true)
+    expect(await app.stopBackground('bg-1')).toBe(false)
+    expect(await stoppedTicking(ticks)).toBe(true)
+    await app.run(session, 'how is it going?')
+    expect(toolResults(session).at(-1)).toContain('Stopped by the user')
+    await session.close()
+    await app.close()
+  })
+
+  it('a subagent has bash without background and neither bash_output nor bash_stop', async () => {
+    const llm = new ScriptedLLM([
+      bash('t1', 'task', { description: 'look around', prompt: 'look around' }),
+      bash('b1', 'bash', { command: 'sleep 60', background: true }),
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+    const tools = (index: number) => llm.requests[index]?.tools ?? []
+    const names = (index: number) => tools(index).map((tool) => tool.name)
+    expect(names(0)).toEqual(expect.arrayContaining(['bash', 'bash_output', 'bash_stop']))
+    expect(names(1)).toContain('bash')
+    expect(names(1)).not.toContain('bash_output')
+    expect(names(1)).not.toContain('bash_stop')
+    const childBash = tools(1).find((tool) => tool.name === 'bash')
+    expect(Object.keys(childBash?.parameters.properties as object)).not.toContain('background')
+    expect(JSON.stringify(llm.requests[2]?.messages)).toContain('not available here')
+    expect(app.background()).toEqual([])
+    await session.close()
+    await app.close()
+  })
+})
+
 describe('todo list', () => {
   const todoCall = (id: string, todos: unknown): ScriptedStep => ({
     toolCalls: [{ id, name: 'todo', arguments: JSON.stringify({ todos }) }],

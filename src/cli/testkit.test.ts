@@ -21,6 +21,7 @@ import type {
   ChatRequest,
   Compactor,
   Decision,
+  BackgroundCommandStatus,
   McpServerStatus,
   PermissionEngine,
   PermissionRequest,
@@ -143,6 +144,8 @@ export interface FakeAppSpec {
   /** Tools added to read, write and bash; built per App so they can reach its approver. */
   tools?: (env: FakeToolEnv) => Tool[]
   compactor?: Compactor
+  /** What `app.background()` reports; `stopBackground` marks a running one as stopped by the user. */
+  background?: BackgroundCommandStatus[]
   /** What `app.mcpStatus()` reports. */
   mcp?: McpServerStatus[]
   /** What `app.reconnectMcp()` turns the status into; it is left as it is when absent. */
@@ -389,6 +392,15 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         undoCalls.push(session)
         return spec.undo?.(session)
       },
+      background: () => spec.background ?? [],
+      async stopBackground(id) {
+        const found = spec.background?.find((job) => job.id === id && job.state === 'running')
+        if (found === undefined) return false
+        found.state = 'stopped'
+        found.stoppedBy = 'user'
+        return true
+      },
+      onBackgroundChange: () => () => undefined,
       mcpStatus: () => spec.mcp ?? [],
       async reconnectMcp() {
         if (spec.reconnectMcp !== undefined) spec.mcp = spec.reconnectMcp()

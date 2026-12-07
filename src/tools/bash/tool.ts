@@ -7,11 +7,13 @@ import { ToolInputError, errorMessage, stoppedBy } from '../../core/errors.ts'
 import {
   asObject,
   defineTool,
+  optionalBoolean,
   optionalInteger,
   optionalString,
   requireString,
 } from '../../core/tool.ts'
 import type { PermissionRequest, Tool, ToolResult } from '../../core/types.ts'
+import type { BackgroundCommands } from './background.ts'
 import { describeActivity, type EgressHooks } from './egress.ts'
 import { networkMode } from './network.ts'
 import { OutputCollector, type CollectedOutput } from './output.ts'
@@ -71,6 +73,7 @@ export interface SandboxStatus {
 interface BashArgs {
   command: string
   timeoutMs: number
+  background: boolean
 }
 
 const DEFAULT_KILL_GRACE_MS = 2_000
@@ -174,7 +177,19 @@ function describePowerShell(options: BashToolOptions): string {
   return lines.join(' ')
 }
 
-function describe(options: BashToolOptions, shell?: 'powershell'): string {
+function describeBackground(sandbox: SandboxConfig): string {
+  const lines = [
+    'For a command that must keep running while you do other work (a dev server, a watcher, a long build), set `background: true`: the call returns at once with an id; read the output with bash_output and end the command with bash_stop. Background commands are stopped when the user interrupts the turn or the session ends. Never use `&`, `nohup` or `setsid` for this: whatever a call leaves behind is killed when it returns.',
+  ]
+  if (sandbox.mode !== 'off' && networkMode(sandbox) !== 'full') {
+    lines.push(
+      'Every command has its own isolated network, so a server started in the background cannot be reached from another command (`curl localhost` fails): start the server and its client in one command.',
+    )
+  }
+  return lines.join(' ')
+}
+
+function describe(options: BashToolOptions, shell?: 'powershell', background = false): string {
   if (shell === 'powershell' && options.sandbox.mode !== 'off') return describePowerShell(options)
   const { sandbox } = options
   const lines = [
@@ -182,6 +197,7 @@ function describe(options: BashToolOptions, shell?: 'powershell'): string {
     'Each call is a fresh shell: no state, background job or `cd` survives it. stdin is closed, so never run commands that wait for input.',
     'Long output is cut to its head and tail; the complete output is saved to a file named in the result.',
   ]
+  if (background) lines.push(describeBackground(sandbox))
   if (sandbox.mode === 'workspace-write') {
     lines.push(
       `Sandboxed: only the project directory and /tmp are writable (/tmp is private and discarded after each call; \`.wanli\` is read-only)${describeNetwork(sandbox)}.`,
@@ -197,6 +213,11 @@ function describe(options: BashToolOptions, shell?: 'powershell'): string {
   return lines.join(' ')
 }
 
+/** The most characters of output one tool result carries. */
+export function outputLimit(options: BashToolOptions): number {
+  return Math.max(MIN_OUTPUT_CHARS, Math.floor(positive(options.bash.maxOutputChars, 30_000)))
+}
+
 const PROBE_INTERRUPTED =
   'Interrupted while the sandbox was being checked. The command was not run.'
 
@@ -208,13 +229,15 @@ const PROBE_INTERRUPTED =
 const refusals = new WeakMap<BashToolOptions, string>()
 
 /** Builds the `bash` tool on top of `backend`, the only thing it knows about sandboxing. */
-export function bashTool(options: BashToolOptions, backend: SandboxBackend): Tool {
+export function bashTool(
+  options: BashToolOptions,
+  backend: SandboxBackend,
+  /** Where `background: true` commands go; without it the tool has no such parameter. */
+  background?: BackgroundCommands,
+): Tool {
   const maxTimeoutMs = positive(options.bash.maxTimeoutMs, 600_000)
   const defaultTimeoutMs = Math.min(positive(options.bash.defaultTimeoutMs, 120_000), maxTimeoutMs)
-  const maxOutputChars = Math.max(
-    MIN_OUTPUT_CHARS,
-    Math.floor(positive(options.bash.maxOutputChars, 30_000)),
-  )
+  const maxOutputChars = outputLimit(options)
   const killGraceMs = positive(options.killGraceMs, DEFAULT_KILL_GRACE_MS)
   const sandboxed = options.sandbox.mode !== 'off'
   // Decided once: the permission engine has to read commands in the syntax they will run in.
@@ -235,18 +258,23 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
 
   // Only success is cached: a failed probe is retried so the user can fix the host mid-session.
   let probed = false
-  const exec = (command: string, cwd: string): PermissionRequest => ({
+  const exec = (command: string, cwd: string, inBackground: boolean): PermissionRequest => ({
     kind: 'exec',
     tool: 'bash',
     command,
     cwd,
     ...(powershell ? { shell: 'powershell' as const } : {}),
+    ...(inBackground ? { background: true as const } : {}),
   })
+  // The native Windows sandbox runs commands with a time limit it cannot do without, and Windows
+  // has no process group to signal: a background command could outlive its stop there.
+  const offersBackground =
+    background !== undefined && !powershell && (options.platform ?? process.platform) !== 'win32'
 
   return defineTool<BashArgs>({
     spec: {
       name: 'bash',
-      description: describe(options, backend.shell),
+      description: describe(options, backend.shell, offersBackground),
       parameters: {
         type: 'object',
         properties: {
@@ -264,6 +292,15 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
             type: 'string',
             description: 'One short sentence saying what the command does, shown to the user.',
           },
+          ...(offersBackground
+            ? {
+                background: {
+                  type: 'boolean',
+                  description:
+                    'Start the command and return at once, leaving it running. Cannot be combined with timeout_ms.',
+                },
+              }
+            : {}),
         },
         required: ['command'],
         additionalProperties: false,
@@ -280,11 +317,26 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
       if (timeout !== undefined && timeout <= 0) {
         throw new ToolInputError('"timeout_ms" must be a positive integer.')
       }
-      return { command, timeoutMs: Math.min(timeout ?? defaultTimeoutMs, maxTimeoutMs) }
+      const inBackground = optionalBoolean(args, 'background') === true
+      if (inBackground && !offersBackground) {
+        throw new ToolInputError(
+          'Background commands are not available here. Run the command without "background".',
+        )
+      }
+      if (inBackground && timeout !== undefined) {
+        throw new ToolInputError(
+          '"timeout_ms" cannot be combined with "background": a background command runs until it ends or is stopped with bash_stop.',
+        )
+      }
+      return {
+        command,
+        timeoutMs: Math.min(timeout ?? defaultTimeoutMs, maxTimeoutMs),
+        background: inBackground,
+      }
     },
 
     permissions(args, ctx) {
-      const request = exec(args.command, ctx.cwd)
+      const request = exec(args.command, ctx.cwd, args.background)
       // Nobody is asked to approve a command the sandbox is bound to refuse. A denial is still reported.
       if (sandboxed && refusals.has(options) && ctx.decide?.(request) === 'ask') return []
       return [request]
@@ -314,6 +366,9 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
           'The command was not run: the sandbox has just become available and the command was not authorised. Call the tool again.',
         )
       }
+
+      const full = args.background ? background?.refusal() : undefined
+      if (full !== undefined) return failure(full)
 
       let dir: string
       try {
@@ -352,6 +407,45 @@ export function bashTool(options: BashToolOptions, backend: SandboxBackend): Too
         network = wrapped.network
         networkOff = wrapped.networkOff
         runConfined = wrapped.run
+      }
+
+      if (args.background) {
+        // Fail closed: a backend that runs the command itself cannot keep one running here.
+        if (background === undefined || runConfined !== undefined) {
+          await network?.finish()
+          return failure('Background commands are not available here. The command was not run.')
+        }
+        if (ctx.signal.aborted) {
+          await network?.finish()
+          return failure('Interrupted before the command started.')
+        }
+        const logFile = join(dir, `${background.nextId()}-${randomBytes(4).toString('hex')}.log`)
+        const started = await background.start({
+          sessionId: ctx.sessionId,
+          command: args.command,
+          file: command.file,
+          args: command.args,
+          cwd: ctx.cwd,
+          env: command.env,
+          killGraceMs,
+          logFile,
+          ...(network !== undefined ? { network } : {}),
+        })
+        if (!started.ok) {
+          await network?.finish()
+          return failure(started.reason)
+        }
+        // The interrupt may have arrived while the process was being created, after the session's commands were stopped.
+        if (ctx.signal.aborted) {
+          await background.stop(started.command, 'abort')
+          return failure(`Interrupted: ${started.command.id} was stopped right after it started.`)
+        }
+        const notes = [
+          `Started in the background as ${started.command.id}. It keeps running until it ends, bash_stop stops it, the user interrupts the turn or the session ends.`,
+          `Read its output with bash_output {"id":"${started.command.id}"}; pass wait_ms to wait for more instead of sleeping. The complete output is appended to ${logFile}.`,
+        ]
+        if (networkOff !== undefined) notes.push(networkOffNote(networkOff))
+        return { content: `[${notes.join('\n')}]` }
       }
 
       const output = new OutputCollector(maxOutputChars, () =>
