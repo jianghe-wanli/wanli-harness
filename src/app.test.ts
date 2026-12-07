@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp, type AppOptions } from './app.ts'
@@ -868,6 +868,55 @@ describe('a subagent in a git worktree', () => {
       await app.close()
     },
   )
+
+  it('applies a rule that names a file of the project to its copy in another worktree', async () => {
+    await commit()
+    await writeFile(
+      join(root, 'home', 'config.yaml'),
+      JSON.stringify({
+        permissions: {
+          rules: [
+            { action: 'deny', kind: 'read', match: join(realpathSync.native(project), 'a.txt') },
+          ],
+        },
+      }),
+    )
+    const llm = new ScriptedLLM([
+      task('read a.txt'),
+      async (request) => {
+        // What a subagent that runs at the same time, or one that was killed, has: a worktree beside this one.
+        const system = String(request.messages[0]?.content)
+        const own = system.slice(system.indexOf(join(root, 'home-worktrees'))).split(/[\s`'"]/)[0]
+        const other = join(dirname(own as string), '0badf00d')
+        await mkdir(other)
+        await writeFile(join(other, 'a.txt'), 'before\n')
+        return {
+          toolCalls: [
+            { id: 'c1', name: 'read', arguments: JSON.stringify({ path: join(other, 'a.txt') }) },
+            {
+              id: 'c2',
+              name: 'bash',
+              arguments: JSON.stringify({ command: `cat ${join(other, 'a.txt')}` }),
+            },
+          ],
+        }
+      },
+      { text: 'child done' },
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'delegate')
+
+    const results = toolResults(llm, 2)
+    expect(results).toHaveLength(2)
+    for (const result of results) {
+      expect(result).toMatch(/denied/i)
+      expect(result).not.toContain('before')
+    }
+    await session.close()
+    await app.close()
+  })
 
   it('keeps an approval remembered for a worktree out of the answers of the workspace', async () => {
     await commit()
