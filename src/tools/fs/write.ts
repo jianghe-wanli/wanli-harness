@@ -1,11 +1,11 @@
 import { readFileSync, statSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
 import { asObject, defineTool, requireString } from '../../core/tool.ts'
 import type { Tool } from '../../core/types.ts'
 import { withPathLock, writeFileAtomic } from './atomic.ts'
 import {
   describeFsError,
   fail,
+  fsFailure,
   isNotFound,
   MAX_FILE_BYTES,
   ok,
@@ -18,6 +18,7 @@ import {
   type FsEnv,
 } from './common.ts'
 import { diffStats, invisibleChange, truncateDiff, unifiedDiff } from './diff.ts'
+import { MovedError, readVerified } from './handle.ts'
 import { freshnessError } from './state.ts'
 import { decodeText, encodeText, isBinary, plural, splitLines, toCrlf, usesCrlf } from './text.ts'
 
@@ -119,19 +120,21 @@ export function createWriteTool(env: FsEnv): Tool {
       return withPathLock(path, async () => {
         let previous: Buffer | undefined
         try {
-          const stats = await stat(path)
-          if (stats.isDirectory()) {
+          const found = await readVerified(path, MAX_FILE_BYTES)
+          if (found.kind === 'directory') {
             return fail(`${shown} is a directory. Pass the path of a file inside it.`)
           }
-          if (!stats.isFile()) return fail(`${shown} is not a regular file and cannot be written.`)
-          if (stats.size > MAX_FILE_BYTES) {
+          if (found.kind === 'special') {
+            return fail(`${shown} is not a regular file and cannot be written.`)
+          }
+          if (found.kind === 'large') {
             return fail(
-              `${shown} is too large to overwrite safely (${stats.size} bytes). Use bash.`,
+              `${shown} is too large to overwrite safely (${found.size} bytes). Use bash.`,
             )
           }
-          previous = await readFile(path)
+          previous = found.bytes
         } catch (error) {
-          if (!isNotFound(error)) return fail(describeFsError(error, shown))
+          if (error instanceof MovedError || !isNotFound(error)) return fsFailure(error, shown)
         }
 
         if (previous !== undefined) {
@@ -146,7 +149,7 @@ export function createWriteTool(env: FsEnv): Tool {
         try {
           await writeFileAtomic(path, bytes)
         } catch (error) {
-          return fail(describeFsError(error, shown))
+          return fsFailure(error, shown)
         }
         env.tracker.record(ctx.sessionId, path, bytes)
 
