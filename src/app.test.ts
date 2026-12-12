@@ -1768,6 +1768,23 @@ describe.skipIf(process.platform === 'win32')('background commands', () => {
     await next.close()
   })
 
+  it('a log cut short while tool calls ran next to a background command keeps their span', async () => {
+    const app = await createApp(options([{ text: 'hello' }]))
+    const session = await app.newSession()
+    await app.run(session, 'hi')
+    const id = checkpoints(session).at(-1)?.id ?? ''
+    // As a harness killed in the middle of a tool call leaves it.
+    await session.append({ type: 'checkpoint', id, turnStart: true, beforeTools: false })
+    await session.append({ type: 'message', message: { role: 'user', content: 'go' } })
+    await session.append({ type: 'checkpoint', id, beforeTools: true, background: true })
+    await writeFile(join(project, 'tool.txt'), 'written by the call\n')
+
+    expect(await app.undo(session)).toEqual({ files: ['tool.txt'] })
+    expect(existsSync(join(project, 'tool.txt'))).toBe(false)
+    await session.close()
+    await app.close()
+  })
+
   it('a subagent has bash without background and neither bash_output nor bash_stop', async () => {
     const llm = new ScriptedLLM([
       bash('t1', 'task', { description: 'look around', prompt: 'look around' }),

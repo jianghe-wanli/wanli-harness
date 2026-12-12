@@ -420,6 +420,8 @@ export async function createApp(options: AppOptions): Promise<App> {
         marked.delete(id)
         const last = session.events().findLast((event) => event.type === 'checkpoint')
         if (last?.type !== 'checkpoint' || last.background !== true) return
+        // Tool calls were cut short as well: their span reaches up to now, as it does without a background command.
+        if (how === 'found' && last.beforeTools === true) return
         // Like the loop's checkpoints, a convenience: e.g. the session may be closed by now.
         try {
           const saved = how === 'ended' ? await checkpointer.save() : last.id
