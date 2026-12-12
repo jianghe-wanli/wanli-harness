@@ -130,8 +130,9 @@ pricing: # 每百万 token 的价格；不填就只显示 token 数
   inputPerMillion: 0.3
   cachedInputPerMillion: 0.03
   outputPerMillion: 2.5
+  cacheWriteInputPerMillion: 0.375 # 可选：写入缓存的输入（Anthropic 接口会报告）；不填表示未知，按输入价估算并把费用标为约数
   currency: USD
-  models: # 可选：某个模型自己的价格，没列出的模型用上面三项
+  models: # 可选：某个模型自己的价格，没列出的模型用上面几项
     some-model: { inputPerMillion: 1, cachedInputPerMillion: 0.1, outputPerMillion: 4 }
 mcp:
   servers:

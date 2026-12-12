@@ -558,8 +558,17 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     const cost = summary.cost === undefined ? undefined : formatCost(summary.cost, pricing)
     if (cost !== undefined) {
       const others = summary.otherModels.map((model) => oneLine(model, 60)).join(', ')
+      const reasons: string[] = []
+      if (others !== '') {
+        reasons.push(`priced at the configured rates, part of the usage is from ${others}`)
+      }
+      if (summary.cacheWriteUnpriced) {
+        reasons.push(
+          'cache writes have no price (pricing.cacheWriteInputPerMillion) and count at the input price',
+        )
+      }
       out.line(
-        `  cost     ${cost}${others === '' ? '' : ` (approximate: priced at the configured rates, part of the usage is from ${others})`}`,
+        `  cost     ${cost}${reasons.length === 0 ? '' : ` (approximate: ${reasons.join('; ')})`}`,
       )
     }
   }

@@ -1828,7 +1828,7 @@ html.mock .shade {
 .prices-grid,
 .prices-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr)) 28px;
+  grid-template-columns: minmax(0, 1.6fr) repeat(4, minmax(0, 1fr)) 28px;
   gap: 7px;
   align-items: center;
 }

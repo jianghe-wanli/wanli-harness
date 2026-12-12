@@ -259,6 +259,41 @@ describe('flags that restrict a run', () => {
     expect(t.err()).toContain('of --max-cost 25; stopping]')
   })
 
+  it.each([
+    ['at the input price, with a warning, when they have no price', '', 20, true],
+    [
+      'at their own price when it is configured',
+      '  cacheWriteInputPerMillion: 3000000\n',
+      40,
+      false,
+    ],
+    ['as free when their price is 0', '  cacheWriteInputPerMillion: 0\n', 10, false],
+  ])('--max-cost counts cache writes %s', async (_name, price, cost, warns) => {
+    const nested = defineTool<unknown>({
+      spec: { name: 'nested', description: 'Runs a nested agent.', parameters: { type: 'object' } },
+      parse: (raw) => raw,
+      permissions: () => [],
+      async execute(_args, ctx) {
+        ctx.emit?.({
+          type: 'assistant_message',
+          message: { role: 'assistant', content: 'inner' },
+          usage: { inputTokens: 10, outputTokens: 0, cacheWriteInputTokens: 10 },
+        })
+        return { content: 'nested ran' }
+      },
+    })
+    const t = real(
+      [{ toolCalls: [call('c1', 'nested', {})] }, { text: 'never' }],
+      `${PRICED}${price}`,
+      [nested],
+    )
+    // 10 for the outer request, then the inner one: 10 tokens, all written to the cache.
+    const stops = cost >= 15
+    expect(await t.run(['-p', 'go', '--json', '--max-cost', '15'])).toBe(stops ? 3 : 0)
+    expect(t.llm.requests).toHaveLength(stops ? 1 : 2)
+    expect(t.err().includes('cache writes have no price')).toBe(warns)
+  })
+
   it('stops at a cost that only rounding keeps below --max-cost', async () => {
     const read = (id: string) => ({ toolCalls: [call(id, 'read', { path: 'a.txt' })] })
     // Three requests at 0.7 each: floats sum them to just under 2.1.

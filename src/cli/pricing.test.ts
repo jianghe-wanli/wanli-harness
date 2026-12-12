@@ -76,6 +76,31 @@ describe('wanli pricing', () => {
     expect(text).toMatch(/deepseek-reasoner {2}in 4, cached in 0.4, out 16/)
   })
 
+  it('keeps a cache-write price as written: left out is unknown, 0 is free', async () => {
+    const { set, call, cwd, env } = setup()
+    const prices = {
+      ...PRICES,
+      cacheWriteInputPerMillion: 2.5,
+      models: {
+        free: {
+          inputPerMillion: 1,
+          cachedInputPerMillion: 0,
+          outputPerMillion: 1,
+          cacheWriteInputPerMillion: 0,
+        },
+        plain: { inputPerMillion: 1, cachedInputPerMillion: 0, outputPerMillion: 1 },
+      },
+    }
+    expect((await set(prices)).code).toBe(0)
+    expect(loadConfig({ cwd, env }).config.pricing).toEqual(prices)
+    expect(JSON.parse((await call(['show', '--json'])).out).pricing).toEqual(prices)
+
+    const text = (await call(['show'])).out
+    expect(text).toMatch(/free {2}in 1, cached in 0, out 1, cache write 0\n/)
+    expect(text).toMatch(/plain {2}in 1, cached in 0, out 1, cache write unknown/)
+    expect((await set({ ...PRICES, cacheWriteInputPerMillion: -1 })).code).toBe(1)
+  })
+
   it('replaces only the pricing section and keeps the rest of the file', async () => {
     const before = [
       '# my settings',

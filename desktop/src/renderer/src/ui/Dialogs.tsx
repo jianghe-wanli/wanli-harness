@@ -6,6 +6,7 @@ import {
   EMPTY_PRICES,
   PRICE_LABEL,
   priceProblem,
+  pricePlaceholder,
   pricingForm,
   readPricingForm,
   type PriceFields,
@@ -396,7 +397,7 @@ function PriceInputs(props: {
           type="text"
           inputMode="decimal"
           spellCheck={false}
-          placeholder="0"
+          placeholder={pricePlaceholder(key)}
           className={priceProblem(props.value[key]) === undefined ? '' : 'bad'}
           aria-label={`${props.label}：${PRICE_LABEL[key]}`}
           value={props.value[key]}
@@ -545,7 +546,9 @@ export function PricingDialog() {
                 </div>
                 <small>
                   有自己一行的模型按那一行计价，其余模型按“默认”计价；留空等于 0，全部为 0
-                  时不显示费用。没有“缓存命中”价格的服务填和输入一样的价格。
+                  时不显示费用。没有“缓存命中”价格的服务填和输入一样的价格。“写入缓存的输入”目前只有
+                  Anthropic 接口会报告：留空表示价格未知，暂按输入单价计算并把费用标为约数；填 0
+                  表示免费。
                 </small>
                 {problem !== undefined && (
                   <small style={{ color: 'var(--red)' }} role="alert">
