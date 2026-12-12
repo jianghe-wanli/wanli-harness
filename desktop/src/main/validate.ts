@@ -1,7 +1,13 @@
 import type { ClientMethod, ClientMethods } from '../../../src/core/protocol.ts'
 import type { PermissionMode, PricingConfig } from '../../../src/core/config.ts'
 import type { ApprovalAnswer, BackgroundCommandStatus } from '../../../src/core/types.ts'
-import type { MemoryMethod, PricingHome, SandboxEngine, SettingsPatch } from '../shared/api.ts'
+import type {
+  MemoryMethod,
+  PricingHome,
+  ProviderApiChoice,
+  SandboxEngine,
+  SettingsPatch,
+} from '../shared/api.ts'
 import { checkPricing, PricingProblem } from '../shared/pricing.ts'
 import { DesktopError } from './errors.ts'
 import { isDistroName } from './wsl.ts'
@@ -69,6 +75,15 @@ export function checkSessionId(value: unknown): string | undefined {
   return value
 }
 
+const PROVIDER_APIS: readonly ProviderApiChoice[] = ['', 'openai', 'anthropic', 'gemini']
+
+/** Empty means "use what the harness is configured with". Becomes the value of `--api`. */
+export function checkProviderApi(value: unknown): ProviderApiChoice {
+  const api = PROVIDER_APIS.find((known) => known === value)
+  if (api === undefined) throw invalid('provider API')
+  return api
+}
+
 /** Empty means "use what the harness is configured with". */
 export function checkBaseUrl(value: unknown): string {
   if (typeof value !== 'string' || value.length > 2000) throw invalid('provider address')
@@ -112,8 +127,9 @@ export function checkSettingsPatch(value: unknown): SettingsPatch {
   }
   if (raw.provider !== undefined) {
     const provider = record(raw.provider, 'provider settings')
-    onlyKeys(provider, ['baseUrl', 'model'], 'provider settings')
+    onlyKeys(provider, ['api', 'baseUrl', 'model'], 'provider settings')
     patch.provider = {
+      api: checkProviderApi(provider.api),
       baseUrl: checkBaseUrl(provider.baseUrl),
       model: checkModel(provider.model),
     }

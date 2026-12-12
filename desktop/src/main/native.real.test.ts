@@ -91,6 +91,7 @@ describe.skipIf(!REAL)('native engine on a real MXC host', () => {
     settings = {
       theme: 'system',
       provider: {
+        api: '',
         baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
         model: 'stand-in',
       },

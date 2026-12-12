@@ -477,7 +477,7 @@ Gemini（`gemini.ts`）：
 
 ### server（`src/server/`）
 
-- `serve(argv, io)` 实现协议的全部方法；`argv` 接受 `--mode`、`--model`、`--sandbox`（含义与 CLI 相同），以及 `--base-url`、`--api-key-env`（覆盖 provider 的地址和密钥所在的环境变量名，供桌面端传入设置）和 `--windows-sandbox <wsl2|mxc>`（等同用户级配置的 `sandbox.windows`，桌面端在用户选了原生引擎时传入；`mxc` 仍然需要已记录的告知确认）（复用不了 `src/cli` 的代码，模块互不引用）。
+- `serve(argv, io)` 实现协议的全部方法；`argv` 接受 `--mode`、`--model`、`--sandbox`（含义与 CLI 相同），以及 `--api <openai|anthropic|gemini>`、`--base-url`、`--api-key-env`（覆盖 provider 的接口类型、地址和密钥所在的环境变量名，供桌面端传入设置；和用户级配置同等信任，项目级文件仍然改不了这三项；只给 `--api` 时地址和密钥变量名按该接口的默认值补齐）和 `--windows-sandbox <wsl2|mxc>`（等同用户级配置的 `sandbox.windows`，桌面端在用户选了原生引擎时传入；`mxc` 仍然需要已记录的告知确认）（复用不了 `src/cli` 的代码，模块互不引用）。
 - stdout 只写协议行；日志和警告走 stderr 或 `ServerInfo.warnings`。一行一个 JSON，输入行大小设上限，坏行回 `invalid_message`，不退出。
 - `Approver` 把 `ask` 变成 `approval/ask` 请求并等回应（请求来自子 agent 时 `params.origin.toolCallId` 是所属的 `task` 调用）；回合中止时发 `approval/cancelled`，界面断开（stdin 结束）时按拒绝处理、中止回合、关闭会话和 MCP 后退出。
 - `Questioner`（`ask_user` 工具，`src/tools/ask/`）把问题变成 `question/ask` 请求并等回应，和审批分开登记：对问题的回应永远不会被当作审批，反过来也一样。只有在 `initialize` 里声明了 `capabilities.questions: true` 的界面才会收到；没声明时工具直接告诉模型没人可问（旧界面不会被一个不认识的请求卡住）。回应是 `{ answer }` 或 `{ declined: true }`，错误回应和格式不对的回应按不回答处理；回合中止时发 `question/cancelled`，界面断开时结束等待。回答是普通的 tool 消息，写在日志里（模型可见 ⟺ 已记录）。这些都是协议的增量，`PROTOCOL_VERSION` 不变。组装根只把工具给主 agent；`AppOptions.questioner` 缺省时（无界面模式）每次调用立刻以 `isError` 返回。
@@ -557,6 +557,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - 进程管理：每个连接一个 `wanli serve` 子进程；协议客户端负责行拆分、请求配对、超时和进程退出时的清理。应用退出时结束全部子进程。
 - 启动器按平台分：Linux 直接启动；Windows 经 `wsl.exe -d <发行版> --cd <路径> --exec ...` 启动，Windows 路径换成 WSL 路径，`wsl.exe -l` 的 UTF-16 输出要正确解码。`environment()` 检查 WSL2、发行版、发行版里的 bubblewrap 和 ripgrep、打包自带的运行环境是否已装进发行版，缺什么给出修复步骤。
 - 运行环境：安装包在 `resources/runtime/` 里带 Linux 版 Node 和构建好的内核（由 packaging 模块准备，布局见其规格）；首次启动或版本变化时复制到发行版的 `~/.wanli/desktop-runtime/<版本>/`。开发时（未打包）用仓库里的 `dist/` 和发行版或本机的 `node`。
+- 接口类型：设置里的「接口类型」（跟随配置文件 / OpenAI 兼容 / Anthropic / Gemini）存在桌面端自己的设置里，选了具体类型时启动 `wanli serve` 带 `--api`；默认「跟随配置文件」不带这个参数，由 `~/.wanli/config.yaml` 决定。主进程按三个固定取值校验补丁和设置文件，其他值拒绝或丢弃。项目级配置仍然改不了接口类型、地址和密钥变量名。
 - 密钥：用 Electron `safeStorage` 加密存在用户数据目录，只通过环境变量交给 harness 进程（Windows 上经 `WSLENV` 传入 WSL），不写进任何配置文件、日志或命令行参数，不发给渲染进程。provider 的地址、模型和密钥变量名作为 `wanli serve` 的参数传入；桌面端不设 `WANLI_HOME`，不读写用户在 WSL 里的 `~/.wanli/`（运行环境目录除外），所以会话、MCP 配置、已记住的批准与同一发行版里的命令行共用。
 - Windows 原生沙箱（MXC）：设置里的 `sandboxEngine`（`wsl2` 默认 | `native`，只在 win32 上能存成 `native`）只由用户在设置里改，应用从不自己选原生，也不自己改回 WSL2。选 `native` 时启动器不经 `wsl.exe`，直接用 `resources/runtime-win/` 里的 Windows 版 Node 启动内核并传 `--windows-sandbox mxc`（不写用户的 `config.yaml`）；运行环境缺失、Node 版本不够或不是 Windows 时拒绝启动并给出原因。告知与确认只走内核自己的命令：主进程执行自带内核的 `native-sandbox notice|acknowledge --yes|revoke|status --json`，确认文件与 CLI 是同一个；渲染进程只能经 `nativeSandbox` / `acknowledgeNativeSandbox` / `revokeNativeSandbox` 三个 IPC 方法请求，其中 `acknowledgeNativeSandbox` 在记录之前由主进程弹出系统对话框（`confirmNativeSandbox`，带告知全文）再问一次，渲染进程被攻破也不能替用户确认；`setSettings` 在确认状态不是已确认时拒绝存 `native`。改回 WSL2 不撤回确认，撤回确认会同时把引擎改回 WSL2。`Connection.engine` 告诉界面这个连接用的是哪个引擎；两个引擎的会话各存各的（WSL 的家目录和 Windows 的家目录），界面不在另一个引擎里重开会话。
 - 无边框窗口加自绘标题栏（设计稿），`windowControl` 实现最小化、最大化、关闭。

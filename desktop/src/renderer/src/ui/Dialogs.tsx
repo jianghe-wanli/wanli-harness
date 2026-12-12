@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Settings } from '../../../shared/api.ts'
+import type { ProviderApiChoice, Settings } from '../../../shared/api.ts'
 import { MODES, type RewindConfirm, type UndoConfirm } from '../app/store.ts'
 import { formatAge, formatClock } from '../state/format.ts'
 import {
@@ -84,10 +84,19 @@ export function Guide() {
   )
 }
 
+/** Where requests go when the address is left empty; the harness fills in the same hosts. */
+const API_CHOICES: readonly { value: ProviderApiChoice; name: string; host: string }[] = [
+  { value: '', name: '跟随配置文件', host: '' },
+  { value: 'openai', name: 'OpenAI 兼容', host: 'https://api.deepseek.com' },
+  { value: 'anthropic', name: 'Anthropic', host: 'https://api.anthropic.com' },
+  { value: 'gemini', name: 'Gemini', host: 'https://generativelanguage.googleapis.com/v1beta' },
+]
+
 export function SettingsDialog() {
   const store = useStore()
   const app = useApp()
   const settings = app.settings
+  const [api, setApi] = useState<ProviderApiChoice>(settings?.provider.api ?? '')
   const [baseUrl, setBaseUrl] = useState(settings?.provider.baseUrl ?? '')
   const [model, setModel] = useState(settings?.provider.model ?? '')
   const [theme, setTheme] = useState<Settings['theme']>(settings?.theme ?? 'system')
@@ -117,6 +126,7 @@ export function SettingsDialog() {
   }, [store])
 
   // Empty means the address in the harness configuration, as the main process reads it.
+  const apiHost = API_CHOICES.find((c) => c.value === api)?.host ?? ''
   const urlOk = baseUrl.trim() === '' || /^https?:\/\/\S+$/i.test(baseUrl.trim())
   const urlPlain = /^http:\/\/(?!(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/i.test(baseUrl.trim())
   const save = async (): Promise<void> => {
@@ -126,7 +136,7 @@ export function SettingsDialog() {
       {
         theme,
         permissionMode: mode,
-        provider: { baseUrl: baseUrl.trim(), model: model.trim() },
+        provider: { api, baseUrl: baseUrl.trim(), model: model.trim() },
         ...(app.env?.platform === 'win32' ? { wslDistro: distro.trim() || undefined } : {}),
       },
       removeKey ? '' : key ? key : undefined,
@@ -153,12 +163,34 @@ export function SettingsDialog() {
           <div className="set-sec">
             <div className="set-sec-t">模型与连接</div>
             <label className="fld">
+              <span>接口类型</span>
+              <select
+                value={api}
+                onChange={(e) =>
+                  setApi(API_CHOICES.find((c) => c.value === e.target.value)?.value ?? '')
+                }
+              >
+                {API_CHOICES.map((choice) => (
+                  <option key={choice.value} value={choice.value}>
+                    {choice.name}
+                  </option>
+                ))}
+              </select>
+              <small>
+                {api === ''
+                  ? '使用 ~/.wanli/config.yaml 里的 provider.api，没有配置时是 OpenAI 兼容接口。'
+                  : baseUrl.trim() === ''
+                    ? `接口地址留空时，请求和密钥会发往配置文件里的地址；配置文件也没有写时发往 ${apiHost}。`
+                    : '请求和密钥会发往下面填写的接口地址。'}
+              </small>
+            </label>
+            <label className="fld">
               <span>接口地址</span>
               <input
                 type="url"
                 value={baseUrl}
                 spellCheck={false}
-                placeholder="https://…/v1"
+                placeholder={apiHost || 'https://…/v1'}
                 onChange={(e) => setBaseUrl(e.target.value)}
               />
               {!urlOk && (

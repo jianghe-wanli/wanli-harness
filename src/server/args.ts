@@ -1,4 +1,4 @@
-import type { ConfigOverrides, PermissionMode, SandboxConfig } from '../core/config.ts'
+import type { ConfigOverrides, PermissionMode, ProviderApi, SandboxConfig } from '../core/config.ts'
 import { HarnessError } from '../core/errors.ts'
 
 /** Bad command line; `serve` maps it to exit code 2. */
@@ -12,6 +12,7 @@ export class ServeUsageError extends HarnessError {
 export interface ServeOptions {
   help: boolean
   model?: string
+  api?: ProviderApi
   baseUrl?: string
   apiKeyEnv?: string
   mode?: PermissionMode
@@ -19,6 +20,7 @@ export interface ServeOptions {
   windowsSandbox?: NonNullable<SandboxConfig['windows']>
 }
 
+const APIS = ['openai', 'anthropic', 'gemini'] as const
 const MODES = ['default', 'accept-edits', 'read-only', 'yolo'] as const
 const SANDBOX_MODES = ['off', 'read-only', 'workspace-write'] as const
 const WINDOWS_SANDBOXES = ['wsl2', 'mxc'] as const
@@ -30,6 +32,8 @@ protocol on stdin and stdout, diagnostics on stderr. Ends when stdin closes.
 
 Options:
       --model <name>     Model to use.
+      --api <api>        Provider API: ${APIS.join(', ')}; as \`provider.api\` in the
+                         user config.
       --base-url <url>   Provider base URL, without /chat/completions.
       --api-key-env <NAME>
                          Environment variable that holds the API key.
@@ -81,6 +85,9 @@ export function parseServeArgs(argv: readonly string[]): ServeOptions {
         options.model = model
         break
       }
+      case '--api':
+        options.api = oneOf(flag, value(), APIS)
+        break
       case '--base-url': {
         const baseUrl = value()
         if (!/^https?:\/\/\S+$/.test(baseUrl)) {
@@ -119,6 +126,7 @@ export function serveOverrides(options: ServeOptions): ConfigOverrides {
   const overrides: ConfigOverrides = {}
   const provider: NonNullable<ConfigOverrides['provider']> = {}
   if (options.model !== undefined) provider.model = options.model
+  if (options.api !== undefined) provider.api = options.api
   if (options.baseUrl !== undefined) provider.baseUrl = options.baseUrl
   if (options.apiKeyEnv !== undefined) provider.apiKeyEnv = options.apiKeyEnv
   if (Object.keys(provider).length > 0) overrides.provider = provider
