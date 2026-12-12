@@ -212,7 +212,10 @@ export function buildSeatbeltProfile(
 
     const scan = gitScan(projectRoot)
     const { unscanned } = scan
-    if (unscanned !== undefined && writable.some((root) => isInside(unscanned, root))) {
+    if (
+      unscanned !== undefined &&
+      writable.some((root) => isInside(unscanned, root) || isInside(root, unscanned))
+    ) {
       return { ok: false, reason: unscannedReason(unscanned) }
     }
     const targets = [join(projectRoot, '.wanli'), home, ...scan.targets]

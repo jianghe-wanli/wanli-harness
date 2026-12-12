@@ -232,7 +232,10 @@ export function buildMxcPolicy(layout: SandboxLayout, cwd: string, places: MxcPl
     // Unlike a mount, a grant can cover a config that is missing or a link: both are held too.
     const scan = gitScan(projectRoot)
     const { unscanned } = scan
-    if (unscanned !== undefined && writable.some((root) => isPathUnder(unscanned, root))) {
+    if (
+      unscanned !== undefined &&
+      writable.some((root) => isPathUnder(unscanned, root) || isPathUnder(root, unscanned))
+    ) {
       return { ok: false, reason: unscannedReason(unscanned) }
     }
     const git = scan.targets.flatMap((target) =>

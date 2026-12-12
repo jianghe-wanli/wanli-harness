@@ -218,7 +218,10 @@ export function buildBwrapArgs(
 
     const scan = gitScan(projectRoot)
     const { unscanned } = scan
-    if (unscanned !== undefined && writable.some((root) => isInside(unscanned, root))) {
+    if (
+      unscanned !== undefined &&
+      writable.some((root) => isInside(unscanned, root) || isInside(root, unscanned))
+    ) {
       return { ok: false, reason: unscannedReason(unscanned) }
     }
     const targets = [join(projectRoot, '.wanli'), resolve(layout.home), ...scan.targets]
@@ -398,13 +401,13 @@ export function buildBwrapArgs(
 export interface GitScan {
   /** The paths to hold. A symbolic link among them cannot be held, so the backends refuse it where commands can write. */
   targets: string[]
-  /** Set when the search stopped at its limits: the directory whose git directories are not all known. */
+  /** Set when the search stopped at its limits or at a directory it could not read: the directory whose git directories are not all known. */
   unscanned?: string
 }
 
 /** Why a sandbox is refused when `scan.unscanned` lies where commands can write. */
 export function unscannedReason(unscanned: string): string {
-  return `${unscanned} holds more directories than the sandbox looks through (${MAX_VISITED}) or more git directories than it holds (${MAX_GIT_DIRS}), so the git hooks and configs of the submodules cannot all be kept read-only. Tell the user: the sandbox cannot run commands in this project while it is writable.`
+  return `${unscanned} holds a directory that cannot be read, more directories than the sandbox looks through (${MAX_VISITED}) or more git directories than it holds (${MAX_GIT_DIRS}), so the git hooks and configs of the submodules cannot all be kept read-only. Tell the user: the sandbox cannot run commands in this project while it is writable.`
 }
 
 /**
@@ -447,18 +450,20 @@ const OBJECT_DIR = /^([0-9a-f]{2}|pack|info)$/
  * Every directory below `modules/` is looked at, also below a git directory: what marks one (`HEAD`, `config`) is a
  * file a command can put into the directory above real submodules, and must not end the search there. A command can
  * take the `HEAD` of a git directory away but not its `config`, which is held, so either marks one.
- * `complete` is false when the limits ended the search.
+ * `complete` is false when the limits or a directory that cannot be read ended the search.
  */
+const OWN_HEADS = ['refs', 'logs', 'worktrees']
+
 function gitDirs(git: string): { dirs: string[]; links: string[]; complete: boolean } {
   const dirs = [git]
   const links: string[] = []
-  // `refs`: below the `refs` or `logs` of a git directory, where git keeps a `HEAD` per remote.
-  const pending = [{ path: join(git, 'modules'), refs: false }]
+  // `own`: below a directory where a git directory keeps a `HEAD` of its own for each remote or worktree.
+  const pending = [{ path: join(git, 'modules'), own: false }]
   let visited = 0
   while (pending.length > 0) {
     if (dirs.length >= MAX_GIT_DIRS || visited >= MAX_VISITED)
       return { dirs, links, complete: false }
-    const { path: dir, refs } = pending.pop() as { path: string; refs: boolean }
+    const { path: dir, own } = pending.pop() as { path: string; own: boolean }
     visited += 1
     if (isLink(dir)) {
       // Not followed, not even to see what it leads to: it may point at another machine.
@@ -466,23 +471,24 @@ function gitDirs(git: string): { dirs: string[]; links: string[]; complete: bool
       continue
     }
     if (entryKind(dir) !== 'directory') continue
-    const names = listDir(dir)
+    const names = readDir(dir)
+    if (names === undefined) return { dirs, links, complete: false }
     const marks = (name: string): boolean =>
       names.some((entry) => entry.name === name && (entry.isFile() || entry.isSymbolicLink()))
     // Git also takes a HEAD that is a link to the branch (core.preferSymlinkRefs).
-    const isGitDir = marks('config') || (!refs && marks('HEAD'))
+    const isGitDir = marks('config') || (!own && marks('HEAD'))
     if (isGitDir) dirs.push(dir)
     for (const entry of names) {
       const path = join(dir, entry.name)
       if (entry.name === 'HEAD' || entry.name === 'config') {
-        if (entry.isDirectory()) pending.push({ path, refs })
+        if (entry.isDirectory()) pending.push({ path, own })
         continue
       }
-      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      // A link there is a ref that names another (core.preferSymlinkRefs), which git does not look through for a submodule.
+      if (!entry.isDirectory() && (own || !entry.isSymbolicLink())) continue
       if (isGitDir && entry.name === 'hooks') continue
       if (isGitDir && entry.name === 'objects' && isObjectStore(path)) continue
-      const below = refs || (isGitDir && (entry.name === 'refs' || entry.name === 'logs'))
-      pending.push({ path, refs: below })
+      pending.push({ path, own: own || (isGitDir && OWN_HEADS.includes(entry.name)) })
     }
   }
   return { dirs, links, complete: true }
@@ -491,13 +497,13 @@ function gitDirs(git: string): { dirs: string[]; links: string[]; complete: bool
 /** Whether `dir` has the shape of git's object store all the way down, so that no git directory can lie in it. */
 function isObjectStore(dir: string): boolean {
   if (isLink(dir)) return false
-  const fans = listDir(dir).filter((entry) => !entry.isFile())
-  if (fans.length > MAX_OBJECT_DIRS) return false
+  const fans = readDir(dir)?.filter((entry) => !entry.isFile())
+  if (fans === undefined || fans.length > MAX_OBJECT_DIRS) return false
   return fans.every(
     (fan) =>
       fan.isDirectory() &&
       OBJECT_DIR.test(fan.name) &&
-      listDir(join(dir, fan.name)).every((entry) => entry.isFile()),
+      readDir(join(dir, fan.name))?.every((entry) => entry.isFile()) === true,
   )
 }
 
@@ -509,12 +515,16 @@ function isLink(path: string): boolean {
   }
 }
 
-function listDir(dir: string): Dirent[] {
+function readDir(dir: string): Dirent[] | undefined {
   try {
     return readdirSync(dir, { withFileTypes: true })
   } catch {
-    return []
+    return undefined
   }
+}
+
+function listDir(dir: string): Dirent[] {
+  return readDir(dir) ?? []
 }
 
 export function entryKind(path: string): 'file' | 'directory' | undefined {

@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   accessSync,
   constants,
   existsSync,
@@ -662,6 +663,49 @@ describe('bubblewrap sandbox: finding the git directories of submodules', () => 
   })
 
   const unscanned = /cannot all be kept read-only/
+
+  it('runs with a ref of a submodule that is a link to another ref', () => {
+    const project = gitProject()
+    mkdirSync(join(project.sub, 'refs', 'heads'), { recursive: true })
+    writeFileSync(join(project.sub, 'refs', 'heads', 'main'), '0'.repeat(40))
+    symlinkSync('main', join(project.sub, 'refs', 'heads', 'alias'))
+    expect(build(project.root).ok).toBe(true)
+  })
+
+  it('does not take the HEAD of a worktree of a submodule for a git directory', () => {
+    const project = gitProject()
+    const worktree = join(project.sub, 'worktrees', 'wt')
+    mkdirSync(worktree, { recursive: true })
+    writeFileSync(join(worktree, 'HEAD'), 'ref: refs/heads/wt\n')
+    expect(heldIn(project.root)).not.toContain(join('worktrees', 'wt', 'hooks'))
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses a writable project with a directory below modules that cannot be read',
+    () => {
+      const project = groupedProject()
+      chmodSync(project.group, 0o300)
+      try {
+        expect(build(project.root)).toMatchObject({
+          ok: false,
+          reason: expect.stringMatching(unscanned),
+        })
+        expect(build(project.root, {}, true).ok).toBe(true)
+      } finally {
+        chmodSync(project.group, 0o700)
+      }
+    },
+  )
+
+  it('refuses a read-only project when a writable root lies below modules that were not all looked through', () => {
+    const project = groupedProject()
+    for (let i = 0; i < 2000; i++)
+      mkdirSync(join(project.root, '.git', 'modules', 'more', `d${i}`), { recursive: true })
+    expect(build(project.root, { writableRoots: [project.group] }, true)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(unscanned),
+    })
+  })
 
   it('refuses a writable project with more directories below modules than it looks through', () => {
     const project = gitProject()
