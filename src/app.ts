@@ -39,8 +39,14 @@ import { createProvider } from './llm/index.ts'
 import { connectMcp } from './mcp/index.ts'
 import { createMemoryStore, createMemoryTool, type MemoryStore } from './memory/index.ts'
 import { createPermissionEngine } from './permissions/index.ts'
-import { createCompactor, createSessionStore } from './session/index.ts'
-import { createTaskTool, loadAgentDefinitions } from './subagent/index.ts'
+import { acquireLock, createCompactor, createSessionStore, probeLock } from './session/index.ts'
+import {
+  createTaskTool,
+  createWorktreeJanitor,
+  loadAgentDefinitions,
+  type WorktreeHost,
+  type WorktreeJanitor,
+} from './subagent/index.ts'
 import { createWebTools } from './tools/web/index.ts'
 import {
   createBashTool,
@@ -66,6 +72,14 @@ export {
 } from './tools/bash/index.ts'
 
 export { ASK_USER_TOOL_NAME, createAskUserTool } from './tools/ask/index.ts'
+export type {
+  LeftoverBranch,
+  LeftoverFate,
+  LeftoverWorktree,
+  Leftovers,
+  PruneReport,
+  WorktreeJanitor,
+} from './subagent/index.ts'
 
 // The session's todo list, for the interface layers to show.
 export {
@@ -114,6 +128,8 @@ export interface App {
   readonly sessions: SessionStore
   /** Long-term memory files, for the user's own `/memory` commands. The model goes through the `memory` tool. */
   readonly memory: MemoryStore
+  /** What subagent worktrees left behind in this project, for the user's own `/worktrees` commands. */
+  readonly worktrees: WorktreeJanitor
   /** The skills the user can run as `/name`, as they are on disk now, sorted by name. */
   skills(): Promise<Skill[]>
   /**
@@ -154,6 +170,50 @@ export interface App {
   close(): Promise<void>
 }
 
+/** Every built-in key variable, not only the active one: a key left set for another provider stays out of commands too. */
+function hiddenEnvOf(config: Config): string[] {
+  return [
+    ...new Set([
+      config.provider.apiKeyEnv,
+      ...Object.values(PROVIDER_API_DEFAULTS).map((defaults) => defaults.apiKeyEnv),
+    ]),
+  ]
+}
+
+/** Where the project's subagent worktrees are made, and how the harness runs git for them. */
+function worktreeHost(
+  paths: Paths,
+  env: Record<string, string | undefined>,
+  hiddenEnv: readonly string[],
+): WorktreeHost {
+  return {
+    projectRoot: paths.projectRoot,
+    // Beside the harness home, not in it: the home is hidden from commands and closed to writes.
+    dir: join(`${paths.home}-worktrees`, basename(paths.projectStateDir)),
+    home: paths.home,
+    env,
+    hiddenEnv,
+    // A worktree is marked as in use the way a session is: a lock file naming the process.
+    leases: {
+      take: (path) => acquireLock(path, 'This subagent worktree'),
+      probe: (path) => probeLock(path),
+    },
+  }
+}
+
+/**
+ * The janitor of `App.worktrees` on its own, for `wanli worktrees`: it needs
+ * no model key and starts no MCP server.
+ */
+export function openWorktreeJanitor(options: {
+  cwd: string
+  env?: Record<string, string | undefined>
+}): WorktreeJanitor {
+  const env = options.env ?? process.env
+  const { config, paths } = loadConfig({ cwd: options.cwd, env })
+  return createWorktreeJanitor(worktreeHost(paths, env, hiddenEnvOf(config)))
+}
+
 /** The composition root: the only place modules are wired together. */
 export async function createApp(options: AppOptions): Promise<App> {
   const env = options.env ?? process.env
@@ -164,13 +224,8 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   const llm = options.llm ?? createProvider({ config: config.provider, env })
-  // Every built-in key variable, not only the active one: a key left set for another provider stays out of commands too.
-  const hiddenEnv = [
-    ...new Set([
-      config.provider.apiKeyEnv,
-      ...Object.values(PROVIDER_API_DEFAULTS).map((defaults) => defaults.apiKeyEnv),
-    ]),
-  ]
+  const hiddenEnv = hiddenEnvOf(config)
+  const worktrees = worktreeHost(paths, env, hiddenEnv)
   // One for all worktree runs: it rewrites its file of remembered answers as a whole.
   let worktreeAsProject: Promise<PermissionEngine> | undefined
   const bashOptions: BashToolOptions = {
@@ -357,12 +412,7 @@ export async function createApp(options: AppOptions): Promise<App> {
             sessions,
             createContext: newContext,
             worktrees: {
-              projectRoot: paths.projectRoot,
-              // Beside the harness home, not in it: the home is hidden from commands and closed to writes.
-              dir: join(`${paths.home}-worktrees`, basename(paths.projectStateDir)),
-              home: paths.home,
-              env,
-              hiddenEnv,
+              ...worktrees,
               // The same tools, rules and sandbox as the main agent, with the worktree as the project.
               scope: async (root, gitDir) => {
                 // The worktree is the project here, so nothing else guards the repository's hooks and config.
@@ -478,6 +528,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         for (const warning of found.warnings) pushOnce(warnings, warning)
         return found.skills
       },
+      worktrees: createWorktreeJanitor(worktrees),
       expandSkill: (name, args) =>
         expandSkillCommand({ projectRoot: paths.projectRoot, home: paths.home, name, args }),
       async newSession() {

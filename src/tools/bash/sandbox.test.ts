@@ -26,7 +26,9 @@ const workspaceWrite: SandboxConfig = {
 }
 
 // One real probe decides whether this host can run bubblewrap at all.
-const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
+const status = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
+// The Seatbelt backend of macOS has its own tests, in seatbelt.test.ts.
+const probe = { ...status, active: status.active && status.backend === 'bubblewrap' }
 removeTempDirs()
 
 /**

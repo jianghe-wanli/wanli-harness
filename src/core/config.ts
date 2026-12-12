@@ -114,6 +114,8 @@ export interface ModelPrice {
   inputPerMillion: number
   cachedInputPerMillion: number
   outputPerMillion: number
+  /** Price of tokens written to the prompt cache. Absent means unknown, not free. */
+  cacheWriteInputPerMillion?: number
 }
 
 /** Prices per million tokens. All zero means unknown: no cost is shown. */
@@ -287,6 +289,7 @@ const SCHEMA: { [S in keyof Config]: Record<string, FieldType> } = {
     inputPerMillion: 'number',
     cachedInputPerMillion: 'number',
     outputPerMillion: 'number',
+    cacheWriteInputPerMillion: 'number',
     currency: 'string',
   },
   checkpoints: { enabled: 'boolean' },
@@ -771,7 +774,12 @@ function coerce(value: unknown, type: FieldType, where: string): unknown {
     : fail(`one of ${type.join(', ')}`)
 }
 
-const MODEL_PRICE_KEYS = ['inputPerMillion', 'cachedInputPerMillion', 'outputPerMillion'] as const
+const MODEL_PRICE_KEYS = [
+  'inputPerMillion',
+  'cachedInputPerMillion',
+  'outputPerMillion',
+  'cacheWriteInputPerMillion',
+] as const
 
 function parseModelPrices(raw: unknown, where: string): Record<string, ModelPrice> {
   const models = new Map<string, ModelPrice>()
@@ -785,7 +793,7 @@ function parseModelPrices(raw: unknown, where: string): Record<string, ModelPric
       if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
         throw new HarnessError('config_invalid', `${entryWhere}.${key} must be a number, 0 or more`)
       }
-      price[key as keyof ModelPrice] = value
+      price[key as (typeof MODEL_PRICE_KEYS)[number]] = value
     }
     models.set(name, price)
   }

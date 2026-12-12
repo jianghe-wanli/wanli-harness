@@ -20,7 +20,12 @@ import type {
 } from '../core/types.ts'
 import { isPathUnder, realpathExisting } from '../core/paths.ts'
 import { BUILT_IN_AGENTS, type AgentDefinition } from './agents.ts'
-import { createWorktree, type Worktree, type WorktreeChanges } from './worktree.ts'
+import {
+  createWorktree,
+  type Worktree,
+  type WorktreeChanges,
+  type WorktreeLeases,
+} from './worktree.ts'
 import {
   EXPLORE_TOOLS,
   stopExplanation,
@@ -31,6 +36,16 @@ import {
 } from './prompt.ts'
 
 export { loadAgentDefinitions } from './agents.ts'
+export { createWorktreeJanitor } from './leftovers.ts'
+export type {
+  LeftoverBranch,
+  LeftoverFate,
+  LeftoverWorktree,
+  Leftovers,
+  PruneReport,
+  WorktreeJanitor,
+} from './leftovers.ts'
+export type { WorktreeHost, WorktreeLeases } from './worktree.ts'
 export type { AgentDefinition, AgentDefinitions, AgentDefinitionsOptions } from './agents.ts'
 
 export interface TaskToolOptions {
@@ -84,6 +99,8 @@ export interface WorktreeOptions {
   env?: Record<string, string | undefined>
   /** Environment variables git must not see, such as the model key. */
   hiddenEnv?: readonly string[]
+  /** Marks each worktree as in use by this process, so that `WorktreeJanitor` leaves it alone. */
+  leases?: WorktreeLeases
   /**
    * Tools, permission engine and context loader whose project root is `root`.
    * `gitDir` is the git directory of the project, which git commands in the

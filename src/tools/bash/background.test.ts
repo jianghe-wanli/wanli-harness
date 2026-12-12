@@ -524,6 +524,7 @@ describe.skipIf(windows)('background commands: sandbox', () => {
   it('refuses without the sandbox, exactly like a foreground command', async () => {
     const { bash, root, made } = setup({
       sandbox: workspaceWrite,
+      platform: 'linux',
       bwrapPath: join(tempDir(), 'no-bwrap'),
     })
     const result = await call(bash, ctx(root), {
@@ -540,6 +541,7 @@ describe.skipIf(windows)('background commands: sandbox', () => {
   it('does not run a command whose approval was skipped because the sandbox was refusing', async () => {
     const { bash, root, made } = setup({
       sandbox: workspaceWrite,
+      platform: 'linux',
       bwrapPath: join(tempDir(), 'no-bwrap'),
     })
     const result = await bash.execute(bash.parse({ command: 'sleep 30', background: true }), {

@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, win32 } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { SandboxConfig } from '../../core/config.ts'
 import { createBashTool, sandboxStatus } from './index.ts'
 import {
@@ -61,8 +61,8 @@ function fakeSdk(
     probeOutput?: string
     probeHangs?: boolean
     onProbe?: () => void
-    /** How long a container takes to exist. */
-    startMs?: number
+    /** Called with every spawn; a container exists only once the promise it returns settles. */
+    starting?: () => Promise<void>
   } = {},
 ): Fake {
   const fake: Fake = {
@@ -113,9 +113,9 @@ function fakeSdk(
           end(-1)
         },
       }
-      const startMs = extra.startMs
-      if (startMs === undefined) return Promise.resolve(process)
-      return new Promise((resolve) => setTimeout(() => resolve(process), startMs))
+      return extra.starting === undefined
+        ? Promise.resolve(process)
+        : extra.starting().then(() => process)
     },
   }
   return fake
@@ -686,21 +686,38 @@ describe('bash on native Windows with the MXC sandbox asked for', () => {
 
   it('does not wait on abort for a container that is still starting, and kills it once it exists', async () => {
     const root = dir()
-    const sdk = fakeSdk(undefined, { startMs: 600 })
+    // The container exists when the test says so: a result that waited for it would never come.
+    let exists: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      exists = resolve
+    })
+    let spawned: () => void = () => undefined
+    const spawning = new Promise<void>((resolve) => {
+      spawned = resolve
+    })
+    const sdk = fakeSdk(undefined, {
+      starting: () => {
+        spawned()
+        return gate
+      },
+    })
     const opts = options(root, sdk)
     acknowledgeNativeSandbox(opts.home as string)
     const tool = createBashTool(opts)
 
     const abort = new AbortController()
-    const started = Date.now()
     const pending = run(tool, root, { command: 'Get-Date' }, abort.signal)
-    setTimeout(() => abort.abort(), 50)
+    await spawning
+    abort.abort()
     expect((await pending).content).toMatch(/Interrupted while the sandbox was being checked/)
-    expect(Date.now() - started).toBeLessThan(400)
+    expect(sdk.requests).toHaveLength(1)
     expect(sdk.kills).toBe(0)
-    await new Promise((done) => setTimeout(done, 700))
-    expect(sdk.kills).toBe(1)
-    expect(sdk.drained).toBe(1)
+
+    exists()
+    await vi.waitFor(() => {
+      expect(sdk.kills).toBe(1)
+      expect(sdk.drained).toBe(1)
+    })
   })
 
   it('does not take a check that was aborted for passed, whatever the container printed', async () => {

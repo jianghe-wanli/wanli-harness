@@ -90,6 +90,19 @@ export async function readLockHolder(path: string): Promise<LockHolder | undefin
   return seen.state === 'held' ? seen.holder : undefined
 }
 
+/** What the lock file at a path says: no file, a holder that certainly no longer exists, or one that may still be there. */
+export type LockState = { state: 'none' } | { state: 'gone' } | { state: 'held'; by: string }
+
+/** Reads the lock at `path` without changing it. A lock that cannot be read counts as held. */
+export async function probeLock(path: string): Promise<LockState> {
+  const seen = await readLock(path)
+  if (seen.state === 'missing') return { state: 'none' }
+  if (seen.state === 'unreadable') return { state: 'held', by: 'a lock file that cannot be read' }
+  return isStale(seen.holder)
+    ? { state: 'gone' }
+    : { state: 'held', by: describeHolder(seen.holder) }
+}
+
 /**
  * Creates `path` exclusively with this process as holder. A lock whose holder
  * is gone is removed first, by whoever wins the claim file named after that

@@ -17,6 +17,7 @@ export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
   'jobs',
   'memory',
   'export',
+  'worktrees',
   'exit',
   'quit',
 ])
