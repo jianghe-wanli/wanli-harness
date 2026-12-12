@@ -189,6 +189,22 @@ describe('createApiHost', () => {
   })
 
   it.each([
+    'inputPerMillion',
+    'cachedInputPerMillion',
+    'outputPerMillion',
+    'cacheWriteInputPerMillion',
+  ])('refuses a negative %s from the renderer, for every model or for one', async (key) => {
+    const { options, host } = setup()
+    for (const pricing of [
+      { currency: 'USD', [key]: -0.5 },
+      { currency: 'USD', models: { m: { [key]: -0.5 } } },
+    ]) {
+      expect(await host('setPricing', [pricing, {}])).toMatchObject({ ok: false })
+    }
+    expect(options.launcher.pricing).not.toHaveBeenCalled()
+  })
+
+  it.each([
     ['no home', undefined],
     ['an unknown engine', { engine: 'docker' }],
     ['a distribution that reads as an option', { engine: 'wsl2', distro: '--user' }],
