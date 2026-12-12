@@ -411,7 +411,7 @@ const MAX_VISITED = 2000
 
 /**
  * `git` and the git directories of its submodules, which live below `modules/` under their (possibly nested) names,
- * and the links to directories found where those are looked for.
+ * and the links found where those are looked for.
  */
 function gitDirs(git: string): { dirs: string[]; links: string[] } {
   const dirs = [git]
@@ -422,7 +422,8 @@ function gitDirs(git: string): { dirs: string[]; links: string[] } {
     const dir = pending.pop() as string
     visited += 1
     if (isLink(dir)) {
-      if (isDirectory(dir)) links.push(dir)
+      // Not followed, not even to see what it leads to: it may point at another machine.
+      links.push(dir)
       continue
     }
     if (entryKind(dir) !== 'directory') continue
