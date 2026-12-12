@@ -567,6 +567,28 @@ function plantMarkers(dir: string, names: string[]): void {
   for (const name of names) writeFileSync(join(dir, name), 'ref: refs/heads/main\n')
 }
 
+/** Gives the git directory `dir` the object store of git-lfs with `outer` × `inner` directories of one object each. */
+function lfsStore(dir: string, outer: number, inner: number): string {
+  const store = join(dir, 'lfs', 'objects')
+  const hex = (i: number): string => i.toString(16).padStart(2, '0')
+  for (let i = 0; i < outer; i++) {
+    for (let j = 0; j < inner; j++) {
+      const leaf = join(store, hex(i), hex(j))
+      mkdirSync(leaf, { recursive: true })
+      writeFileSync(join(leaf, `${hex(i)}${hex(j)}${'0'.repeat(60)}`), '')
+    }
+  }
+  for (const name of ['tmp', 'incomplete']) mkdirSync(join(dir, 'lfs', name))
+  return store
+}
+
+/** Puts a git directory at `dir`. */
+function plantGitDir(dir: string): void {
+  mkdirSync(join(dir, 'hooks'), { recursive: true })
+  writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/main\n')
+  writeFileSync(join(dir, 'config'), '[core]\n')
+}
+
 /** A project whose submodules `group/a` and `group/b` share the directory `group` below `.git/modules`. */
 function groupedProject(): { root: string; group: string; subs: string[] } {
   const project = gitProject()
@@ -663,6 +685,52 @@ describe('bubblewrap sandbox: finding the git directories of submodules', () => 
   })
 
   const unscanned = /cannot all be kept read-only/
+
+  it('runs with a submodule whose git-lfs store has more directories than it looks through', () => {
+    const project = gitProject()
+    lfsStore(project.sub, 50, 50)
+    expectHeld(heldIn(project.root), project.sub)
+  })
+
+  it.each([
+    ['in place of an object directory', join('ab', 'cd')],
+    ['inside an object directory', join('ab', 'cd', 'evil')],
+    ['next to the fan directories', 'evil'],
+    ['below a fan directory', join('ab', 'evil')],
+  ])('finds a git directory planted in a git-lfs store %s', (_where, inner) => {
+    const project = gitProject()
+    const planted = join(lfsStore(project.sub, 3, 3), inner)
+    plantGitDir(planted)
+    expectHeld(heldIn(project.root), planted)
+  })
+
+  it('refuses a writable project with a link in a git-lfs store', () => {
+    const project = gitProject()
+    const store = lfsStore(project.sub, 2, 2)
+    symlinkSync(tempDir(), join(store, '00', 'ff'))
+    expect(build(project.root).ok).toBe(false)
+  })
+
+  it('looks through a large directory named like a git-lfs store that is not one, and refuses', () => {
+    const project = gitProject()
+    const store = lfsStore(project.sub, 50, 50)
+    plantGitDir(join(store, '00', '00', 'evil'))
+    expect(build(project.root)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(unscanned),
+    })
+  })
+
+  it('does not look past a git-lfs store that is not in a git directory', () => {
+    const project = gitProject()
+    const group = join(project.git, 'modules', 'group')
+    mkdirSync(group)
+    lfsStore(group, 50, 50)
+    expect(build(project.root)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(unscanned),
+    })
+  })
 
   it('runs with a ref of a submodule that is a link to another ref', () => {
     const project = gitProject()
@@ -764,6 +832,30 @@ describe.skipIf(!probe.active)(
       expect(result.content).toContain('config=1')
       expect(existsSync(join(project.subs[0] as string, 'hooks', 'pre-commit'))).toBe(false)
       expect(readFileSync(join(project.subs[1] as string, 'config'), 'utf8')).toBe('[core]\n')
+    })
+
+    it('runs with a large git-lfs store in a submodule and holds a git directory planted in a false one', async () => {
+      const project = gitProject()
+      lfsStore(project.sub, 50, 50)
+      const tool = createBashTool(baseOptions(project.root, { sandbox: workspaceWrite }))
+      const result = await run(tool, project.root, {
+        command:
+          'echo evil > .git/modules/lib/hooks/pre-commit; echo "hook=$?"; echo ok > .git/modules/lib/lfs/objects/00/00/new; echo "object=$?"',
+      })
+      expect(result.content).toContain('hook=1')
+      expect(result.content).toContain('object=0')
+
+      const other = gitProject()
+      const planted = join(lfsStore(other.sub, 3, 3), 'ab', 'cd', 'evil')
+      plantGitDir(planted)
+      const second = createBashTool(baseOptions(other.root, { sandbox: workspaceWrite }))
+      const held = await run(second, other.root, {
+        command:
+          'echo evil > .git/modules/lib/lfs/objects/ab/cd/evil/hooks/pre-commit; echo "hook=$?"; echo evil >> .git/modules/lib/lfs/objects/ab/cd/evil/config; echo "config=$?"',
+      })
+      expect(held.content).toContain('hook=1')
+      expect(held.content).toContain('config=1')
+      expect(readFileSync(join(planted, 'config'), 'utf8')).toBe('[core]\n')
     })
 
     it('does not run a command when the submodules cannot all be found', async () => {

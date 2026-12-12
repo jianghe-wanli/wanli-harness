@@ -458,12 +458,13 @@ function gitDirs(git: string): { dirs: string[]; links: string[]; complete: bool
   const dirs = [git]
   const links: string[] = []
   // `own`: below a directory where a git directory keeps a `HEAD` of its own for each remote or worktree.
-  const pending = [{ path: join(git, 'modules'), own: false }]
+  // `lfs`: the `lfs` directory of a git directory, where git-lfs keeps its objects.
+  const pending = [{ path: join(git, 'modules'), own: false, lfs: false }]
   let visited = 0
   while (pending.length > 0) {
     if (dirs.length >= MAX_GIT_DIRS || visited >= MAX_VISITED)
       return { dirs, links, complete: false }
-    const { path: dir, own } = pending.pop() as { path: string; own: boolean }
+    const { path: dir, own, lfs } = pending.pop() as { path: string; own: boolean; lfs: boolean }
     visited += 1
     if (isLink(dir)) {
       // Not followed, not even to see what it leads to: it may point at another machine.
@@ -484,14 +485,19 @@ function gitDirs(git: string): { dirs: string[]; links: string[]; complete: bool
     for (const entry of names) {
       const path = join(dir, entry.name)
       if (entry.name === 'HEAD' || entry.name === 'config') {
-        if (entry.isDirectory()) pending.push({ path, own })
+        if (entry.isDirectory()) pending.push({ path, own, lfs: false })
         continue
       }
       // A link there is a ref that names another (core.preferSymlinkRefs), which git does not look through for a submodule.
       if (!entry.isDirectory() && (own || !entry.isSymbolicLink())) continue
       if (isGitDir && entry.name === 'hooks') continue
       if (isGitDir && entry.name === 'objects' && isObjectStore(path)) continue
-      pending.push({ path, own: own || (isGitDir && OWN_HEADS.includes(entry.name)) })
+      if (lfs && entry.name === 'objects' && isLfsStore(path)) continue
+      pending.push({
+        path,
+        own: own || (isGitDir && OWN_HEADS.includes(entry.name)),
+        lfs: isGitDir && entry.name === 'lfs',
+      })
     }
   }
   return { dirs, links, complete: true }
@@ -507,6 +513,30 @@ function isObjectStore(dir: string): boolean {
       fan.isDirectory() &&
       OBJECT_DIR.test(fan.name) &&
       readDir(join(dir, fan.name))?.every((entry) => entry.isFile()) === true,
+  )
+}
+
+const LFS_FAN = /^[0-9a-f]{2}$/
+
+/**
+ * Whether `dir` has the shape of the object store of git-lfs all the way down (`ab/cd/<object>`), so that no git
+ * directory can lie in it. The shape bounds what is read: 256 directories of at most 256 each.
+ */
+function isLfsStore(dir: string): boolean {
+  if (isLink(dir)) return false
+  const fansOf = (path: string): string[] | undefined => {
+    const fans = readDir(path)?.filter((entry) => !entry.isFile())
+    if (fans === undefined) return undefined
+    if (!fans.every((fan) => fan.isDirectory() && LFS_FAN.test(fan.name))) return undefined
+    return fans.map((fan) => join(path, fan.name))
+  }
+  return (
+    fansOf(dir)?.every(
+      (outer) =>
+        fansOf(outer)?.every(
+          (inner) => readDir(inner)?.every((entry) => entry.isFile()) === true,
+        ) === true,
+    ) === true
   )
 }
 
