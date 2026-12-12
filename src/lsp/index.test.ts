@@ -280,7 +280,7 @@ describe('diagnostics after a write or edit', () => {
     expect(result.diagnostics?.[0]?.shown.map((entry) => entry.message)).toEqual(['found late'])
 
     const slow = lspOf({
-      slow: server({ pull: true, loadingMs: 5000 }, { diagnosticsTimeoutMs: 300 }),
+      slow: server({ pull: true, loadingMs: 20_000 }, { diagnosticsTimeoutMs: 2000 }),
     })
     const early = await write(slow, 'b.fk', 'ERROR x\n')
     expect(early.diagnostics).toEqual([expect.objectContaining({ outcome: 'timeout', shown: [] })])
@@ -299,6 +299,13 @@ describe('diagnostics after a write or edit', () => {
 
   it('tells the model in one line when the server does not answer in time, and the write stands', async () => {
     const lsp = lspOf({ fake: server({ silent: true }, { diagnosticsTimeoutMs: 150 }) })
+    // Started by a read first: the wait is for the answer, not for the process to come up.
+    const other = join(dir, 'other.fk')
+    writeFileSync(other, 'fine\n')
+    await lsp
+      .wrapTool(fileTool('read'))
+      .execute({ path: other }, context([{ kind: 'read', tool: 'read', path: other }]))
+    await until(() => lsp.status()[0]?.state === 'ready')
     const result = await write(lsp, 'a.fk', 'ERROR unseen\n')
     expect(result.isError).toBeUndefined()
     expect(result.diagnostics).toEqual([
