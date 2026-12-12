@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
   accessSync,
+  chmodSync,
   constants,
   copyFileSync,
   lstatSync,
@@ -55,6 +56,8 @@ export type SeatbeltProfile =
       /** Everything `sandbox-exec` is given before the command: the profile and its parameters. */
       args: string[]
       hidden: HiddenPath[]
+      /** The directories the command may write, besides its scratch directory. */
+      writable: string[]
     }
   | { ok: false; reason: string }
 
@@ -357,7 +360,7 @@ export function buildSeatbeltProfile(
     lines.push(`(allow network-outbound (remote ip "localhost:${extras.proxyPort}"))`)
   }
 
-  return { ok: true, args: ['-p', lines.join('\n'), ...params], hidden }
+  return { ok: true, args: ['-p', lines.join('\n'), ...params], hidden, writable }
 }
 
 const liveDirs = new Set<string>()
@@ -370,7 +373,7 @@ function makeTemp(): string {
   if (!exitHook) {
     exitHook = true
     process.on('exit', () => {
-      for (const left of liveDirs) rmSync(left, { recursive: true, force: true })
+      for (const left of liveDirs) removeTree(left)
     })
   }
   // Apple's developer tools (`git`, `python3`, `clang`) look their real program up here, slowly
@@ -383,8 +386,33 @@ function makeTemp(): string {
   return dir
 }
 
+function unlock(dir: string): void {
+  try {
+    chmodSync(dir, 0o700)
+  } catch {
+    return
+  }
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) unlock(join(dir, entry.name))
+  }
+}
+
+/** Removes a scratch directory, also when the command left directories in it that it made read-only. */
+function removeTree(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+  } catch {
+    try {
+      unlock(dir)
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // Left in the temp directory of the host, which the system clears; the command's result matters more.
+    }
+  }
+}
+
 function removeTemp(dir: string): void {
-  rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+  removeTree(dir)
   liveDirs.delete(dir)
 }
 
@@ -603,8 +631,27 @@ export function createSeatbeltBackend(options: SeatbeltOptions = {}): SandboxBac
       }
       const built = buildSeatbeltProfile(layout, cwd, { temp })
       if (!built.ok) return built
+      // Somewhere the harness can write and the command must not: what tells a profile in force from none.
+      const home = canonical(layout.home)
+      const canWrite = (dir: string): boolean => {
+        try {
+          accessSync(dir, constants.W_OK)
+          return isDirectory(dir)
+        } catch {
+          return false
+        }
+      }
+      const outside = [dirname(temp), home].find(
+        (dir) => canWrite(dir) && !built.writable.some((root) => isInside(dir, root)),
+      )
+      if (outside === undefined) {
+        return {
+          ok: false,
+          reason: `the sandbox cannot be checked: the temp directory (${dirname(temp)}) lies in a directory commands may write, and the harness home is not writable. Point TMPDIR outside the project and sandbox.writableRoots.`,
+        }
+      }
       const unwritable = [
-        canonical(layout.home),
+        home,
         ...(layout.sandbox.mode === 'read-only' || layout.projectReadOnly === true ? [cwd] : []),
       ].filter(isDirectory)
       const ran = await runConfined(
@@ -616,7 +663,7 @@ export function createSeatbeltBackend(options: SeatbeltOptions = {}): SandboxBac
           '-c',
           HOLD_CHECK_SCRIPT,
           'bash',
-          dirname(temp),
+          outside,
           canary === undefined ? '' : String(canary.port),
           '--',
           ...unwritable,

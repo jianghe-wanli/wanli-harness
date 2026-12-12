@@ -151,6 +151,37 @@ describe.runIf(macos)('seatbelt sandbox: workspace-write', () => {
     expect(second.content).toContain('first=1')
   })
 
+  it('removes the scratch directory also when the command left read-only directories in it', async () => {
+    const { root, tool } = sandboxed()
+    const result = await run(tool, root, {
+      command:
+        'mkdir -p "$TMPDIR/cache/pkg" && echo x > "$TMPDIR/cache/pkg/file" && chmod -R a-w "$TMPDIR/cache"; echo "$TMPDIR"',
+    })
+    expect(result.isError).toBeUndefined()
+    const dir = /^\/.*wanli-sbx-.*$/m.exec(result.content)?.[0] as string
+    expect(existsSync(dir)).toBe(false)
+  })
+
+  it('runs with a temp directory of the host that lies inside the project', async () => {
+    const root = tempDir()
+    mkdirSync(join(root, 'tmp'))
+    const outside = outsideDir()
+    const options = baseOptions(root, { sandbox: workspaceWrite })
+    const before = process.env.TMPDIR
+    process.env.TMPDIR = join(root, 'tmp')
+    try {
+      const tool = createBashTool(options)
+      const result = await run(tool, root, {
+        command: `echo in > made.txt; echo "project=$?"; echo out > '${outside}/out.txt'; echo "outside=$?"`,
+      })
+      expect(result.content).toContain('project=0')
+      expect(result.content).toContain('outside=1')
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = before
+    }
+  })
+
   it('keeps the shared temp directories unwritable and what other programs left there unreadable', async () => {
     const { root, tool } = sandboxed()
     const other = tempDir('wanli-other-')
