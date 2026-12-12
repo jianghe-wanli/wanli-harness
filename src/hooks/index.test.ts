@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -210,7 +210,8 @@ describe('PreToolUse', () => {
 
     await tool.execute({ text: 'hi' }, context())
 
-    expect(readFileSync(out, 'utf8').trim()).toBe(`|kept|PreToolUse|${dir}`)
+    // The shell reports the directory without the links on the way to it (/var on macOS).
+    expect(readFileSync(out, 'utf8').trim()).toBe(`|kept|PreToolUse|${realpathSync(dir)}`)
   })
   it('hides a variable under any casing of its name', async () => {
     const out = join(dir, 'env.txt')
