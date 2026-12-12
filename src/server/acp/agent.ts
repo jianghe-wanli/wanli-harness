@@ -8,7 +8,7 @@ import {
   type PermissionMode,
 } from '../../core/config.ts'
 import { HarnessError, errorMessage } from '../../core/errors.ts'
-import { isNetworkPath, realpathExisting } from '../../core/paths.ts'
+import { isNetworkPath, leadsToNetwork, realpathExisting } from '../../core/paths.ts'
 import type {
   AgentEvent,
   ApprovalAnswer,
@@ -1094,7 +1094,8 @@ function modesOf(active: Pick<ActiveSession, 'app' | 'ceiling' | 'plan'>): {
 function readText(path: string): string | undefined {
   try {
     // Never a network path: looking at one already contacts the host.
-    if (isNetworkPath(path)) return undefined
+    // That holds for a link that leads to one too, and nobody was asked about this path yet.
+    if (isNetworkPath(path) || leadsToNetwork(path)) return undefined
     const stats = statSync(path)
     if (!stats.isFile() || stats.size > MAX_EDITED_BYTES) return undefined
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path))
