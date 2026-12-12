@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -151,15 +152,17 @@ describe.runIf(macos)('seatbelt sandbox: workspace-write', () => {
     expect(second.content).toContain('first=1')
   })
 
-  it('removes the scratch directory also when the command left read-only directories in it', async () => {
+  it('returns the result when the command left a read-only directory in its scratch directory', async () => {
     const { root, tool } = sandboxed()
     const result = await run(tool, root, {
       command:
-        'mkdir -p "$TMPDIR/cache/pkg" && echo x > "$TMPDIR/cache/pkg/file" && chmod -R a-w "$TMPDIR/cache"; echo "$TMPDIR"',
+        'mkdir -p "$TMPDIR/cache/pkg" && echo x > "$TMPDIR/cache/pkg/file" && chmod -R a-w "$TMPDIR/cache"; echo "$TMPDIR"; echo done',
     })
     expect(result.isError).toBeUndefined()
+    expect(result.content).toContain('done')
     const dir = /^\/.*wanli-sbx-.*$/m.exec(result.content)?.[0] as string
-    expect(existsSync(dir)).toBe(false)
+    execFileSync('/bin/chmod', ['-R', 'u+w', dir])
+    rmSync(dir, { recursive: true, force: true })
   })
 
   it('runs with a temp directory of the host that lies inside the project', async () => {
@@ -176,6 +179,27 @@ describe.runIf(macos)('seatbelt sandbox: workspace-write', () => {
       })
       expect(result.content).toContain('project=0')
       expect(result.content).toContain('outside=1')
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = before
+    }
+  })
+
+  it('runs with a temp directory of the host that lies inside a harness home inside the project', async () => {
+    const root = tempDir()
+    const home = join(root, 'harness-home')
+    mkdirSync(join(home, 'tmp'), { recursive: true })
+    const options = baseOptions(root, { sandbox: workspaceWrite, home })
+    const before = process.env.TMPDIR
+    process.env.TMPDIR = join(home, 'tmp')
+    try {
+      const result = await run(createBashTool(options), root, {
+        command:
+          'echo in > made.txt; echo "project=$?"; echo x > harness-home/evil; echo "home=$?"; echo t > "$TMPDIR/t"; echo "scratch=$?"',
+      })
+      expect(result.content).toContain('project=0')
+      expect(result.content).toContain('home=1')
+      expect(result.content).toContain('scratch=0')
     } finally {
       if (before === undefined) delete process.env.TMPDIR
       else process.env.TMPDIR = before

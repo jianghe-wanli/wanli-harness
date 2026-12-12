@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
   accessSync,
-  chmodSync,
   constants,
   copyFileSync,
   lstatSync,
@@ -386,28 +385,15 @@ function makeTemp(): string {
   return dir
 }
 
-function unlock(dir: string): void {
-  try {
-    chmodSync(dir, 0o700)
-  } catch {
-    return
-  }
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) unlock(join(dir, entry.name))
-  }
-}
-
-/** Removes a scratch directory, also when the command left directories in it that it made read-only. */
+/**
+ * Removes a scratch directory. One the command made unremovable (a read-only directory with files in it) is left to
+ * the system's temp cleanup: making it writable again would mean following paths a leftover process can still swap.
+ */
 function removeTree(dir: string): void {
   try {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
   } catch {
-    try {
-      unlock(dir)
-      rmSync(dir, { recursive: true, force: true })
-    } catch {
-      // Left in the temp directory of the host, which the system clears; the command's result matters more.
-    }
+    // The command's result matters more than the leftover.
   }
 }
 
@@ -642,7 +628,10 @@ export function createSeatbeltBackend(options: SeatbeltOptions = {}): SandboxBac
         }
       }
       const outside = [dirname(temp), home].find(
-        (dir) => canWrite(dir) && !built.writable.some((root) => isInside(dir, root)),
+        // The harness home is kept from commands wherever it lies, a writable root included.
+        (dir) =>
+          canWrite(dir) &&
+          (isInside(dir, home) || !built.writable.some((root) => isInside(dir, root))),
       )
       if (outside === undefined) {
         return {
