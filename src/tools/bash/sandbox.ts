@@ -470,9 +470,12 @@ function gitDirs(git: string): { dirs: string[]; links: string[]; complete: bool
       links.push(dir)
       continue
     }
-    if (entryKind(dir) !== 'directory') continue
     const names = readDir(dir)
-    if (names === undefined) return { dirs, links, complete: false }
+    if (names === undefined) {
+      // Only `modules` itself is looked for without knowing that it is there; anything else was listed as a directory.
+      if (visited === 1 && isNoDirectory(dir)) continue
+      return { dirs, links, complete: false }
+    }
     const marks = (name: string): boolean =>
       names.some((entry) => entry.name === name && (entry.isFile() || entry.isSymbolicLink()))
     // Git also takes a HEAD that is a link to the branch (core.preferSymlinkRefs).
@@ -505,6 +508,15 @@ function isObjectStore(dir: string): boolean {
       OBJECT_DIR.test(fan.name) &&
       readDir(join(dir, fan.name))?.every((entry) => entry.isFile()) === true,
   )
+}
+
+/** Whether `path` is known to be something else than a directory, or missing. */
+function isNoDirectory(path: string): boolean {
+  try {
+    return !lstatSync(path).isDirectory()
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+  }
 }
 
 function isLink(path: string): boolean {

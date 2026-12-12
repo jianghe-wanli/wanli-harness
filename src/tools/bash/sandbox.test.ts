@@ -684,13 +684,15 @@ describe('bubblewrap sandbox: finding the git directories of submodules', () => 
     'refuses a writable project with a directory below modules that cannot be read',
     () => {
       const project = groupedProject()
-      chmodSync(project.group, 0o300)
       try {
-        expect(build(project.root)).toMatchObject({
-          ok: false,
-          reason: expect.stringMatching(unscanned),
-        })
-        expect(build(project.root, {}, true).ok).toBe(true)
+        for (const mode of [0o300, 0o400]) {
+          chmodSync(project.group, mode)
+          expect(build(project.root), mode.toString(8)).toMatchObject({
+            ok: false,
+            reason: expect.stringMatching(unscanned),
+          })
+          expect(build(project.root, {}, true).ok).toBe(true)
+        }
       } finally {
         chmodSync(project.group, 0o700)
       }
