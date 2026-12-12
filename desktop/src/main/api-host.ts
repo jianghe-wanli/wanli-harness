@@ -28,7 +28,7 @@ export interface ApiHostOptions {
   store: {
     settings(): Settings
     update(patch: unknown): Settings
-    setApiKey(key: unknown): void
+    setApiKey(key: unknown, api?: unknown): void
     projects(): Project[]
     addProject(path: string): Project
     removeProject(id: string): void
@@ -94,7 +94,7 @@ export function createApiHost(
       options.settingsChanged(settings)
       return settings
     },
-    setApiKey: ([key]) => store.setApiKey(key),
+    setApiKey: ([key, api]) => store.setApiKey(key, api),
     nativeSandbox: () => options.launcher.nativeSandbox('status'),
     acknowledgeNativeSandbox: async () => {
       const state = await options.launcher.nativeSandbox('status')

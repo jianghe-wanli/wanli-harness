@@ -172,6 +172,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
     theme: 'dark',
     provider: { api: '', baseUrl: 'https://api.example.com/v1', model: 'gemini-3.8-flash' },
     hasApiKey: true,
+    savedApiKeys: [''],
     permissionMode: 'default',
     sandboxEngine: 'wsl2',
     ...options.settings,
@@ -688,13 +689,25 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
       if (patch.sandboxEngine === 'native' && acknowledgedAt === undefined) {
         throw new Error('原生 Windows 沙箱没有开启：需要先阅读并确认它的告知。')
       }
-      settings = { ...settings, ...patch, provider: { ...settings.provider, ...patch.provider } }
+      const provider = { ...settings.provider, ...patch.provider }
+      settings = {
+        ...settings,
+        ...patch,
+        provider,
+        hasApiKey: settings.savedApiKeys.includes(provider.api),
+      }
       return structuredClone(settings)
     },
-    setApiKey: async (key) => {
-      // The fake keeps no key at all, only whether one was given.
-      calls.push({ method: 'setApiKey', params: { length: key.length } })
-      settings = { ...settings, hasApiKey: key !== '' }
+    setApiKey: async (key, api = settings.provider.api) => {
+      // The fake keeps no key at all, only which API one was given for.
+      calls.push({ method: 'setApiKey', params: { length: key.length, api } })
+      const others = settings.savedApiKeys.filter((saved) => saved !== api)
+      const savedApiKeys = key === '' ? others : [...others, api]
+      settings = {
+        ...settings,
+        savedApiKeys,
+        hasApiKey: savedApiKeys.includes(settings.provider.api),
+      }
     },
     getPricing: async () => pricingState(),
     setPricing: async (next, home) => {

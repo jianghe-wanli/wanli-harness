@@ -917,10 +917,10 @@ export class Store {
       await this.api.setSettings(patch)
       if (apiKey !== undefined) {
         try {
-          await this.api.setApiKey(apiKey)
+          await this.api.setApiKey(apiKey, patch.provider?.api)
         } catch (error) {
           if (before) {
-            const { hasApiKey: _, ...previous } = before
+            const { hasApiKey: _, savedApiKeys: _saved, ...previous } = before
             // The key failure below is the one reported; a failed put-back leaves what the dialog shows.
             await this.api.setSettings({ wslDistro: undefined, ...previous }).catch(() => {})
           }
