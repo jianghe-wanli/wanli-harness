@@ -170,7 +170,7 @@ export function appendEvent(
 export function createFake(options: FakeOptions): { api: DesktopApi; control: FakeControl } {
   let settings: Settings = {
     theme: 'dark',
-    provider: { baseUrl: 'https://api.example.com/v1', model: 'gemini-3.8-flash' },
+    provider: { api: '', baseUrl: 'https://api.example.com/v1', model: 'gemini-3.8-flash' },
     hasApiKey: true,
     permissionMode: 'default',
     sandboxEngine: 'wsl2',

@@ -7,6 +7,7 @@ import { DesktopError } from './errors.ts'
 import {
   checkApiKey,
   checkBaseUrl,
+  checkProviderApi,
   checkModel,
   checkSettingsPatch,
   isPermissionMode,
@@ -26,7 +27,7 @@ export interface Cipher {
 
 interface Stored {
   theme: Settings['theme']
-  provider: { baseUrl: string; model: string }
+  provider: Settings['provider']
   permissionMode: PermissionMode
   wslDistro?: string
   /** Kept only when the user chose the native Windows sandbox; absent means WSL 2. */
@@ -42,7 +43,7 @@ const MAX_PROJECTS = 500
 function defaults(): Stored {
   return {
     theme: 'system',
-    provider: { baseUrl: '', model: '' },
+    provider: { api: '', baseUrl: '', model: '' },
     permissionMode: 'default',
     projects: [],
   }
@@ -227,6 +228,8 @@ function sanitize(raw: unknown): Stored {
   if (typeof source.provider === 'object' && source.provider !== null) {
     const provider = source.provider as Record<string, unknown>
     data.provider = {
+      // A file written before the choice existed has none: the harness configuration decides.
+      api: orEmpty(() => checkProviderApi(provider.api)),
       baseUrl: orEmpty(() => checkBaseUrl(provider.baseUrl)),
       model: orEmpty(() => checkModel(provider.model)),
     }
@@ -251,7 +254,7 @@ function sanitize(raw: unknown): Stored {
   return data
 }
 
-function orEmpty(check: () => string): string {
+function orEmpty<T extends string>(check: () => T): T | '' {
   try {
     return check()
   } catch {
