@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -265,6 +273,54 @@ describe('worktree leftovers', () => {
     await janitor.prune()
     expect(branches()).not.toContain(branch)
     expect(git(project, ['cat-file', '-t', commit])).toBe('commit')
+  })
+
+  it('keeps a worktree whose only change is staged and gone from disk', async () => {
+    const { root } = await abandoned((dir) => {
+      const before = readFileSync(join(dir, 'a.txt'))
+      writeFileSync(join(dir, 'a.txt'), 'staged only\n')
+      git(dir, ['add', 'a.txt'])
+      writeFileSync(join(dir, 'a.txt'), before)
+    })
+    expect((await janitor.list()).worktrees[0]).toMatchObject({
+      fate: 'force',
+      state: expect.stringContaining('staged changes'),
+    })
+    expect((await janitor.prune()).removed).toEqual([])
+    expect(existsSync(root)).toBe(true)
+    expect((await janitor.prune({ force: true })).removed).toContain(root)
+  })
+
+  it('does not count a stash made on the branch as elsewhere', async () => {
+    const branch = await finished()
+    git(project, ['checkout', '-q', branch])
+    writeFileSync(join(project, 'a.txt'), 'more\n')
+    git(project, ['stash'])
+    git(project, ['checkout', '-q', 'main'])
+    expect((await janitor.list()).branches[0]).toMatchObject({ fate: 'force' })
+  })
+
+  it('listing a worktree with changes writes nothing to the repository', async () => {
+    await abandoned((dir) => writeFileSync(join(dir, 'new.txt'), 'only in the worktree\n'))
+    const objects = (): string => git(project, ['count-objects', '-v'])
+    const before = objects()
+    expect((await janitor.list()).worktrees[0]).toMatchObject({ fate: 'force' })
+    expect(objects()).toBe(before)
+    expect(readdirSync(host.dir).filter((name) => name.includes('.objects'))).toEqual([])
+  })
+
+  it('refuses a worktree directory that is a link', async ({ skip }) => {
+    const { root } = await abandoned((dir) => writeFileSync(join(dir, 'new.txt'), 'work\n'))
+    const link = join(base, 'link')
+    try {
+      symlinkSync(host.dir, link, 'dir')
+    } catch {
+      skip()
+    }
+    const linked = createWorktreeJanitor({ ...host, dir: link })
+    await expect(linked.list()).rejects.toThrow(/not a directory of its own/)
+    await expect(linked.prune({ force: true })).rejects.toThrow(/not a directory of its own/)
+    expect(existsSync(join(root, 'new.txt'))).toBe(true)
   })
 
   it('does not count another task branch as elsewhere', async () => {

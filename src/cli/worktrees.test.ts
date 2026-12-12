@@ -79,6 +79,7 @@ beforeEach(() => {
   mkdirSync(cwd)
   env = { ...process.env, WANLI_HOME: join(root, 'home') }
   git(['init', '-q', '-b', 'main'])
+  git(['config', 'core.autocrlf', 'false'])
   writeFileSync(join(cwd, 'a.txt'), 'a\n')
   git(['add', '-A'])
   git(['commit', '-q', '-m', 'first'])
@@ -163,6 +164,10 @@ describe('wanli worktrees', () => {
     const outside = await wanli('--cwd', plain)
     expect(outside.code).toBe(1)
     expect(outside.err).toContain('not a git repository')
+
+    const missing = await wanli('prune', '--force', '--cwd', join(cwd, 'no-such-dir'))
+    expect(missing.code).toBe(2)
+    expect(missing.err).toContain('is not a directory')
 
     for (const argv of [
       ['remove'],

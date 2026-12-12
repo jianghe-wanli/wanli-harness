@@ -1,4 +1,4 @@
-import { lstat, readdir, rm } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { errorMessage } from '../core/errors.ts'
 import { realpathExisting, samePath } from '../core/paths.ts'
@@ -111,9 +111,10 @@ async function isRealDirectory(path: string): Promise<boolean> {
 async function reachableElsewhere(run: RunGit, commit: string): Promise<boolean | undefined> {
   const refs = await run(['for-each-ref', '--contains', commit, '--format=%(refname)'])
   if (!refs.ok) return undefined
-  if (refs.stdout.split('\n').some((ref) => ref.trim() !== '' && !BRANCH_REF.test(ref.trim()))) {
-    return true
-  }
+  // Branches, tags and remote branches only: a stash or a note made on the commit does not keep its result.
+  const keeps = (ref: string): boolean =>
+    /^refs\/(heads|tags|remotes)\//.test(ref) && !BRANCH_REF.test(ref)
+  if (refs.stdout.split('\n').some((ref) => keeps(ref.trim()))) return true
   const head = await run(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
   if (!head.ok) return false
   const base = await run(['merge-base', head.stdout.trim(), commit])
@@ -151,7 +152,12 @@ async function survey(host: WorktreeHost): Promise<Survey> {
 
   const ids = new Set(registered.keys())
   const files = new Set<string>()
-  if (await isRealDirectory(dir)) {
+  const dirKind = await lstat(dir).catch(() => undefined)
+  if (dirKind !== undefined && !dirKind.isDirectory()) {
+    // Through a link the entries could not be told from missing ones, and git would remove what was never looked at.
+    throw new WorktreeError(`${dir} is not a directory of its own (a link?)`)
+  }
+  if (dirKind !== undefined) {
     for (const name of await readdir(dir)) {
       files.add(name)
       const id = /^([0-9a-f]{8})(?:\.lock|\.index|\.index\.lock)?$/.exec(name)?.[1]
@@ -275,10 +281,37 @@ async function unrecorded(
       resolve(host.projectRoot),
       await need(run, ['rev-parse', '--git-common-dir']),
     )
-    const tree = await treeOf(run, `${indexPath(dir, id)}.prune`, head, {
+    // Listing changes nothing: what `git add` writes goes to a throwaway object directory beside the repository's.
+    const scratch = `${indexPath(dir, id)}.objects`
+    const objects = resolve(
+      resolve(host.projectRoot),
+      await need(run, ['rev-parse', '--git-path', 'objects']),
+    )
+    const location = {
       GIT_DIR: gitDir,
       GIT_WORK_TREE: join(dir, id),
-    })
+      GIT_OBJECT_DIRECTORY: scratch,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
+    }
+    let tree: string
+    let staged: boolean
+    try {
+      await mkdir(scratch, { recursive: true, mode: 0o700 })
+      tree = await treeOf(run, `${indexPath(dir, id)}.prune`, head, location)
+      // What was staged and then deleted or changed on disk is in the worktree's own index only.
+      const index = await ownIndex(gitDir, join(dir, id), id)
+      const same = async (commit: string): Promise<boolean> =>
+        index !== undefined &&
+        (await run(['diff-index', '--cached', '--quiet', commit], { ...location, ...index })).ok
+      staged = !(
+        (await same(tree)) ||
+        (await same(head)) ||
+        (branchTip !== undefined && (await same(branchTip)))
+      )
+    } finally {
+      await rm(scratch, { recursive: true, force: true })
+    }
+    if (staged) return 'it holds staged changes that are recorded on no branch'
     if (branchTip !== undefined) {
       if (tree === (await need(run, ['rev-parse', `${branchTip}^{tree}`]))) return undefined
     }
@@ -295,6 +328,22 @@ async function unrecorded(
   } catch (error) {
     return `its changes could not be compared (${errorMessage(error)})`
   }
+}
+
+/** Where git keeps the index of the worktree at `root`, found without reading the worktree's `.git` file. */
+async function ownIndex(
+  gitDir: string,
+  root: string,
+  id: string,
+): Promise<Record<string, string> | undefined> {
+  const admin = join(gitDir, 'worktrees', id)
+  try {
+    const points = (await readFile(join(admin, 'gitdir'), 'utf8')).trim()
+    if (!samePath(realpathExisting(dirname(points)), realpathExisting(root))) return undefined
+  } catch {
+    return undefined
+  }
+  return { GIT_DIR: admin, GIT_INDEX_FILE: join(admin, 'index') }
 }
 
 async function removeWorktree(

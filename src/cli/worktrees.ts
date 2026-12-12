@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
   openWorktreeJanitor,
@@ -133,6 +134,14 @@ export async function worktreesCommand(
   }
 }
 
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 export interface WorktreesIO {
   cwd: string
   env: Record<string, string | undefined>
@@ -157,6 +166,7 @@ export async function runWorktrees(argv: readonly string[], io: WorktreesIO): Pr
       words.push(word)
     }
   }
+  if (!isDirectory(cwd)) throw new UsageError(`--cwd: ${cwd} is not a directory`)
   const janitor = openWorktreeJanitor({ cwd, env: io.env })
   const ok = await act(
     words,
