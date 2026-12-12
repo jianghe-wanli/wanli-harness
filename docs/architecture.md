@@ -93,7 +93,7 @@ src/testing/      测试用内存替身
 
 项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`（`provider.api`、`thinking`、`thinkingBudgetTokens`、地址和密钥变量名都不行）、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`（`subagents.maxConcurrent` 只有用户级文件能设置），以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
 
-其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用；`pricing.models` 按模型名给出各自的价格，没列出的模型用顶层三项；只有用户级文件能配置，`wanli pricing show|set --json` 读写用户级文件的这一节，桌面应用的“模型单价”设置通过它保存）、`checkpoints.enabled`、`subagents`、`mcp.servers`（只有用户级文件能配置，项目级文件里的整节被忽略并给出警告；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`；stdio 服务器另有 `sandbox`：`enabled`（默认 true，false 表示信任该服务器、不受限运行）、`projectWritable`、`network`、`allowedDomains`、`writableRoots`、`readableRoots`，默认全部关闭，见 mcp 一节）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
+其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用；`pricing.models` 按模型名给出各自的价格，没列出的模型用顶层的价格；可选的 `cacheWriteInputPerMillion` 是写入缓存的输入的价格，不填表示未知而不是 0：这部分 token 按输入价计入费用（下限），费用显示为约数（CLI 加 `~`，桌面应用加 `≈` 和一行说明），`--max-cost` 按这个下限计并在 stderr 提示一次；填 0 表示免费；只有用户级文件能配置，`wanli pricing show|set --json` 读写用户级文件的这一节，桌面应用的“模型单价”设置通过它保存）、`checkpoints.enabled`、`subagents`、`mcp.servers`（只有用户级文件能配置，项目级文件里的整节被忽略并给出警告；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`；stdio 服务器另有 `sandbox`：`enabled`（默认 true，false 表示信任该服务器、不受限运行）、`projectWritable`、`network`、`allowedDomains`、`writableRoots`、`readableRoots`，默认全部关闭，见 mcp 一节）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
 
 路径（`Paths`）：`home` = `$WANLI_HOME` 或 `~/.wanli`；`projectRoot` = 最近的含 `.git` 的祖先目录，否则 cwd；`projectStateDir` = `<home>/projects/<哈希>`；`sessionsDir` = `<home>/sessions`。
 
@@ -125,7 +125,7 @@ Anthropic（`anthropic.ts`）：
 - 提示缓存：system 的最后一块和最后一条消息的最后一块带 `cache_control: ephemeral`（5 分钟）。
 - thinking：`thinking: <强度>` → `thinking: {type: adaptive, display: summarized}` + `output_config.effort`；`thinkingBudgetTokens` → `{type: enabled, budget_tokens}`，预算压到本次 `max_tokens` 以下，不足 1024 时这次请求不带 thinking；`off` → `{type: disabled}`。开了 thinking 时不发 `temperature`。thinking 摘要作为 `reasoning` 增量发出并记入 `AssistantMessage.reasoning`。
 - 带工具调用的回合里的 thinking 块（含签名和 `redacted_thinking`）必须原样回传。provider 把这一回合的块序列（thinking、文本、`tool_use` 的 id）以 JSON 文本记在 `AssistantMessage.providerData` 里，随消息写进会话日志；回传时从消息上读，只在它与消息的文本和工具调用一致时使用（逐字段重建，日志里多出来的字段不进请求）。恢复会话后回传的内容与当时相同。没有这个字段的消息（旧会话、别的 provider 留下的历史、被改写过的消息）不带 thinking 回传。
-- 用量：`inputTokens` = `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`，`cachedInputTokens` = `cache_read_input_tokens`。写缓存的 token 按普通输入计价（`Usage` 没有对应字段），费用会略低于账单。
+- 用量：`inputTokens` = `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`，`cachedInputTokens` = `cache_read_input_tokens`。`cacheWriteInputTokens` = `cache_creation_input_tokens`（大于 0 时才有），按 `pricing.cacheWriteInputPerMillion` 计价；5 分钟和 1 小时两档写入价不同，这里只有一个价格，不区分。
 - `stop_reason`：`max_tokens` / `model_context_window_exceeded` → `length`，`refusal` → `content_filter`，有工具调用 → `tool_calls`，其余 → `stop`。
 - 错误：响应头 `x-should-retry` 优先于状态码；529 按 5xx 重试；流里的 `error` 事件在还没有发出增量时重试。
 

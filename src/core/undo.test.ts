@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MemorySession } from '../testing/fakes.ts'
-import { costOf } from './tokens.ts'
+import { addUsage, cacheWritePriceMissing, costOf } from './tokens.ts'
 import { undoSpans, undoTarget } from './undo.ts'
 
 describe('undoTarget', () => {
@@ -43,6 +43,55 @@ describe('costOf', () => {
   it('bills cached input at its own rate', () => {
     const usage = { inputTokens: 1_000_000, cachedInputTokens: 400_000, outputTokens: 500_000 }
     expect(costOf(usage, pricing)).toBeCloseTo(0.6 * 2 + 0.4 * 0.5 + 0.5 * 8)
+  })
+
+  it('bills cache writes at their own rate, and a price of 0 for them means free', () => {
+    const usage = {
+      inputTokens: 1_000_000,
+      cachedInputTokens: 400_000,
+      cacheWriteInputTokens: 200_000,
+      outputTokens: 0,
+    }
+    const at = (cacheWriteInputPerMillion: number) => ({ ...pricing, cacheWriteInputPerMillion })
+    expect(costOf(usage, at(2.5))).toBeCloseTo(0.4 * 2 + 0.4 * 0.5 + 0.2 * 2.5)
+    expect(costOf(usage, at(0))).toBeCloseTo(0.4 * 2 + 0.4 * 0.5)
+    expect(cacheWritePriceMissing(usage, at(0))).toBe(false)
+  })
+
+  it('counts cache writes without a price at the input rate and says the price is missing', () => {
+    const usage = { inputTokens: 1_000_000, cacheWriteInputTokens: 200_000, outputTokens: 0 }
+    expect(costOf(usage, pricing)).toBeCloseTo(2)
+    expect(cacheWritePriceMissing(usage, pricing)).toBe(true)
+    expect(cacheWritePriceMissing({ inputTokens: 10, outputTokens: 1 }, pricing)).toBe(false)
+    // The model's own entry decides, not the default list.
+    const perModel = {
+      ...pricing,
+      cacheWriteInputPerMillion: 2.5,
+      models: { big: { inputPerMillion: 10, cachedInputPerMillion: 1, outputPerMillion: 40 } },
+    }
+    expect(cacheWritePriceMissing(usage, perModel, 'big')).toBe(true)
+    expect(cacheWritePriceMissing(usage, perModel, 'small')).toBe(false)
+  })
+
+  it('has a cost when only cache writes have a price', () => {
+    const only = {
+      inputPerMillion: 0,
+      cachedInputPerMillion: 0,
+      outputPerMillion: 0,
+      cacheWriteInputPerMillion: 5,
+      currency: 'USD',
+    }
+    expect(costOf({ inputTokens: 100, cacheWriteInputTokens: 100, outputTokens: 0 }, only)).toBe(
+      0.0005,
+    )
+  })
+
+  it('sums cache writes and leaves the field out when there were none', () => {
+    const plain = { inputTokens: 1, outputTokens: 1 }
+    expect(addUsage(plain, plain)).not.toHaveProperty('cacheWriteInputTokens')
+    expect(
+      addUsage({ ...plain, cacheWriteInputTokens: 3 }, { ...plain, cacheWriteInputTokens: 4 }),
+    ).toMatchObject({ inputTokens: 2, cacheWriteInputTokens: 7 })
   })
 
   it('is unknown when no price is configured', () => {

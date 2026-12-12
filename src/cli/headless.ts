@@ -1,6 +1,6 @@
 import type { App } from '../app.ts'
 import { HarnessError, RunLimitError, errorMessage } from '../core/errors.ts'
-import { costOf } from '../core/tokens.ts'
+import { cacheWritePriceMissing, costOf } from '../core/tokens.ts'
 import type { AgentEvent, Session, TurnEndReason, TurnResult, Usage } from '../core/types.ts'
 import { createHeadlessApprover } from './approval.ts'
 import { HEADLESS_NO_USER } from './question.ts'
@@ -151,6 +151,17 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
       costNotice?.(stopped)
       costNotice = undefined
     }
+    let cacheWriteWarned = false
+    /** Said once: the limit then counts by a lower bound of what the provider bills. */
+    const warnCacheWrite = (): void => {
+      if (cacheWriteWarned) return
+      cacheWriteWarned = true
+      err.line(
+        style.yellow(
+          '[--max-cost: cache writes have no price (pricing.cacheWriteInputPerMillion); they count at the input price, so the real cost can be higher]',
+        ),
+      )
+    }
     const checkCost = (event: AgentEvent): void => {
       // What an interrupted run still logs did not stop it.
       if (options.maxCost === undefined || overBudget || controller.signal.aborted) return
@@ -161,13 +172,16 @@ export async function runHeadless(runtime: Runtime): Promise<number> {
         const cost =
           (unlogged.get(event.call.id) ?? 0) +
           (costOf(inner.usage, pricing, inner.model ?? model) ?? 0)
+        if (cacheWritePriceMissing(inner.usage, pricing, inner.model ?? model)) warnCacheWrite()
         unlogged.set(event.call.id, cost)
       } else if (event.type === 'tool_end') {
         unlogged.delete(event.call.id)
       } else if (event.type !== 'assistant_message' && event.type !== 'compaction') {
         return
       }
-      const logged = summarizeUsage(usageEvents(current, before), pricing, model).cost ?? 0
+      const loggedUsage = summarizeUsage(usageEvents(current, before), pricing, model)
+      if (loggedUsage.cacheWriteUnpriced) warnCacheWrite()
+      const logged = loggedUsage.cost ?? 0
       const spent = [...unlogged.values()].reduce((sum, cost) => sum + cost, logged)
       // Sums of decimal prices fall a rounding error short of the amount they add up to.
       if (spent < options.maxCost * (1 - 1e-9)) return
