@@ -4,6 +4,7 @@ import { createApp, type App, type AppOptions } from '../app.ts'
 import { HELP_TEXT, UsageError, parseArgs, type ParsedArgs } from './args.ts'
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE, runHeadless } from './headless.ts'
 import { runExport } from './export.ts'
+import { runWorktrees } from './worktrees.ts'
 import { runInteractive } from './interactive.ts'
 import { runNativeSandbox } from './native.ts'
 import { runPricing } from './pricing.ts'
@@ -95,6 +96,18 @@ export async function main(argv: string[], io: CliIO = {}): Promise<number> {
         stderr,
         createApp: io.createApp ?? createApp,
         onInterrupt: io.onInterrupt ?? onSigint,
+      })
+    } catch (error) {
+      return fail(error)
+    }
+  }
+
+  if (argv[0] === 'worktrees') {
+    try {
+      return await runWorktrees(argv.slice(1), {
+        cwd: resolve(io.cwd ?? process.cwd()),
+        env: io.env ?? process.env,
+        stdout,
       })
     } catch (error) {
       return fail(error)
