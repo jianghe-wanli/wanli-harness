@@ -158,10 +158,14 @@ async function tryAcquire(path: string, now: () => Date, depth: number): Promise
       }
       blockedBy = seen
       if (depth >= MAX_CLAIM_DEPTH) break
-      if (!(await removeStale(path, seen.holder.token, now, depth))) {
-        // Someone else is taking the stale lock over right now; see who ends up holding it.
-        await sleep(RETRY_BASE_MS + Math.random() * RETRY_JITTER_MS)
+      const claimBlockedBy = await removeStale(path, seen.holder.token, now, depth)
+      if (claimBlockedBy === undefined) continue
+      // The claim already waited its full time for a file that stayed busy; waiting that long again each round would take minutes.
+      if (claimBlockedBy !== 'takeover' && claimBlockedBy.state === 'busy') {
+        return { ok: false, blockedBy: claimBlockedBy }
       }
+      // Someone else is taking the stale lock over right now; see who ends up holding it.
+      await sleep(RETRY_BASE_MS + Math.random() * RETRY_JITTER_MS)
     }
     return { ok: false, blockedBy }
   } finally {
@@ -171,21 +175,21 @@ async function tryAcquire(path: string, now: () => Date, depth: number): Promise
   }
 }
 
-/** Removes the lock at `path` if it still carries `staleToken`. Resolves false when another process holds the claim. */
+/** Removes the lock at `path` if it still carries `staleToken`. Resolves with what kept it from the claim when it could not have it. */
 async function removeStale(
   path: string,
   staleToken: string,
   now: () => Date,
   depth: number,
-): Promise<boolean> {
+): Promise<Seen | 'takeover' | undefined> {
   const claimPath = `${path}.claim-${staleToken}`
   const claim = await tryAcquire(claimPath, now, depth + 1)
-  if (!claim.ok) return false
+  if (!claim.ok) return claim.blockedBy
   try {
     // Only the claim holder may remove the lock with this token, and a token
     // is never reused, so what is removed here is the stale lock or nothing.
     await removeIfOurs(path, staleToken)
-    return true
+    return undefined
   } finally {
     try {
       await removeIfOurs(claimPath, claim.token)

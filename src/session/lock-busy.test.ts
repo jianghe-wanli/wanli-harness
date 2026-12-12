@@ -156,6 +156,20 @@ describe('a lock file that Windows will not open while another process removes o
     expect(readdirSync(root)).toEqual(['session.jsonl.lock'])
   }, 30_000)
 
+  it('gives up on a stale lock after one full wait when the claim on it stays busy', async () => {
+    const text = plant(await deadPid())
+    faults.path = `${lock}.claim-${'ab'.repeat(16)}`
+    fail({ link: Infinity, open: Infinity, readFile: Infinity })
+    const started = Date.now()
+    await expect(acquireLock(lock, 'the session')).rejects.toMatchObject({
+      code: 'session_locked',
+      message: expect.stringContaining('try again'),
+    })
+    expect(Date.now() - started).toBeLessThan(15_000)
+    expect(readFileSync(lock, 'utf8')).toBe(text)
+    expect(readdirSync(root)).toEqual(['session.jsonl.lock'])
+  }, 30_000)
+
   it('releases a lock whose removal is refused at first', async () => {
     const taken = await acquireLock(lock, 'the session')
     fail({ unlink: 2 })
