@@ -1014,6 +1014,47 @@ describe('runTurn checkpoints', () => {
     expect(await run('go')).toMatchObject({ reason: 'done' })
     expect(types(session)).not.toContain('checkpoint')
   })
+
+  it('marks a checkpoint a background command ended during', async () => {
+    // The command writes after its files were saved and ends before the save returns:
+    // only a marked checkpoint puts what it wrote in a span undo takes back.
+    let running = false
+    let saves = 0
+    const checkpointer = {
+      save: async () => {
+        saves += 1
+        // The third save follows the tool call, which started the command.
+        if (saves === 3) running = false
+        return `k${saves}`
+      },
+      restore: async () => [],
+      revert: async () => [],
+    }
+    const start = defineTool<Record<string, never>>({
+      spec: { name: 'start', description: 'Starts a command.', parameters: { type: 'object' } },
+      parse: () => ({}),
+      permissions: () => [],
+      execute: async () => {
+        running = true
+        return { content: 'started' }
+      },
+    })
+    const { run, session } = setup([{ toolCalls: [call('c1', 'start', {})] }, { text: 'done' }], {
+      checkpointer,
+      tools: new ToolRegistry([start]),
+      backgroundRunning: () => running,
+    })
+    await run('go')
+
+    const marked = session
+      .events()
+      .flatMap((event) => (event.type === 'checkpoint' ? [[event.id, event.background]] : []))
+    expect(marked).toEqual([
+      ['k1', undefined],
+      ['k2', undefined],
+      ['k3', true],
+    ])
+  })
 })
 
 describe('runTurn nested runs', () => {

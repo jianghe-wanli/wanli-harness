@@ -148,6 +148,10 @@ export async function runTurn(
 
   const checkpoint = async (kind: 'turnStart' | 'before' | 'after'): Promise<void> => {
     if (deps.checkpointer === undefined) return
+    const background = (): boolean => deps.backgroundRunning?.(session.meta.id) === true
+    // Asked before the save as well: a command that ends while the files are saved may have
+    // written after they were read, and only a marked checkpoint puts that in a span.
+    const before = background()
     // Checkpoints are a convenience: a turn must not fail because one could not be taken.
     const id = await deps.checkpointer.save().catch(() => undefined)
     if (id === undefined) return
@@ -156,7 +160,7 @@ export async function runTurn(
       id,
       ...(kind === 'turnStart' ? { turnStart: true } : {}),
       beforeTools: kind === 'before',
-      ...(deps.backgroundRunning?.(session.meta.id) === true ? { background: true } : {}),
+      ...(before || background() ? { background: true } : {}),
     })
   }
   /**

@@ -68,7 +68,7 @@ src/testing/      测试用内存替身
 - 模型请求在流式输出途中被中止时，provider 抛 `RequestAbortedError`，带上到那时为止的用量：服务端已经报过用量就用它，否则按已发送和已收到的文本估算（`estimated: true`；中日韩文字每字算 1 个 token，其余每 4 个字符算 1 个）。循环把它记成一条 usage 事件（`aborted: true`，估算的再带 `estimated: true`），计入回合用量和费用；这类事件不用于判断是否压缩（回复没有进入对话）。压缩器的摘要请求被中止时，由压缩器自己记一条 `source: 'compaction'` 的同类事件。响应头到达之前就中止的请求没有用量可记。
 - 中止信号的 `reason` 是 `RunLimitError` 时（无界面模式的 `--max-cost`），被打断的工具调用的结果写「Stopped because the --max-cost limit was reached …」，否则写「Interrupted by the user …」（`stoppedBy(signal)`）。
 
-快照：给了 `checkpointer` 时，回合开始前（user 消息之前）`save` 一次，追加带 `turnStart` 的 `checkpoint` 事件。工具调用真正开始执行之前（权限已经放行之后）再 `save` 一次，事件带 `beforeTools: true`；这一批执行完、或者中途要停下来等人审批之前 `save` 一次，带 `beforeTools: false`。id 没变也照记：撤销靠这些事件确定工具是在哪几段时间里运行的，模型作答和等人审批的时间不算在内。没有执行的调用（被拒绝、参数不合法、被打断）不产生快照。`save` 失败不影响回合。给了 `backgroundRunning(sessionId)` 且它返回 true 时（本会话有后台命令在运行），快照事件另带 `background: true`。
+快照：给了 `checkpointer` 时，回合开始前（user 消息之前）`save` 一次，追加带 `turnStart` 的 `checkpoint` 事件。工具调用真正开始执行之前（权限已经放行之后）再 `save` 一次，事件带 `beforeTools: true`；这一批执行完、或者中途要停下来等人审批之前 `save` 一次，带 `beforeTools: false`。id 没变也照记：撤销靠这些事件确定工具是在哪几段时间里运行的，模型作答和等人审批的时间不算在内。没有执行的调用（被拒绝、参数不合法、被打断）不产生快照。`save` 失败不影响回合。给了 `backgroundRunning(sessionId)` 且它在 `save` 之前或之后返回 true 时（本会话有后台命令在运行，或在保存期间刚结束），快照事件另带 `background: true`；只在保存之后问的话，命令在保存期间写完文件并结束，它写的东西就不在任何一段里，撤销不掉。
 
 嵌套运行：工具可以在 `execute` 里跑一个嵌套的 agent（子 agent）。它经 `ctx.emit` 交出的事件由循环包成 `subagent` 事件（带所属的工具调用）发给界面层；`ToolResult.spent` 里的模型用量由循环记成 `source: 'subagent'` 的 `usage` 事件，并计入本回合的 token 预算。
 

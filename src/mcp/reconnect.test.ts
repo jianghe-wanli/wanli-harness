@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultMcpSandbox, type McpServerConfig } from '../core/config.ts'
 import { runTurn } from '../core/loop.ts'
 import { projectTools } from '../core/projection.ts'
@@ -219,29 +219,36 @@ describe('a stdio server that exited', () => {
   })
 
   // The reader leaves after four lines (the handshake, the list and one call) while the server lives on.
-  const FOUR_LINES = `i=0; while [ $i -lt 4 ] && IFS= read -r line; do printf '%s\\n' "$line"; i=$((i+1)); done`
+  // It says so in the file `left` once nothing holds the reading end of the harness's pipe any more.
+  const fourLines = (left: string): string =>
+    `i=0; while [ $i -lt 4 ] && IFS= read -r line; do printf '%s\\n' "$line"; i=$((i+1)); done; exec 0<&- 3<&-; : > ${left}`
   it.skipIf(process.platform === 'win32')(
     'is started again when it stopped reading its input but still runs',
     async () => {
       const config = stdio({ ignoreStdinEnd: true })
-      const quoted = [config.command ?? '', ...(config.args ?? [])].map(
-        (part) => `'${part.replaceAll("'", "'\\''")}'`,
-      )
+      const quote = (part: string): string => `'${part.replaceAll("'", "'\\''")}'`
+      const quoted = [config.command ?? '', ...(config.args ?? [])].map(quote)
+      const left = join(dir, 'left')
       const hub = await connect({
         s: {
           ...config,
           command: '/bin/sh',
           args: [
             '-c',
-            `exec 3<&0 0</dev/null; (${FOUR_LINES}) <&3 | (exec 3<&-; ${quoted.join(' ')}) & exec 3<&-; wait`,
+            `exec 3<&0 0</dev/null; (${fourLines(quote(left))}) <&3 | (exec 3<&-; ${quoted.join(' ')}) & exec 3<&-; wait`,
           ],
         },
       })
       expect(await call(hub, 'mcp__s__echo', { n: 1 })).toEqual({ content: '{"n":1}' })
 
-      // The first write after the reader left may still be accepted by the pipe; no call is sent twice.
-      const lost = await call(hub, 'mcp__s__echo', { n: 2 }, AbortSignal.timeout(500))
-      expect(lost.isError).toBe(true)
+      // Until the reader has left, the pipe accepts a write nobody reads: that call would wait
+      // for an answer, and the harness would learn of the closed input only from a later write.
+      await vi.waitFor(() => expect(existsSync(left)).toBe(true), 10_000)
+      const lost = await call(hub, 'mcp__s__echo', { n: 2 })
+      expect(lost).toMatchObject({
+        isError: true,
+        content: expect.stringContaining('the server closed its input'),
+      })
       expect(await call(hub, 'mcp__s__echo', { n: 3 })).toEqual({ content: '{"n":3}' })
       expect(starts()).toBe(2)
       expect(callsReceived('echo')).toBe(2)
