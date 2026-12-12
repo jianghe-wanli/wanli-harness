@@ -465,6 +465,50 @@ export async function createApp(options: AppOptions): Promise<App> {
       )
     }
 
+    const backgroundRunning = (sessionId: string): boolean =>
+      bash.background
+        .status()
+        .some((each) => each.sessionId === sessionId && each.state === 'running')
+    // Sessions whose log may end in a checkpoint marked `background`, and those with a turn in progress.
+    const marked = new Map<string, Session>()
+    const inTurn = new Set<string>()
+    let closing: Promise<void> = Promise.resolve()
+    /**
+     * Once the last background command of a session has ended, a checkpoint ends the span undo
+     * takes back, so that later changes by the user are not counted as the command's. During a
+     * turn the loop's own checkpoints do that; this one would cut a span of running tool calls.
+     * `how` says what is known: `ended` is called when the command ends, so the files as they
+     * are now are what it left. `found` is called before a session is used again: a log still
+     * ending in a marked checkpoint then was left by a harness that could not log the end (it
+     * was killed, the session was closed first, or the log is a fork). When the command ended
+     * is not known, so the span is ended where it began: undo leaves what came after it alone
+     * instead of taking back what the user may have changed since.
+     */
+    const closeBackgroundSpan = (session: Session, how: 'ended' | 'found'): Promise<void> => {
+      closing = closing.then(async () => {
+        const id = session.meta.id
+        if (checkpointer === undefined || inTurn.has(id) || backgroundRunning(id)) return
+        marked.delete(id)
+        const last = session.events().findLast((event) => event.type === 'checkpoint')
+        if (last?.type !== 'checkpoint' || last.background !== true) return
+        // Tool calls were cut short as well: their span reaches up to now, as it does without a background command.
+        if (how === 'found' && last.beforeTools === true) return
+        // Like the loop's checkpoints, a convenience: e.g. the session may be closed by now.
+        try {
+          const saved = how === 'ended' ? await checkpointer.save() : last.id
+          if (saved !== undefined) {
+            await session.append({ type: 'checkpoint', id: saved, beforeTools: false })
+          }
+        } catch {
+          // The span stays open in the log; `found` ends it when the session is used again.
+        }
+      })
+      return closing
+    }
+    bash.background.onChange(() => {
+      for (const session of marked.values()) void closeBackgroundSpan(session, 'ended')
+    })
+
     const turn = async (
       session: Session,
       input: string,
@@ -493,6 +537,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           compactor,
           limits: config.limits,
           ...(checkpointer !== undefined ? { checkpointer } : {}),
+          backgroundRunning,
         },
         session,
         // What happened to background commands since the model last heard of them, e.g. between turns.
@@ -558,6 +603,8 @@ export async function createApp(options: AppOptions): Promise<App> {
       async close() {
         try {
           await bash.background.close()
+          // The checkpoints that end the spans of what was just stopped, for sessions still open.
+          await closing
         } finally {
           await mcp.close()
         }
@@ -568,6 +615,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         if (target === undefined) return undefined
         // Restoring changes the workspace: refuse before that when another process owns the session.
         await session.claim()
+        await closeBackgroundSpan(session, 'found')
         const before = await checkpointer.save()
         const files = await checkpointer.revert(undoSpans(session.events(), target))
         await answerUnansweredCalls(session)
@@ -605,10 +653,15 @@ export async function createApp(options: AppOptions): Promise<App> {
         if (signal?.aborted === true) stopBackground()
         signal?.addEventListener('abort', stopBackground, { once: true })
         try {
+          await closeBackgroundSpan(session, 'found')
+          inTurn.add(session.meta.id)
+          marked.set(session.meta.id, session)
           return await turn(session, input, runOptions, about)
         } finally {
           signal?.removeEventListener('abort', stopBackground)
           await stopping
+          inTurn.delete(session.meta.id)
+          await closeBackgroundSpan(session, 'ended')
         }
       },
     }

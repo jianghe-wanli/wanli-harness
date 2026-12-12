@@ -33,6 +33,8 @@ export interface LoopDeps {
   limits: LimitsConfig
   /** When given, the workspace files are recorded before the turn and before each batch of tool calls. */
   checkpointer?: Checkpointer
+  /** Whether session `sessionId` has a background command running; checkpoints taken while it says true are marked `background`. */
+  backgroundRunning?: (sessionId: string) => boolean
 }
 
 /** What a tool call came to, and how long it ran without the wait for approval. */
@@ -154,6 +156,7 @@ export async function runTurn(
       id,
       ...(kind === 'turnStart' ? { turnStart: true } : {}),
       beforeTools: kind === 'before',
+      ...(deps.backgroundRunning?.(session.meta.id) === true ? { background: true } : {}),
     })
   }
   /**
