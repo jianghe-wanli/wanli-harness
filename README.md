@@ -246,6 +246,7 @@ lsp:
       extensions: [.ts, .tsx, .js, .jsx, .mts, .cts]
       # 它要找得到 typescript：项目的 node_modules 里有，或者在这里指出来
       # initializationOptions: { tsserver: { path: /usr/lib/node_modules/typescript/lib } }
+      # 注意：typescript 要装 5.x（npm i -g typescript@5）。typescript 7 见下面的说明
     python: # npm i -g pyright
       command: pyright-langserver
       args: [--stdio]
@@ -265,6 +266,17 @@ lsp:
     c: # apt install clangd
       command: clangd
       extensions: [.c, .h, .cc, .cpp, .hpp]
+```
+
+**TypeScript 7。** `npm i typescript` 现在默认装的是 7.x（Go 写的原生版），包里没有 `lib/tsserver.js`。typescript-language-server 6.1.0 靠 tsserver 工作，配上 TypeScript 7 时 `initialize` 就失败（`Could not find a valid TypeScript installation`），服务器状态是 `failed`，拿不到诊断；这是这两个上游程序之间的不兼容，不是 harness 的问题。两个办法：给 typescript-language-server 配 `typescript@5`（上表验证的组合）；或者不用 typescript-language-server，直接用 TypeScript 7 自带的语言服务器（7.0.2 在同一台机器的沙箱里验证过，诊断和重启都正常）：
+
+```yaml
+lsp:
+  servers:
+    typescript: # npm i -g typescript（7.x）
+      command: tsc
+      args: [--lsp, --stdio]
+      extensions: [.ts, .tsx, .mts, .cts]
 ```
 
 沙箱断网，所以依赖要事先下载好（`go mod download`、`cargo fetch`、`npm install`），否则服务器会报找不到模块；第三方依赖在 `~/go/pkg/mod`、`~/.cargo/registry` 这类目录里时，要不要用 `readableRoots` 取决于你的沙箱把家目录的哪些部分遮住了。验证时用的项目都没有第三方依赖，这一点**没有测过**。

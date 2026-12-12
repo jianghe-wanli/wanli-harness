@@ -449,6 +449,22 @@ describe('the sandbox', () => {
   const confined = (scenario: Record<string, unknown> = {}): LspServerConfig =>
     server(scenario, { sandbox: defaultMcpSandbox() })
 
+  it('does not name the harness process to a confined server, which could look for it in vain and exit', async () => {
+    const lsp = lspOf({ fake: confined() }, { launch: fakeSandbox().launch })
+    await write(lsp, 'a.fk', 'fine\n')
+    const hello = received().find((message) => message.method === 'initialize')
+    expect(hello?.params.processId).toBeNull()
+  })
+
+  it('names the harness process to a trusted server, so that it ends itself when the harness is gone', async () => {
+    const lsp = lspOf({ fake: server({ watchParentMs: 20 }) })
+    await write(lsp, 'a.fk', 'fine\n')
+    const hello = received().find((message) => message.method === 'initialize')
+    expect(hello?.params.processId).toBe(process.pid)
+    await new Promise((done) => setTimeout(done, 200))
+    expect(lsp.status()[0]?.state).toBe('ready')
+  })
+
   it('is what a server starts in, with the closed defaults, and is let go when the server stops', async () => {
     const sandbox = fakeSandbox()
     const lsp = lspOf(
