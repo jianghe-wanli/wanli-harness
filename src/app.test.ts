@@ -1709,6 +1709,65 @@ describe.skipIf(process.platform === 'win32')('background commands', () => {
     await app.close()
   })
 
+  const lateWriter = (): ScriptedStep[] => [
+    bash('b1', 'bash', { command: 'sleep 0.3; echo late > late.txt; sleep 60', background: true }),
+    { text: 'started' },
+  ]
+
+  it('closing the app while the session stays open ends the span of what it stopped', async () => {
+    const app = await createApp(options(lateWriter()))
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    await waitFor(() => existsSync(join(project, 'late.txt')))
+    await app.close()
+    expect(checkpoints(session).at(-1)).not.toHaveProperty('background')
+    await writeFile(join(project, 'mine.txt'), 'by hand\n')
+
+    const next = await createApp(options([]))
+    expect(await next.undo(session)).toEqual({ files: ['late.txt'] })
+    expect(existsSync(join(project, 'mine.txt'))).toBe(true)
+    await session.close()
+    await next.close()
+  })
+
+  it('a log left with an open background span does not make a later undo take back what came after it', async () => {
+    const app = await createApp(options(lateWriter()))
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    await waitFor(() => existsSync(join(project, 'late.txt')))
+    // The session is closed first, so the end of the command cannot be logged.
+    await session.close()
+    await app.close()
+    await writeFile(join(project, 'mine.txt'), 'by hand\n')
+
+    const next = await createApp(options([{ text: 'hello' }]))
+    const resumed = await next.sessions.open(session.meta.id)
+    expect(checkpoints(resumed).at(-1)).toMatchObject({ background: true })
+    expect(await next.undo(resumed)).toEqual({ files: [] })
+    expect(existsSync(join(project, 'mine.txt'))).toBe(true)
+    expect(existsSync(join(project, 'late.txt'))).toBe(true)
+    await resumed.close()
+    await next.close()
+  })
+
+  it('a turn after such a log does not count what changed in between as the earlier turn', async () => {
+    const app = await createApp(options(lateWriter()))
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    await session.close()
+    await app.close()
+    await writeFile(join(project, 'mine.txt'), 'by hand\n')
+
+    const next = await createApp(options([{ text: 'hello' }]))
+    const resumed = await next.sessions.open(session.meta.id)
+    await next.run(resumed, 'hi')
+    expect(await next.undo(resumed)).toEqual({ files: [] })
+    expect(await next.undo(resumed)).toEqual({ files: [] })
+    expect(existsSync(join(project, 'mine.txt'))).toBe(true)
+    await resumed.close()
+    await next.close()
+  })
+
   it('a subagent has bash without background and neither bash_output nor bash_stop', async () => {
     const llm = new ScriptedLLM([
       bash('t1', 'task', { description: 'look around', prompt: 'look around' }),
