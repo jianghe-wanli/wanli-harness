@@ -245,7 +245,12 @@ describe('response', () => {
       reasoning: 'Let me think.',
     })
     expect(response.finishReason).toBe('stop')
-    expect(response.usage).toEqual({ inputTokens: 420, outputTokens: 42, cachedInputTokens: 300 })
+    expect(response.usage).toEqual({
+      inputTokens: 420,
+      outputTokens: 42,
+      cachedInputTokens: 300,
+      cacheWriteInputTokens: 100,
+    })
   })
 
   it('assembles parallel tool calls from argument fragments', async () => {

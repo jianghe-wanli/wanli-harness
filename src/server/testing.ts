@@ -1,4 +1,4 @@
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import {
   createAskUserTool,
@@ -220,6 +220,10 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         config,
         paths,
         memory: createMemoryStore({ home: paths.home, projectStateDir: paths.projectStateDir }),
+        worktrees: {
+          list: async () => ({ dir: join(paths.home, 'worktrees'), worktrees: [], branches: [] }),
+          prune: async () => ({ removed: [], kept: [], problems: [] }),
+        },
         warnings: spec.warnings ?? [],
         llm: model,
         tools,

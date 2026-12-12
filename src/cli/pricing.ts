@@ -29,9 +29,13 @@ Commands:
                  with them; the rest of the file is kept. Prints the result.
 
 JSON: {"currency":"USD","inputPerMillion":1,"cachedInputPerMillion":0.1,
-"outputPerMillion":2,"models":{"<model>":{"inputPerMillion":3,
-"cachedInputPerMillion":0.3,"outputPerMillion":6}}}
+"outputPerMillion":2,"cacheWriteInputPerMillion":1.25,"models":{"<model>":
+{"inputPerMillion":3,"cachedInputPerMillion":0.3,"outputPerMillion":6,
+"cacheWriteInputPerMillion":3.75}}}
 A request is priced with the entry of its model, else with the top-level prices.
+cacheWriteInputPerMillion (tokens written to the prompt cache, reported by the
+Anthropic API) is optional: left out, the price is unknown, such tokens count
+at the input price and the cost is shown as approximate (~).
 `
 
 export const MAX_PRICE = 1_000_000
@@ -39,7 +43,12 @@ export const MAX_PRICED_MODELS = 200
 export const MAX_MODEL_NAME_CHARS = 200
 export const MAX_CURRENCY_CHARS = 12
 const MAX_INPUT_BYTES = 256 * 1024
-const PRICE_KEYS = ['inputPerMillion', 'cachedInputPerMillion', 'outputPerMillion'] as const
+const PRICE_KEYS = [
+  'inputPerMillion',
+  'cachedInputPerMillion',
+  'outputPerMillion',
+  'cacheWriteInputPerMillion',
+] as const
 
 export interface PricingIO {
   stdin: NodeJS.ReadableStream
@@ -76,7 +85,10 @@ function prices(raw: Record<string, unknown>, where: string): ModelPrice {
   return price
 }
 
-/** A price list from outside (a file, stdin), checked field by field; missing prices are 0. */
+/**
+ * A price list from outside (a file, stdin), checked field by field; missing prices are 0,
+ * except the cache-write price, which stays absent: unknown.
+ */
 export function checkPricing(raw: unknown, where = 'pricing', legacy = false): PricingConfig {
   const root = mapping(raw, where)
   for (const key of Object.keys(root)) {
@@ -249,7 +261,8 @@ async function readAll(stream: NodeJS.ReadableStream): Promise<string> {
 }
 
 function row(label: string, price: ModelPrice): string {
-  return `  ${label}  in ${price.inputPerMillion}, cached in ${price.cachedInputPerMillion}, out ${price.outputPerMillion}`
+  const write = price.cacheWriteInputPerMillion
+  return `  ${label}  in ${price.inputPerMillion}, cached in ${price.cachedInputPerMillion}, out ${price.outputPerMillion}, cache write ${write ?? 'unknown'}`
 }
 
 /** `wanli pricing ...`: shows or replaces the prices in the user config. */

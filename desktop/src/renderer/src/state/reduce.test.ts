@@ -75,6 +75,37 @@ test('the view of a reopened session comes from its log alone', () => {
   expect(s.view.snapshots).toHaveLength(1)
 })
 
+test('cache writes are counted apart, and the cost is marked approximate while they have no price', () => {
+  const events = log({
+    type: 'usage',
+    usage: {
+      inputTokens: 1000,
+      outputTokens: 0,
+      cachedInputTokens: 500,
+      cacheWriteInputTokens: 200,
+    },
+    model: 'm',
+  })
+  const view = (cacheWriteInputPerMillion?: number) =>
+    openSession({
+      info: {
+        ...INFO,
+        pricing: {
+          ...INFO.pricing,
+          ...(cacheWriteInputPerMillion === undefined ? {} : { cacheWriteInputPerMillion }),
+        },
+      },
+      events,
+    }).view.usage
+
+  expect(view()).toMatchObject({ input: 1000, cached: 500, cacheWrite: 200, costApproximate: true })
+  expect(view().cost).toBeCloseTo((300 * 1 + 500 * 0.1 + 200 * 1) / 1e6)
+  expect(view(1.25)).toMatchObject({ cacheWrite: 200, costApproximate: false })
+  expect(view(1.25).cost).toBeCloseTo((300 * 1 + 500 * 0.1 + 200 * 1.25) / 1e6)
+  expect(view(0).cost).toBeCloseTo((300 * 1 + 500 * 0.1) / 1e6)
+  expect(view(0).costApproximate).toBe(false)
+})
+
 test('streamed text shows at once and is replaced, not doubled, by the logged message', () => {
   let s = reduce(start(), { type: 'turn_started', input: 'hi', at: AT })
   expect(s.view.running).toBe(true)

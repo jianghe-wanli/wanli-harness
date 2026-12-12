@@ -75,7 +75,7 @@ describe('ConnectionManager', () => {
     extraEnv = {}
     settings = {
       theme: 'system',
-      provider: { baseUrl: 'https://api.example.com/v1', model: 'model-x' },
+      provider: { api: '', baseUrl: 'https://api.example.com/v1', model: 'model-x' },
       hasApiKey: true,
       permissionMode: 'default',
       sandboxEngine: 'wsl2',
@@ -86,6 +86,14 @@ describe('ConnectionManager', () => {
     manager.killAll()
     await until(() => alive() === 0, 'processes to end')
     rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('hands the chosen provider API to the launcher, and nothing when the config decides', async () => {
+    await manager.connect({ projectId: PROJECT })
+    expect(starts[0]).not.toHaveProperty('api')
+    settings = { ...settings, provider: { ...settings.provider, api: 'anthropic' } }
+    await manager.connect({ projectId: PROJECT })
+    expect(starts[1]).toMatchObject({ api: 'anthropic' })
   })
 
   it('starts a process, initializes it and opens a new session', async () => {

@@ -8,7 +8,7 @@ import { DesktopError } from './errors.ts'
 const ID = '123e4567-e89b-12d3-a456-426614174000'
 const SETTINGS: Settings = {
   theme: 'system',
-  provider: { baseUrl: '', model: '' },
+  provider: { api: '', baseUrl: '', model: '' },
   hasApiKey: false,
   permissionMode: 'default',
   wslDistro: 'Ubuntu',

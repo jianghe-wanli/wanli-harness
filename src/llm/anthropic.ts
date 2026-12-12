@@ -367,11 +367,13 @@ export class AnthropicAssembler implements StreamAssembler {
     const usage = this.#usage
     if (usage.input_tokens === undefined) return undefined
     const cacheRead = usage.cache_read_input_tokens
+    const cacheWrite = usage.cache_creation_input_tokens
     return {
       // The API counts cache reads and writes apart from `input_tokens`.
-      inputTokens: usage.input_tokens + (usage.cache_creation_input_tokens ?? 0) + (cacheRead ?? 0),
+      inputTokens: usage.input_tokens + (cacheWrite ?? 0) + (cacheRead ?? 0),
       outputTokens: usage.output_tokens ?? 0,
       ...(cacheRead !== undefined ? { cachedInputTokens: cacheRead } : {}),
+      ...(cacheWrite !== undefined && cacheWrite > 0 ? { cacheWriteInputTokens: cacheWrite } : {}),
     }
   }
 

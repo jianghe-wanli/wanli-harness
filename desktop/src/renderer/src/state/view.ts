@@ -122,9 +122,13 @@ export interface Snapshot {
 export interface UsageView {
   input: number
   cached: number
+  /** Input tokens written to the provider's cache, where the provider bills them apart. */
+  cacheWrite: number
   output: number
   subagent: number
   cost?: number
+  /** True when cache writes had no price and were counted at the input price: `cost` is a lower bound. */
+  costApproximate: boolean
   currency: string
   contextUsed: number
   contextWindow: number
@@ -427,16 +431,24 @@ function priceOf(
 }
 
 function isPriced(price: Omit<Pricing, 'currency' | 'models'>): boolean {
-  return price.inputPerMillion > 0 || price.cachedInputPerMillion > 0 || price.outputPerMillion > 0
+  return (
+    price.inputPerMillion > 0 ||
+    price.cachedInputPerMillion > 0 ||
+    price.outputPerMillion > 0 ||
+    (price.cacheWriteInputPerMillion ?? 0) > 0
+  )
 }
 
 /** What a request of `model` cost; 0 when that model has no price. */
 export function usageCost(usage: Usage, pricing: Pricing, model?: string): number {
   const price = priceOf(pricing, model)
   const cached = Math.min(usage.cachedInputTokens ?? 0, usage.inputTokens)
+  const written = Math.min(usage.cacheWriteInputTokens ?? 0, usage.inputTokens - cached)
   return (
-    ((usage.inputTokens - cached) * price.inputPerMillion +
+    ((usage.inputTokens - cached - written) * price.inputPerMillion +
       cached * price.cachedInputPerMillion +
+      // Without a price of their own cache writes count as input: a lower bound, never free.
+      written * (price.cacheWriteInputPerMillion ?? price.inputPerMillion) +
       usage.outputTokens * price.outputPerMillion) /
     1_000_000
   )
@@ -550,8 +562,10 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
   const usage: UsageView = {
     input: 0,
     cached: 0,
+    cacheWrite: 0,
     output: 0,
     subagent: 0,
+    costApproximate: false,
     currency: info.pricing.currency,
     contextUsed: 0,
     contextWindow: info.provider.contextWindow,
@@ -738,7 +752,13 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
         const t = turns.at(-1)
         const cost = priced ? usageCost(u, info.pricing, event.model) : 0
         requests++
-        if (isPriced(priceOf(info.pricing, event.model))) pricedRequests++
+        const price = priceOf(info.pricing, event.model)
+        if (isPriced(price)) {
+          pricedRequests++
+          if ((u.cacheWriteInputTokens ?? 0) > 0 && price.cacheWriteInputPerMillion === undefined) {
+            usage.costApproximate = true
+          }
+        }
         if (usage.cost !== undefined) usage.cost += cost
         if (t?.cost !== undefined) t.cost += cost
         if (event.source === 'subagent') {
@@ -751,6 +771,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
         } else {
           usage.input += u.inputTokens
           usage.cached += u.cachedInputTokens ?? 0
+          usage.cacheWrite += u.cacheWriteInputTokens ?? 0
           usage.output += u.outputTokens
           if (t) {
             t.inputTokens += u.inputTokens

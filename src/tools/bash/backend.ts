@@ -19,6 +19,7 @@ import {
 } from './sandbox.ts'
 import type { RunInput, RunOutcome } from './run.ts'
 import { createMxcBackend, type MxcOptions } from './mxc.ts'
+import { createSeatbeltBackend } from './seatbelt.ts'
 import { detectWsl, readDrives, withoutInteropEnv, type WslHost } from './wsl.ts'
 
 export type { SandboxLayout } from './sandbox.ts'
@@ -38,9 +39,9 @@ export interface SandboxCommand {
   env: Record<string, string>
 }
 
-/** The allowlist proxy of one command. */
+/** What a backend set up around one command: the allowlist proxy, and whatever else ends with the command. */
 export interface SandboxNetwork {
-  /** Ends the proxy and returns what it allowed and denied. Call once the command is over. */
+  /** Ends it and returns what the proxy, if there was one, allowed and denied. Call once the command is over. */
   finish(): Promise<NetworkActivity[]>
 }
 
@@ -99,6 +100,8 @@ export interface SandboxBackend {
   readonly name: string
   /** The shell commands are written for; a POSIX shell when absent. */
   readonly shell?: 'powershell'
+  /** Set where commands get `$TMPDIR` instead of a private `/tmp`, and no loopback network of their own. */
+  readonly platform?: 'macos'
   /**
    * Checks, by really starting a confined process, that `request` can be honoured on this host.
    * A check stopped by `signal` is a refusal, never a success.
@@ -262,13 +265,16 @@ function createUnavailableBackend(reason: string): SandboxBackend {
   }
 }
 
-/** The backend for `platform`. On Windows the user's `sandbox.windows` picks between none (run inside WSL2) and MXC. */
+/** The backend for `platform`: bubblewrap on Linux, Seatbelt on macOS. On Windows the user's `sandbox.windows` picks between none (run inside WSL2) and MXC. */
 export function selectSandboxBackend(
   platform: string,
   options: BubblewrapOptions = {},
   native: { windows?: 'wsl2' | 'mxc'; mxc?: MxcOptions } = {},
 ): SandboxBackend {
   if (platform === 'linux') return createBubblewrapBackend(options)
+  if (platform === 'darwin') {
+    return createSeatbeltBackend(options.egress !== undefined ? { egress: options.egress } : {})
+  }
   // Only the user's own config reaches here with `mxc`; the backend itself insists on the acknowledgement.
   if (platform === 'win32' && native.windows === 'mxc') return createMxcBackend(native.mxc)
   return createUnavailableBackend(unsupportedPlatform(platform))

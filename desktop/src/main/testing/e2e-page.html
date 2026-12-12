@@ -46,7 +46,7 @@
       await step('setSettings', () =>
         api.setSettings({
           theme: 'dark',
-          provider: { baseUrl: 'http://127.0.0.1:9/v1', model: 'e2e-model' },
+          provider: { api: '', baseUrl: 'http://127.0.0.1:9/v1', model: 'e2e-model' },
           permissionMode: 'default',
         }),
       )

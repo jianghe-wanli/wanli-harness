@@ -458,6 +458,12 @@ function UsageSection(props: { live: Live }) {
           <span>其中缓存命中</span>
           <b>{formatCount(usage.cached)}</b>
         </div>
+        {usage.cacheWrite > 0 && (
+          <div className="kv">
+            <span>其中写入缓存</span>
+            <b>{formatCount(usage.cacheWrite)}</b>
+          </div>
+        )}
         <div className="kv">
           <span>输出</span>
           <b>{formatCount(usage.output)}</b>
@@ -468,8 +474,17 @@ function UsageSection(props: { live: Live }) {
         </div>
         <div className="kv">
           <span>费用</span>
-          <b>{usage.cost === undefined ? '未配置单价' : formatCost(usage.cost, usage.currency)}</b>
+          <b>
+            {usage.cost === undefined
+              ? '未配置单价'
+              : `${usage.costApproximate ? '≈ ' : ''}${formatCost(usage.cost, usage.currency)}`}
+          </b>
         </div>
+        {usage.cost !== undefined && usage.costApproximate && (
+          <div className="warns">
+            写入缓存的输入没有配置单价，暂按输入单价计算，实际费用可能更高。
+          </div>
+        )}
         <div className="kv">
           <span />
           <button type="button" className="lnk" onClick={() => void store.openPricing()}>

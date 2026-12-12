@@ -39,6 +39,8 @@ export interface StartInput {
   mode: PermissionMode
   /** Empty: whatever the harness is configured with (`~/.wanli/config.yaml` where it runs). */
   model: string
+  /** Absent: as `model`. Becomes `--api`, with the trust of the user config. */
+  api?: 'openai' | 'anthropic' | 'gemini'
   /** Empty: as `model`. */
   baseUrl: string
   /** Absent: the harness uses the key its own configuration names. */
@@ -177,6 +179,7 @@ export class Launcher {
 
     const argv = [node, entry, 'serve', '--mode', input.mode]
     if (input.model !== '') argv.push('--model', input.model)
+    if (input.api !== undefined) argv.push('--api', input.api)
     if (input.baseUrl !== '') argv.push('--base-url', input.baseUrl)
     const extraEnv: Record<string, string> = {}
     if (input.apiKey !== undefined && input.apiKey !== '') {
@@ -339,6 +342,7 @@ export class Launcher {
     // process container the kernel refuses every command instead of running it unconfined.
     const argv = [native.entry, 'serve', '--mode', input.mode, '--windows-sandbox', 'mxc']
     if (input.model !== '') argv.push('--model', input.model)
+    if (input.api !== undefined) argv.push('--api', input.api)
     if (input.baseUrl !== '') argv.push('--base-url', input.baseUrl)
     const env: NodeJS.ProcessEnv = { ...native.env }
     if (input.apiKey !== undefined && input.apiKey !== '') {

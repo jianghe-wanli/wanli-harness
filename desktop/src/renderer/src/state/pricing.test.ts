@@ -13,7 +13,12 @@ const form = (patch: Partial<PricingForm> = {}): PricingForm => ({
   ...pricingForm(PRICES),
   ...patch,
 })
-const price = { inputPerMillion: '1', cachedInputPerMillion: '', outputPerMillion: '2' }
+const price = {
+  inputPerMillion: '1',
+  cachedInputPerMillion: '',
+  outputPerMillion: '2',
+  cacheWriteInputPerMillion: '',
+}
 
 test('a price list survives the form unchanged; a price of 0 shows as an empty field', () => {
   expect(form().models[0]).toMatchObject({ name: 'big', cachedInputPerMillion: '' })
@@ -23,7 +28,12 @@ test('a price list survives the form unchanged; a price of 0 shows as an empty f
 test('empty fields are 0 and a form without models has no models', () => {
   const read = readPricingForm({
     currency: ' USD ',
-    defaults: { inputPerMillion: ' 0.28 ', cachedInputPerMillion: '', outputPerMillion: '' },
+    defaults: {
+      inputPerMillion: ' 0.28 ',
+      cachedInputPerMillion: '',
+      outputPerMillion: '',
+      cacheWriteInputPerMillion: '',
+    },
     models: [],
   })
   expect(read).toEqual({
@@ -34,6 +44,28 @@ test('empty fields are 0 and a form without models has no models', () => {
       outputPerMillion: 0,
     },
   })
+})
+
+test('an empty cache-write price is unknown and a typed 0 is free; both survive the form', () => {
+  const prices = {
+    ...PRICES,
+    cacheWriteInputPerMillion: 2.5,
+    models: {
+      free: {
+        inputPerMillion: 1,
+        cachedInputPerMillion: 0,
+        outputPerMillion: 1,
+        cacheWriteInputPerMillion: 0,
+      },
+      plain: { inputPerMillion: 1, cachedInputPerMillion: 0, outputPerMillion: 1 },
+    },
+  }
+  const shown = pricingForm(prices)
+  expect(shown.defaults.cacheWriteInputPerMillion).toBe('2.5')
+  expect(shown.models.map((row) => row.cacheWriteInputPerMillion)).toEqual(['0', ''])
+  expect(readPricingForm(shown)).toEqual({ pricing: prices })
+  const bad = readPricingForm(form({ defaults: { ...price, cacheWriteInputPerMillion: '-1' } }))
+  expect('problem' in bad && bad.problem).toMatch(/默认单价的写入缓存的输入/)
 })
 
 test.each([
