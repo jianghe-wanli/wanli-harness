@@ -1840,6 +1840,34 @@ describe.skipIf(process.platform === 'win32')('background commands', () => {
     await app.close()
   })
 
+  it('undo takes back, turn by turn, what a background command wrote late and what the turn that was told of its end wrote', async () => {
+    const app = await createApp(
+      options([
+        bash('b1', 'bash', { command: 'sleep 0.5; echo late > late.txt', background: true }),
+        { text: 'started' },
+        bash('b2', 'bash', { command: 'echo second > second.txt' }),
+        { text: 'done' },
+      ]),
+    )
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    await waitFor(() => app.background()[0]?.state === 'exited')
+    await waitFor(() => checkpoints(session).at(-1)?.background === undefined)
+    await app.run(session, 'next')
+    const users = session
+      .messages()
+      .filter((message) => message.role === 'user')
+      .map((message) => String(message.content))
+    expect(users.at(-1)).toContain('[Background commands: bg-1 ended by itself, exit code 0.')
+
+    expect(await app.undo(session)).toEqual({ files: ['second.txt'] })
+    expect(existsSync(join(project, 'late.txt'))).toBe(true)
+    expect(await app.undo(session)).toEqual({ files: ['late.txt'] })
+    expect(existsSync(join(project, 'late.txt'))).toBe(false)
+    await session.close()
+    await app.close()
+  })
+
   it('a subagent has bash without background and neither bash_output nor bash_stop', async () => {
     const llm = new ScriptedLLM([
       bash('t1', 'task', { description: 'look around', prompt: 'look around' }),
