@@ -10,7 +10,7 @@ import {
 } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { removeTempDir } from '../testing/temp.ts'
 import { createWorktreeJanitor, type WorktreeJanitor } from './leftovers.ts'
@@ -309,11 +309,12 @@ describe('worktree leftovers', () => {
   )
 
   it('reads the index of a worktree that git links by relative path', async () => {
+    git(project, ['config', 'worktree.useRelativePaths', 'true'])
     const { id } = await abandoned()
-    const pointer = join(project, '.git', 'worktrees', id, 'gitdir')
-    const admin = join(project, '.git', 'worktrees', id)
-    writeFileSync(pointer, `${relative(admin, readFileSync(pointer, 'utf8').trim())}\n`)
-    expect((await janitor.list()).worktrees[0]).toMatchObject({ fate: 'remove' })
+    const pointer = readFileSync(join(project, '.git', 'worktrees', id, 'gitdir'), 'utf8')
+    expect(isAbsolute(pointer.trim())).toBe(false)
+    const [found] = (await janitor.list()).worktrees
+    expect([found?.fate, found?.state]).toEqual(['remove', expect.any(String)])
   })
 
   it('does not count a stash made on the branch as elsewhere', async () => {
