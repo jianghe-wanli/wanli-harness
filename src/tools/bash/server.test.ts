@@ -353,15 +353,12 @@ describe('a server that cannot be confined', () => {
     })
   })
 
-  it.each(['darwin', 'win32', 'freebsd'])(
-    'is refused on %s without a sandbox',
-    async (platform) => {
-      const at = places()
-      const launch = createServerLauncher(launcherOptions(at, { platform }))
-      const refused = await launch(start(at, {}))
-      expect(refused.ok).toBe(false)
-    },
-  )
+  it.each(['win32', 'freebsd'])('is refused on %s without a sandbox', async (platform) => {
+    const at = places()
+    const launch = createServerLauncher(launcherOptions(at, { platform }))
+    const refused = await launch(start(at, {}))
+    expect(refused.ok).toBe(false)
+  })
 
   function backend(extra: Partial<SandboxBackend>): SandboxBackend & { wrapped: number } {
     const fake = {

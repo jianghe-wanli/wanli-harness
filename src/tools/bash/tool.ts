@@ -90,6 +90,13 @@ const SANDBOX_DENIAL =
 const GIT_CONFIG_DENIAL =
   /could not (?:write|lock) config file (?:[^\n]*\/)?\.git\/(?:[^\n]*\/)?config: (?:Device or resource busy|Read-only file system)/
 
+// Seatbelt refuses with EPERM where a read-only mount says EROFS.
+const MACOS_SANDBOX_DENIAL =
+  /Operation not permitted|Could not resolve host|ENOTFOUND|nodename nor servname provided/
+
+const MACOS_GIT_CONFIG_DENIAL =
+  /could not (?:write|lock) config file (?:[^\n]*\/)?\.git\/(?:[^\n]*\/)?config: Operation not permitted/
+
 const WINDOWS_GIT_CONFIG_DENIAL =
   /could not (?:write|lock) config file [^\n]*\.git[\\/](?:[^\n]*[\\/])?config: Permission denied/
 
@@ -177,11 +184,15 @@ function describePowerShell(options: BashToolOptions): string {
   return lines.join(' ')
 }
 
-function describeBackground(sandbox: SandboxConfig): string {
+function describeBackground(sandbox: SandboxConfig, macos = false): string {
   const lines = [
     'For a command that must keep running while you do other work (a dev server, a watcher, a long build), set `background: true`: the call returns at once with an id; read the output with bash_output and end the command with bash_stop. Background commands are stopped when the user interrupts the turn or the session ends. Never use `&`, `nohup` or `setsid` for this: whatever a call leaves behind is killed when it returns.',
   ]
-  if (sandbox.mode !== 'off' && networkMode(sandbox) !== 'full') {
+  if (sandbox.mode !== 'off' && networkMode(sandbox) !== 'full' && macos) {
+    lines.push(
+      'Commands cannot listen on or connect to `localhost`, so a server started here cannot be reached, from the same command or another one: ask the user if that is needed.',
+    )
+  } else if (sandbox.mode !== 'off' && networkMode(sandbox) !== 'full') {
     lines.push(
       'Every command has its own isolated network, so a server started in the background cannot be reached from another command (`curl localhost` fails): start the server and its client in one command.',
     )
@@ -189,7 +200,12 @@ function describeBackground(sandbox: SandboxConfig): string {
   return lines.join(' ')
 }
 
-function describe(options: BashToolOptions, shell?: 'powershell', background = false): string {
+function describe(
+  options: BashToolOptions,
+  shell?: 'powershell',
+  background = false,
+  macos = false,
+): string {
   if (shell === 'powershell' && options.sandbox.mode !== 'off') return describePowerShell(options)
   const { sandbox } = options
   const lines = [
@@ -197,8 +213,26 @@ function describe(options: BashToolOptions, shell?: 'powershell', background = f
     'Each call is a fresh shell: no state, background job or `cd` survives it. stdin is closed, so never run commands that wait for input.',
     'Long output is cut to its head and tail; the complete output is saved to a file named in the result.',
   ]
-  if (background) lines.push(describeBackground(sandbox))
-  if (sandbox.mode === 'workspace-write') {
+  if (background) lines.push(describeBackground(sandbox, macos))
+  if (macos && sandbox.mode !== 'off') {
+    const temp =
+      '`$TMPDIR` is private and discarded after each call; `/tmp` itself is neither writable nor readable, so use `$TMPDIR` or `mktemp`'
+    const local =
+      networkMode(sandbox) === 'full'
+        ? ''
+        : ' Nothing can listen on or connect to `localhost`, so a local server cannot be started and reached here.'
+    lines.push(
+      sandbox.mode === 'workspace-write'
+        ? `Sandboxed (macOS): only the project directory and \`$TMPDIR\` are writable (${temp}; \`.wanli\` is read-only)${describeNetwork(sandbox)}.${local}`
+        : `Sandboxed read-only (macOS): only \`$TMPDIR\` is writable (${temp})${describeNetwork(sandbox)}.${local} Use the write and edit tools to change files.`,
+      ...(sandbox.mode === 'workspace-write'
+        ? [
+            'Git commits, branches and checkouts work, but `.git/config` and `.git/hooks` are read-only: ask the user to run commands that change them (`git config`, `git remote add`, setting an upstream with `git push -u` or `git branch -u`, `git init` in an existing repository).',
+          ]
+        : []),
+      `${HIDDEN_NOTE} A refused access shows as "Operation not permitted".`,
+    )
+  } else if (sandbox.mode === 'workspace-write') {
     lines.push(
       `Sandboxed: only the project directory and /tmp are writable (/tmp is private and discarded after each call; \`.wanli\` is read-only)${describeNetwork(sandbox)}.`,
       'Git commits, branches and checkouts work, but `.git/config` and `.git/hooks` are read-only: ask the user to run commands that change them (`git config`, `git remote add`, setting an upstream with `git push -u` or `git branch -u`, `git init` in an existing repository).',
@@ -242,6 +276,7 @@ export function bashTool(
   const sandboxed = options.sandbox.mode !== 'off'
   // Decided once: the permission engine has to read commands in the syntax they will run in.
   const powershell = sandboxed && backend.shell === 'powershell'
+  const macos = sandboxed && backend.platform === 'macos'
 
   let spillDir: string | undefined
   const ensureSpillDir = (): string => {
@@ -274,7 +309,7 @@ export function bashTool(
   return defineTool<BashArgs>({
     spec: {
       name: 'bash',
-      description: describe(options, backend.shell, offersBackground),
+      description: describe(options, backend.shell, offersBackground, macos),
       parameters: {
         type: 'object',
         properties: {
@@ -474,6 +509,7 @@ export function bashTool(
         maxTimeoutMs,
         sandboxed,
         powershell,
+        macos,
         activity,
         stoppedBy: stoppedBy(ctx.signal),
         ...(networkOff !== undefined ? { networkOff } : {}),
@@ -551,6 +587,7 @@ function report(
     maxTimeoutMs: number
     sandboxed: boolean
     powershell?: boolean
+    macos?: boolean
     activity?: NetworkActivity[]
     /** Who aborted the command, when it was aborted. */
     stoppedBy: string
@@ -589,9 +626,9 @@ function report(
     ok = outcome.exitCode === 0
     notes.push(`Exit code: ${outcome.exitCode}`)
     // git exits 0 after this error when it only sets up a tracking branch; then only its own line counts.
-    const gitConfig = ok
-      ? new RegExp(`^error: ${GIT_CONFIG_DENIAL.source}`, 'm')
-      : GIT_CONFIG_DENIAL
+    const gitDenial = info.macos === true ? MACOS_GIT_CONFIG_DENIAL : GIT_CONFIG_DENIAL
+    const gitConfig = ok ? new RegExp(`^error: ${gitDenial.source}`, 'm') : gitDenial
+    const denial = info.macos === true ? MACOS_SANDBOX_DENIAL : SANDBOX_DENIAL
     if (info.powershell === true) {
       if (WINDOWS_GIT_CONFIG_DENIAL.test(output.text)) {
         notes.push(
@@ -610,7 +647,7 @@ function report(
       notes.push(
         'The sandbox hides `~/.ssh` and other credentials, so SSH cannot authenticate here. Do not work around it; ask the user to run this command themselves.',
       )
-    } else if (!ok && info.sandboxed && SANDBOX_DENIAL.test(output.text)) {
+    } else if (!ok && info.sandboxed && denial.test(output.text)) {
       notes.push(
         'This may be a sandbox restriction (see the tool description), not a bug in the command. Do not try to work around it; ask the user if the access is needed.',
       )

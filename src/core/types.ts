@@ -60,6 +60,8 @@ export interface Usage {
   inputTokens: number
   outputTokens: number
   cachedInputTokens?: number
+  /** The part of `inputTokens` written to the provider's prompt cache, where that is billed apart. */
+  cacheWriteInputTokens?: number
 }
 
 // ───────────────────────── LLM ─────────────────────────

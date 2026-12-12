@@ -1,6 +1,6 @@
 import type { BackgroundCommandStatus, Tool } from '../../core/types.ts'
 import { BackgroundCommands, type BackgroundLimits } from './background.ts'
-import { backgroundTools } from './background-tools.ts'
+import { backgroundNews, backgroundTools } from './background-tools.ts'
 import { selectSandboxBackend, type SandboxBackend } from './backend.ts'
 import {
   backendStatus,
@@ -59,6 +59,12 @@ export interface BackgroundControl {
   abortSession(sessionId: string): Promise<void>
   /** Stops everything and refuses new commands from then on. */
   close(): Promise<void>
+  /**
+   * One short note for the model of `sessionId` about its commands that ended or have new output
+   * since it was last told, and counts them as told. `undefined` when there is nothing new.
+   * The caller puts it into text that is logged.
+   */
+  news(sessionId: string): string | undefined
   /** Calls `listener` whenever a command starts or ends; returns the unsubscribe function. */
   onChange(listener: () => void): () => void
 }
@@ -82,6 +88,7 @@ export function createBashTools(options: BashToolOptions, limits?: BackgroundLim
       stop: (id) => commands.stopById(id, 'user'),
       abortSession: (sessionId) => commands.stopSession(sessionId, 'abort'),
       close: () => commands.close(),
+      news: (sessionId) => backgroundNews(commands, sessionId),
       onChange: (listener) => commands.onChange(listener),
     },
   }

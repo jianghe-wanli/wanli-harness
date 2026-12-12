@@ -171,8 +171,10 @@ export function createServerLauncher(options: ServerLauncherOptions): ServerLaun
       const outer: Record<string, string> = {}
       const inner: string[] = []
       for (const [key, value] of Object.entries(wrapped.env)) {
-        if (LOADER_VARIABLE.test(key)) inner.push('--setenv', key, value)
-        else outer[key] = value
+        // `--setenv` is bubblewrap's; elsewhere these variables steer no loader and stay where they are.
+        if (backend.name === 'bubblewrap' && LOADER_VARIABLE.test(key)) {
+          inner.push('--setenv', key, value)
+        } else outer[key] = value
       }
       return {
         ok: true,

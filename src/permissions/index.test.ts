@@ -1037,6 +1037,44 @@ describe('remembered answers', () => {
     expect((await engine()).evaluate(exec('make a > a.log && make b')).decision).toBe('allow')
   })
 
+  it('lets an engine that is already open use a project answer another one saves', async () => {
+    const first = await engine()
+    const second = await engine()
+    expect(second.evaluate(exec('make deploy')).decision).toBe('ask')
+    await first.remember(exec('make deploy'), 'allow', 'project')
+    expect(second.evaluate(exec('make deploy')).decision).toBe('allow')
+    expect(second.rememberedAnswers()).toEqual(first.rememberedAnswers())
+
+    await second.remember(exec('make deploy'), 'deny', 'project')
+    expect(first.evaluate(exec('make deploy')).decision).toBe('deny')
+  })
+
+  it('keeps a session answer, and a project answer of another file, to its own engine', async () => {
+    const first = await engine()
+    const second = await engine()
+    const elsewhere = await createPermissionEngine({
+      config: { mode: 'default', rules: [] },
+      projectRoot: project,
+      home,
+      rememberedRulesFile: `${rememberedFile}.other`,
+      userHome,
+      writableRoots: [scratch],
+    })
+    await first.remember(exec('make deploy'), 'allow', 'session')
+    await first.remember(exec('make lint'), 'allow', 'project')
+    expect(second.evaluate(exec('make deploy')).decision).toBe('ask')
+    expect(elsewhere.evaluate(exec('make lint')).decision).toBe('ask')
+  })
+
+  it('does not let a shared project answer pass the mode or a hard floor', async () => {
+    const first = await engine()
+    const strict = await engine('read-only')
+    await first.remember(exec('make deploy'), 'allow', 'project')
+    await first.remember(write(at('{project}/a.ts')), 'allow', 'project')
+    expect(strict.evaluate(exec('make deploy')).decision).toBe('deny')
+    expect(strict.evaluate(write(at('{project}/a.ts'))).decision).toBe('deny')
+  })
+
   it('remembers a denial for exactly that command line', async () => {
     const subject = await engine('yolo')
     await subject.remember(exec('npm test && git push'), 'deny', 'session')

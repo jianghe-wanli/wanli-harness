@@ -299,6 +299,13 @@ function commandGlob(pattern: string): (text: string) => boolean {
   return (text) => regex.test(text)
 }
 
+/**
+ * `project`-scope answers saved by the engines of this process, by remembered-answers file.
+ * An engine reads its file once, when it is created; this is how one that is already
+ * open learns what another saved since: the answers it would load at its next start.
+ */
+const savedInProcess = new Map<string, Array<{ by: object; answer: RememberedAnswer }>>()
+
 /** Rule-based allow/ask/deny engine. See docs/architecture.md#permissions. */
 function isDirectory(path: string): boolean {
   try {
@@ -350,8 +357,25 @@ export async function createPermissionEngine(
       .filter((root) => !isNetworkPath(root) && isDirectory(root))
 
   const rules = options.config.rules.map(compileRule)
+  const self = {}
+  let saved = savedInProcess.get(rememberedFile)
+  if (saved === undefined) {
+    saved = []
+    savedInProcess.set(rememberedFile, saved)
+  }
+  const shared = saved
+  // Read before the file: an answer saved while the file loads is in the file or after this mark.
+  let seen = shared.length
   const answers: RememberedAnswer[] = await loadAnswers(rememberedFile)
   let persisting: Promise<void> = Promise.resolve()
+
+  /** Takes in the project answers other engines of this process saved since the last look. */
+  function catchUp(): void {
+    for (; seen < shared.length; seen += 1) {
+      const entry = shared[seen] as { by: object; answer: RememberedAnswer }
+      if (entry.by !== self) upsertAnswer(answers, entry.answer)
+    }
+  }
 
   function compileRule(rule: PermissionRule, index: number): CompiledRule {
     const pattern = rule.match.trim()
@@ -1029,6 +1053,7 @@ export async function createPermissionEngine(
     request: PermissionRequest,
     approved?: readonly PermissionRequest[],
   ): PermissionVerdict {
+    catchUp()
     const forMemory = memoryRequest(request)
     if (forMemory !== undefined) return evaluateMemory(forMemory, options.memory as MemoryDirs)
     if (request.kind === 'read' || request.kind === 'write') {
@@ -1126,7 +1151,12 @@ export async function createPermissionEngine(
       const write = persisting.then(() => persist(additions))
       persisting = write.catch(() => undefined)
       await write
+      // Only once it is in the file: the other engines get what a restart would give them.
+      for (const answer of additions) shared.push({ by: self, answer })
     },
-    rememberedAnswers: () => answers,
+    rememberedAnswers: () => {
+      catchUp()
+      return answers
+    },
   }
 }

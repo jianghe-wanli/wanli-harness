@@ -14,6 +14,16 @@ export class WorktreeError extends HarnessError {
   }
 }
 
+/** Records which process a worktree belongs to, in a lock file beside it. */
+export interface WorktreeLeases {
+  /** Takes the lock at `path`; rejects while a process that may still exist holds it. */
+  take(path: string): Promise<{ release(): Promise<void> }>
+  /** What the lock at `path` says, without changing it. */
+  probe(
+    path: string,
+  ): Promise<{ state: 'none' } | { state: 'gone' } | { state: 'held'; by: string }>
+}
+
 export interface WorktreeHost {
   /** The project the worktrees are made from: the top of a git work tree. */
   projectRoot: string
@@ -24,8 +34,30 @@ export interface WorktreeHost {
   env?: Record<string, string | undefined>
   /** Environment variables git must not see, such as the model key. */
   hiddenEnv?: readonly string[]
+  /**
+   * With it, every worktree carries a record of the process that made it, so
+   * that a leftover one can be told from one in use.
+   */
+  leases?: WorktreeLeases
   /** Program to run instead of `git`; for tests. */
   git?: string
+}
+
+/** Names of the subagent worktrees in `WorktreeHost.dir`, and the `<id>` of their `wanli/task-<id>` branches. */
+export const WORKTREE_ID = /^[0-9a-f]{8}$/
+export const BRANCH_PREFIX = 'wanli/task-'
+export const COMMIT_TITLE_PREFIX = 'wanli subagent: '
+export const AUTHOR_EMAIL = 'wanli@localhost'
+export const SNAPSHOT_TITLE = 'wanli: workspace as a subagent started from it'
+
+/** The file beside worktree `id` that records its owner. */
+export function leasePath(dir: string, id: string): string {
+  return join(dir, `${id}.lock`)
+}
+
+/** The throwaway index of worktree `id`. */
+export function indexPath(dir: string, id: string): string {
+  return join(dir, `${id}.index`)
 }
 
 /** What a subagent left in its worktree. */
@@ -62,15 +94,15 @@ const MAX_STDERR_CHARS = 400
 /** Nothing the worktree's files or the repository's hooks say may make git run a program. */
 const SAFE_ARGS = ['-c', `core.hooksPath=${GIT_NULL}`, '-c', 'core.fsmonitor=false']
 
-interface GitOutput {
+export interface GitOutput {
   ok: boolean
   stdout: string
   problem: string
 }
 
-type RunGit = (args: string[], extraEnv?: Record<string, string>) => Promise<GitOutput>
+export type RunGit = (args: string[], extraEnv?: Record<string, string>) => Promise<GitOutput>
 
-function gitRunner(host: WorktreeHost): RunGit {
+export function gitRunner(host: WorktreeHost): RunGit {
   // Windows reads a variable under any casing, so a hidden name is hidden under all of them.
   const hidden = new Set((host.hiddenEnv ?? []).map((name) => name.toUpperCase()))
   const base: Record<string, string> = {}
@@ -83,9 +115,9 @@ function gitRunner(host: WorktreeHost): RunGit {
   Object.assign(base, {
     GIT_TERMINAL_PROMPT: '0',
     GIT_AUTHOR_NAME: 'wanli',
-    GIT_AUTHOR_EMAIL: 'wanli@localhost',
+    GIT_AUTHOR_EMAIL: AUTHOR_EMAIL,
     GIT_COMMITTER_NAME: 'wanli',
-    GIT_COMMITTER_EMAIL: 'wanli@localhost',
+    GIT_COMMITTER_EMAIL: AUTHOR_EMAIL,
     LC_ALL: 'C',
   })
   return (args, extraEnv) =>
@@ -127,14 +159,18 @@ function gitRunner(host: WorktreeHost): RunGit {
     })
 }
 
-async function need(run: RunGit, args: string[], env?: Record<string, string>): Promise<string> {
+export async function need(
+  run: RunGit,
+  args: string[],
+  env?: Record<string, string>,
+): Promise<string> {
   const result = await run(args, env)
   if (!result.ok) throw new WorktreeError(result.problem)
   return result.stdout.trim()
 }
 
 /** The tree of everything in `workTree` that git would track, written through a throwaway index. */
-async function treeOf(
+export async function treeOf(
   run: RunGit,
   indexFile: string,
   from: string,
@@ -151,13 +187,10 @@ async function treeOf(
   }
 }
 
-/**
- * Makes a git worktree of the project as it is now: tracked files with their
- * uncommitted changes and untracked files that are not ignored. The project's
- * index, `HEAD` and branches are not touched. Throws `WorktreeError` when the
- * project is not a git repository or the worktree cannot be made.
- */
-export async function createWorktree(host: WorktreeHost): Promise<Worktree> {
+/** The host with its paths checked: `dir` apart from the project and the harness home, the project the top of a git work tree. */
+export async function openRepository(
+  host: WorktreeHost,
+): Promise<{ run: RunGit; projectRoot: string; dir: string }> {
   const projectRoot = resolve(host.projectRoot)
   const dir = resolve(host.dir)
   if (isPathUnder(dir, projectRoot) || isPathUnder(dir, resolve(host.home))) {
@@ -173,6 +206,17 @@ export async function createWorktree(host: WorktreeHost): Promise<Worktree> {
   if (top.stdout.trim() !== '') {
     throw new WorktreeError('the project root is not the top of a git work tree')
   }
+  return { run, projectRoot, dir }
+}
+
+/**
+ * Makes a git worktree of the project as it is now: tracked files with their
+ * uncommitted changes and untracked files that are not ignored. The project's
+ * index, `HEAD` and branches are not touched. Throws `WorktreeError` when the
+ * project is not a git repository or the worktree cannot be made.
+ */
+export async function createWorktree(host: WorktreeHost): Promise<Worktree> {
+  const { run, projectRoot, dir } = await openRepository(host)
   const head = await run(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
   if (!head.ok) throw new WorktreeError('the git repository has no commit yet')
   const gitDir = resolve(projectRoot, await need(run, ['rev-parse', '--git-common-dir']))
@@ -186,28 +230,57 @@ export async function createWorktree(host: WorktreeHost): Promise<Worktree> {
   }
   const id = randomBytes(4).toString('hex')
   const root = join(dir, id)
-  const indexFile = join(dir, `${id}.index`)
+  const indexFile = indexPath(dir, id)
+  // Taken before the worktree exists: from its first moment it is known to be in use.
+  let lease: { release(): Promise<void> } | undefined
+  try {
+    lease = await host.leases?.take(leasePath(dir, id))
+  } catch (error) {
+    throw new WorktreeError(`the worktree could not be marked as in use (${errorMessage(error)})`, {
+      cause: error,
+    })
+  }
+  const release = async (): Promise<void> => {
+    await lease?.release().catch(() => undefined)
+  }
+  try {
+    return await makeWorktree(
+      run,
+      { projectRoot, gitDir, root, id, indexFile, headCommit: head.stdout.trim() },
+      release,
+    )
+  } catch (error) {
+    await release()
+    throw error
+  }
+}
 
-  const headCommit = head.stdout.trim()
+interface Making {
+  projectRoot: string
+  gitDir: string
+  root: string
+  id: string
+  indexFile: string
+  headCommit: string
+}
+
+async function makeWorktree(
+  run: RunGit,
+  { projectRoot, gitDir, root, id, indexFile, headCommit }: Making,
+  release: () => Promise<void>,
+): Promise<Worktree> {
   // What is staged decides what counts as tracked: a file added with `git add -f` is ignored and still wanted.
   const staged = await run(['write-tree'])
   const tree = await treeOf(run, indexFile, staged.ok ? staged.stdout.trim() : headCommit, {})
   const base =
     tree === (await need(run, ['rev-parse', `${headCommit}^{tree}`]))
       ? headCommit
-      : await need(run, [
-          'commit-tree',
-          tree,
-          '-p',
-          headCommit,
-          '-m',
-          'wanli: workspace as a subagent started from it',
-        ])
+      : await need(run, ['commit-tree', tree, '-p', headCommit, '-m', SNAPSHOT_TITLE])
 
   const added = await run(['worktree', 'add', '--detach', root, base])
   if (!added.ok) {
     await rm(root, { recursive: true, force: true })
-    await run(['worktree', 'prune'])
+    await run(['worktree', 'remove', '--force', root])
     throw new WorktreeError(added.problem)
   }
   // Read now, while nothing untrusted has run in the worktree: its `.git` file is not looked at again.
@@ -232,43 +305,52 @@ export async function createWorktree(host: WorktreeHost): Promise<Worktree> {
       }
     },
     async finish(description) {
-      const changed = await treeOf(run, indexFile, base, {
-        GIT_DIR: ownGitDir,
-        GIT_WORK_TREE: root,
-      })
-      const changes: WorktreeChanges = { problems: [] }
-      if (changed !== (await need(run, ['rev-parse', `${base}^{tree}`]))) {
-        const title = description.replace(/\s+/g, ' ').trim().slice(0, 100)
-        const commit = await need(run, [
-          'commit-tree',
-          changed,
-          '-p',
-          base,
-          '-m',
-          `wanli subagent: ${title}`,
-        ])
-        const branch = `wanli/task-${id}`
-        await need(run, ['branch', '--no-track', branch, commit])
-        changes.branch = branch
-        changes.commit = commit
-        const stat = await run([
-          '-c',
-          'core.quotePath=false',
-          'diff',
-          '--stat',
-          '--no-color',
-          '--no-ext-diff',
-          '--no-textconv',
-          base,
-          commit,
-        ])
-        if (stat.ok) changes.stat = clipStat(stat.stdout.trimEnd())
-        else changes.problems.push(stat.problem)
+      try {
+        return await record(description)
+      } finally {
+        // Also when the changes could not be recorded: the worktree stays, and is nobody's any more.
+        await release()
       }
-      const problem = await remove(run, root)
-      if (problem !== undefined) changes.problems.push(problem)
-      return changes
     },
+  }
+
+  async function record(description: string): Promise<WorktreeChanges> {
+    const changed = await treeOf(run, indexFile, base, {
+      GIT_DIR: ownGitDir,
+      GIT_WORK_TREE: root,
+    })
+    const changes: WorktreeChanges = { problems: [] }
+    if (changed !== (await need(run, ['rev-parse', `${base}^{tree}`]))) {
+      const title = description.replace(/\s+/g, ' ').trim().slice(0, 100)
+      const commit = await need(run, [
+        'commit-tree',
+        changed,
+        '-p',
+        base,
+        '-m',
+        `${COMMIT_TITLE_PREFIX}${title}`,
+      ])
+      const branch = `${BRANCH_PREFIX}${id}`
+      await need(run, ['branch', '--no-track', branch, commit])
+      changes.branch = branch
+      changes.commit = commit
+      const stat = await run([
+        '-c',
+        'core.quotePath=false',
+        'diff',
+        '--stat',
+        '--no-color',
+        '--no-ext-diff',
+        '--no-textconv',
+        base,
+        commit,
+      ])
+      if (stat.ok) changes.stat = clipStat(stat.stdout.trimEnd())
+      else changes.problems.push(stat.problem)
+    }
+    const problem = await remove(run, root)
+    if (problem !== undefined) changes.problems.push(problem)
+    return changes
   }
 }
 
@@ -280,8 +362,10 @@ async function remove(run: RunGit, root: string): Promise<string | undefined> {
   } catch (error) {
     return `The worktree ${root} could not be removed (${errorMessage(error)}).`
   }
-  const pruned = await run(['worktree', 'prune'])
-  return pruned.ok ? undefined : `The worktree ${root} is still registered (${pruned.problem}).`
+  // Not `git worktree prune`: it would also drop the user's own worktrees whose directories are away.
+  if (removed.ok) return undefined
+  const dropped = await run(['worktree', 'remove', '--force', root])
+  return dropped.ok ? undefined : `The worktree ${root} is still registered (${dropped.problem}).`
 }
 
 function clipStat(stat: string): string {

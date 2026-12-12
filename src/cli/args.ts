@@ -43,6 +43,7 @@ export const HELP_TEXT = `Usage: wanli [options]
        wanli native-sandbox <notice|acknowledge|revoke|status>
        wanli pricing <show|set> [--json]
        wanli export <session-id>
+       wanli worktrees [list|prune [--force]]
 
 Starts an interactive session, or runs one prompt headless with -p.
 
@@ -83,8 +84,13 @@ only, per model if wanted); see its --help.
 "wanli export <session-id>" prints a session as Markdown on stdout; /export in
 an interactive session writes it to <WANLI_HOME>/exports/<session-id>.md.
 
+"wanli worktrees" lists what subagent worktrees left behind in this project
+(worktrees of killed runs, wanli/task-* branches) and "wanli worktrees prune"
+removes what is safe to remove; see its --help.
+
 Interactive commands: /help /new /resume [id] /compact /undo /rewind [n] /fork [n]
-                      /plan [task] /go /status /mcp /memory /export /exit
+                      /plan [task] /go /status /mcp /memory /export /worktrees
+                      /exit
 Ctrl-C interrupts the running turn; press it twice when idle to exit.
 
 Exit codes: 0 completed, 1 error, 2 usage error, 3 stopped at a limit (steps,

@@ -45,9 +45,12 @@ export type EnvironmentStatus =
  */
 export type SandboxEngine = 'wsl2' | 'native'
 
+/** Wire format of the model API, as `provider.api` of the harness; empty follows the harness configuration. */
+export type ProviderApiChoice = '' | 'openai' | 'anthropic' | 'gemini'
+
 export interface Settings {
   theme: 'system' | 'light' | 'dark'
-  provider: { baseUrl: string; model: string }
+  provider: { api: ProviderApiChoice; baseUrl: string; model: string }
   /** True when an API key is stored. The key itself never reaches the renderer. */
   hasApiKey: boolean
   /** Mode new connections start in. */

@@ -377,6 +377,7 @@ describe('loadConfig', () => {
         '  inputPerMillion: 2',
         '  models:',
         '    big: { inputPerMillion: 10, outputPerMillion: 40 }',
+        '    writes: { inputPerMillion: 3, cacheWriteInputPerMillion: 0 }',
       ].join('\n'),
       project: 'pricing: { models: { big: { inputPerMillion: 0.001 }, other: {} } }',
     })
@@ -385,7 +386,15 @@ describe('loadConfig', () => {
     expect(config.pricing.inputPerMillion).toBe(2)
     expect(config.pricing.models).toEqual({
       big: { inputPerMillion: 10, cachedInputPerMillion: 0, outputPerMillion: 40 },
+      writes: {
+        inputPerMillion: 3,
+        cachedInputPerMillion: 0,
+        outputPerMillion: 0,
+        cacheWriteInputPerMillion: 0,
+      },
     })
+    // Left out is unknown, which a default of 0 would turn into free.
+    expect(config.pricing).not.toHaveProperty('cacheWriteInputPerMillion')
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toMatch(/pricing\.models: ignored/)
   })

@@ -8,7 +8,14 @@ export const MAX_PRICE = 1_000_000
 export const MAX_PRICED_MODELS = 200
 export const MAX_MODEL_NAME_CHARS = 200
 export const MAX_CURRENCY_CHARS = 12
-export const PRICE_KEYS = ['inputPerMillion', 'cachedInputPerMillion', 'outputPerMillion'] as const
+export const PRICE_KEYS = [
+  'inputPerMillion',
+  'cachedInputPerMillion',
+  'outputPerMillion',
+  'cacheWriteInputPerMillion',
+] as const
+/** The one price that may be left out: absent is unknown, which is not the same as 0. */
+export const OPTIONAL_PRICE_KEY = 'cacheWriteInputPerMillion'
 
 /** A message fit for display about prices that break a rule. */
 export class PricingProblem extends Error {
@@ -37,6 +44,7 @@ function prices(raw: Record<string, unknown>, what: string, extra: readonly stri
   }
   const price: ModelPrice = { inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0 }
   for (const key of PRICE_KEYS) {
+    if (key === OPTIONAL_PRICE_KEY && raw[key] === undefined) continue
     const value = raw[key] ?? 0
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > MAX_PRICE) {
       throw new PricingProblem(`${what}的单价必须是 0 到 ${MAX_PRICE} 之间的数字。`)

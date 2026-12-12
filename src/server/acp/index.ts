@@ -27,6 +27,8 @@ on stdin and stdout, diagnostics on stderr. Ends when stdin closes.
 
 Options:
       --model <name>     Model to use.
+      --api <api>        Provider API: openai, anthropic, gemini; as \`provider.api\` in the
+                         user config.
       --base-url <url>   Provider base URL, without /chat/completions.
       --api-key-env <NAME>
                          Environment variable that holds the API key.

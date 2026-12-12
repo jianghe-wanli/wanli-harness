@@ -133,6 +133,46 @@ describe('/status usage', () => {
     expect(t.out()).not.toContain('cost')
   })
 
+  it('shows cache writes, and marks the cost approximate while they have no price', async () => {
+    const run = async (cacheWriteInputPerMillion?: number) => {
+      const t = cli({
+        config: (config) => {
+          priced(config)
+          if (cacheWriteInputPerMillion !== undefined) {
+            config.pricing.cacheWriteInputPerMillion = cacheWriteInputPerMillion
+          }
+        },
+      })
+      const session = await t.world.store.create({ cwd: t.cwd })
+      await session.append({
+        type: 'usage',
+        usage: {
+          inputTokens: 1000,
+          outputTokens: 0,
+          cachedInputTokens: 500,
+          cacheWriteInputTokens: 200,
+        },
+        model: 'deepseek-flash',
+      })
+      // A request logged before the field existed.
+      await session.append({
+        type: 'usage',
+        usage: { inputTokens: 100, outputTokens: 0 },
+        model: 'deepseek-flash',
+      })
+      expect(await t.run(['--resume', session.meta.id], '/status\n/exit\n')).toBe(0)
+      return t.out()
+    }
+    const unknown = await run()
+    expect(unknown).toContain('tokens   1100 in (500 cached, 200 cache write), 0 out this session')
+    // 400 plain and 200 written at 1000, 500 cached at 100.
+    expect(unknown).toContain('cost     0.6500 CNY (approximate: cache writes have no price')
+    const known = await run(1250)
+    expect(known).toContain('cost     0.7000 CNY')
+    expect(known).not.toContain('approximate')
+    expect(await run(0)).toContain('cost     0.4500 CNY')
+  })
+
   it('shows no context figure when only subagent or compaction requests were logged', async () => {
     const t = cli()
     const session = await t.world.store.create({ cwd: t.cwd })

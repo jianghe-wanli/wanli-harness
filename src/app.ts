@@ -31,6 +31,7 @@ import type {
   Questioner,
   Session,
   SessionStore,
+  Tool,
   TurnResult,
 } from './core/types.ts'
 import { createHooks } from './hooks/index.ts'
@@ -38,8 +39,14 @@ import { createProvider } from './llm/index.ts'
 import { connectMcp } from './mcp/index.ts'
 import { createMemoryStore, createMemoryTool, type MemoryStore } from './memory/index.ts'
 import { createPermissionEngine } from './permissions/index.ts'
-import { createCompactor, createSessionStore } from './session/index.ts'
-import { createTaskTool, loadAgentDefinitions } from './subagent/index.ts'
+import { acquireLock, createCompactor, createSessionStore, probeLock } from './session/index.ts'
+import {
+  createTaskTool,
+  createWorktreeJanitor,
+  loadAgentDefinitions,
+  type WorktreeHost,
+  type WorktreeJanitor,
+} from './subagent/index.ts'
 import { createWebTools } from './tools/web/index.ts'
 import {
   createBashTool,
@@ -65,6 +72,14 @@ export {
 } from './tools/bash/index.ts'
 
 export { ASK_USER_TOOL_NAME, createAskUserTool } from './tools/ask/index.ts'
+export type {
+  LeftoverBranch,
+  LeftoverFate,
+  LeftoverWorktree,
+  Leftovers,
+  PruneReport,
+  WorktreeJanitor,
+} from './subagent/index.ts'
 
 // The session's todo list, for the interface layers to show.
 export {
@@ -113,6 +128,8 @@ export interface App {
   readonly sessions: SessionStore
   /** Long-term memory files, for the user's own `/memory` commands. The model goes through the `memory` tool. */
   readonly memory: MemoryStore
+  /** What subagent worktrees left behind in this project, for the user's own `/worktrees` commands. */
+  readonly worktrees: WorktreeJanitor
   /** The skills the user can run as `/name`, as they are on disk now, sorted by name. */
   skills(): Promise<Skill[]>
   /**
@@ -153,6 +170,50 @@ export interface App {
   close(): Promise<void>
 }
 
+/** Every built-in key variable, not only the active one: a key left set for another provider stays out of commands too. */
+function hiddenEnvOf(config: Config): string[] {
+  return [
+    ...new Set([
+      config.provider.apiKeyEnv,
+      ...Object.values(PROVIDER_API_DEFAULTS).map((defaults) => defaults.apiKeyEnv),
+    ]),
+  ]
+}
+
+/** Where the project's subagent worktrees are made, and how the harness runs git for them. */
+function worktreeHost(
+  paths: Paths,
+  env: Record<string, string | undefined>,
+  hiddenEnv: readonly string[],
+): WorktreeHost {
+  return {
+    projectRoot: paths.projectRoot,
+    // Beside the harness home, not in it: the home is hidden from commands and closed to writes.
+    dir: join(`${paths.home}-worktrees`, basename(paths.projectStateDir)),
+    home: paths.home,
+    env,
+    hiddenEnv,
+    // A worktree is marked as in use the way a session is: a lock file naming the process.
+    leases: {
+      take: (path) => acquireLock(path, 'This subagent worktree'),
+      probe: (path) => probeLock(path),
+    },
+  }
+}
+
+/**
+ * The janitor of `App.worktrees` on its own, for `wanli worktrees`: it needs
+ * no model key and starts no MCP server.
+ */
+export function openWorktreeJanitor(options: {
+  cwd: string
+  env?: Record<string, string | undefined>
+}): WorktreeJanitor {
+  const env = options.env ?? process.env
+  const { config, paths } = loadConfig({ cwd: options.cwd, env })
+  return createWorktreeJanitor(worktreeHost(paths, env, hiddenEnvOf(config)))
+}
+
 /** The composition root: the only place modules are wired together. */
 export async function createApp(options: AppOptions): Promise<App> {
   const env = options.env ?? process.env
@@ -163,13 +224,8 @@ export async function createApp(options: AppOptions): Promise<App> {
   })
 
   const llm = options.llm ?? createProvider({ config: config.provider, env })
-  // Every built-in key variable, not only the active one: a key left set for another provider stays out of commands too.
-  const hiddenEnv = [
-    ...new Set([
-      config.provider.apiKeyEnv,
-      ...Object.values(PROVIDER_API_DEFAULTS).map((defaults) => defaults.apiKeyEnv),
-    ]),
-  ]
+  const hiddenEnv = hiddenEnvOf(config)
+  const worktrees = worktreeHost(paths, env, hiddenEnv)
   // One for all worktree runs: it rewrites its file of remembered answers as a whole.
   let worktreeAsProject: Promise<PermissionEngine> | undefined
   const bashOptions: BashToolOptions = {
@@ -231,31 +287,51 @@ export async function createApp(options: AppOptions): Promise<App> {
       hiddenEnv,
       projectRoot: paths.projectRoot,
     })
+    // Every result of the main agent can carry the note about its background commands; other sessions have none.
+    const wrap = (tool: Tool): Tool => {
+      const hooked = hooks.wrapTool(tool)
+      return {
+        spec: hooked.spec,
+        parse: (raw) => hooked.parse(raw),
+        permissions: (args, ctx) => hooked.permissions(args, ctx),
+        ...(hooked.refusal !== undefined
+          ? { refusal: (args, ctx) => hooked.refusal?.(args, ctx) }
+          : {}),
+        ...(hooked.concurrent !== undefined
+          ? { concurrent: (args) => hooked.concurrent?.(args) === true }
+          : {}),
+        async execute(args, ctx) {
+          const result = await hooked.execute(args, ctx)
+          const news = background?.news(ctx.sessionId)
+          return news === undefined
+            ? result
+            : { ...result, content: `${result.content}\n\n${news}` }
+        },
+      }
+    }
     const webTools = createWebTools({
       maxResultChars: config.limits.maxToolResultChars,
       ...(options.version !== undefined ? { version: options.version } : {}),
-    }).map((tool) => hooks.wrapTool(tool))
+    }).map((tool) => wrap(tool))
     const sharedTools = [
-      ...createFsTools({ projectRoot: paths.projectRoot }).map((tool) => hooks.wrapTool(tool)),
+      ...createFsTools({ projectRoot: paths.projectRoot }).map((tool) => wrap(tool)),
       ...webTools,
     ]
     const bash = createBashTools(bashOptions)
     background = bash.background
-    const bashTools = bash.tools.map((tool) => hooks.wrapTool(tool))
-    let mcpTools = new Map(mcp.tools.map((tool) => [tool, hooks.wrapTool(tool)]))
+    const bashTools = bash.tools.map((tool) => wrap(tool))
+    let mcpTools = new Map(mcp.tools.map((tool) => [tool, wrap(tool)]))
     const tools = new ToolRegistry([...sharedTools, ...bashTools, ...mcpTools.values()])
     // Subagents get the base and MCP tools, which leaves out the task tool itself and the memory tool.
     // Their `bash` has no background commands: a subagent's session ends with its call, and nothing would own what it left running.
     const subagentTools = new ToolRegistry([
       ...sharedTools,
-      hooks.wrapTool(createBashTool(bashOptions)),
+      wrap(createBashTool(bashOptions)),
       ...mcpTools.values(),
     ])
     // The loop logs the new list as a `tools` event before the next model request of each session.
     mcp.onToolsChanged(() => {
-      const next = new Map(
-        mcp.tools.map((tool) => [tool, mcpTools.get(tool) ?? hooks.wrapTool(tool)]),
-      )
+      const next = new Map(mcp.tools.map((tool) => [tool, mcpTools.get(tool) ?? wrap(tool)]))
       for (const registry of [tools, subagentTools]) {
         for (const tool of mcpTools.values()) registry.unregister(tool.spec.name)
         for (const tool of next.values()) registry.register(tool)
@@ -266,11 +342,11 @@ export async function createApp(options: AppOptions): Promise<App> {
     // Not in `baseTools`: subagents get neither the memory tool nor memory in their prompt.
     const ownsProject = (cwd: string): boolean =>
       samePath(resolvePaths({ cwd, env }).projectStateDir, paths.projectStateDir)
-    tools.register(hooks.wrapTool(createMemoryTool(memory, { ownsProject })))
+    tools.register(wrap(createMemoryTool(memory, { ownsProject })))
     // Main agent only: nobody answers a subagent.
     if (!askUserDenied(config.permissions.rules)) {
       tools.register(
-        hooks.wrapTool(
+        wrap(
           createAskUserTool({
             ...(options.questioner !== undefined ? { questioner: options.questioner } : {}),
             ...(options.noQuestionerReason !== undefined
@@ -281,7 +357,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       )
     }
     // Main agent only: a subagent's list would be shown to nobody.
-    if (!todoDenied(config.permissions.rules)) tools.register(hooks.wrapTool(createTodoTool()))
+    if (!todoDenied(config.permissions.rules)) tools.register(wrap(createTodoTool()))
     const permissions: PermissionEngine = await createPermissionEngine({
       config: config.permissions,
       projectRoot: paths.projectRoot,
@@ -318,7 +394,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       })
       for (const warning of defined.warnings) pushOnce(warnings, warning)
       tools.register(
-        hooks.wrapTool(
+        wrap(
           createTaskTool({
             config: config.subagents,
             agents: defined.agents,
@@ -336,12 +412,7 @@ export async function createApp(options: AppOptions): Promise<App> {
             sessions,
             createContext: newContext,
             worktrees: {
-              projectRoot: paths.projectRoot,
-              // Beside the harness home, not in it: the home is hidden from commands and closed to writes.
-              dir: join(`${paths.home}-worktrees`, basename(paths.projectStateDir)),
-              home: paths.home,
-              env,
-              hiddenEnv,
+              ...worktrees,
               // The same tools, rules and sandbox as the main agent, with the worktree as the project.
               scope: async (root, gitDir) => {
                 // The worktree is the project here, so nothing else guards the repository's hooks and config.
@@ -469,7 +540,8 @@ export async function createApp(options: AppOptions): Promise<App> {
           backgroundRunning,
         },
         session,
-        [input, ...added].join('\n\n'),
+        // What happened to background commands since the model last heard of them, e.g. between turns.
+        [input, ...added, ...[bash.background.news(session.meta.id) ?? []].flat()].join('\n\n'),
         runOptions,
       )
 
@@ -501,6 +573,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         for (const warning of found.warnings) pushOnce(warnings, warning)
         return found.skills
       },
+      worktrees: createWorktreeJanitor(worktrees),
       expandSkill: (name, args) =>
         expandSkillCommand({ projectRoot: paths.projectRoot, home: paths.home, name, args }),
       async newSession() {
