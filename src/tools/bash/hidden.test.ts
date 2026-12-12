@@ -18,7 +18,9 @@ const workspaceWrite: SandboxConfig = {
   allowedDomains: [],
 }
 
-const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
+const status = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
+// The Seatbelt backend of macOS has its own tests, in seatbelt.test.ts.
+const probe = { ...status, active: status.active && status.backend === 'bubblewrap' }
 removeTempDirs()
 
 /** Outside the project and outside /tmp, which the sandbox replaces with a private one. */
