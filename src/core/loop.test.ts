@@ -1015,7 +1015,7 @@ describe('runTurn checkpoints', () => {
     expect(types(session)).not.toContain('checkpoint')
   })
 
-  it('marks a checkpoint a background command ended during', async () => {
+  it('marks a checkpoint a background command ended during and ends its span at once', async () => {
     // The command writes after its files were saved and ends before the save returns:
     // only a marked checkpoint puts what it wrote in a span undo takes back.
     let running = false
@@ -1053,6 +1053,8 @@ describe('runTurn checkpoints', () => {
       ['k1', undefined],
       ['k2', undefined],
       ['k3', true],
+      // Ends the span at once: what somebody else changes while the model answers is not in it.
+      ['k4', undefined],
     ])
   })
 })
