@@ -419,7 +419,7 @@ Gemini（`gemini.ts`）：
 
 语言服务器客户端（`src/lsp/`，#157）。`createLsp({ config, projectRoot, env, hiddenEnv, launch })` 返回 `wrapTool`、`status`、`restart`、`onChange`、`close`；`config` 必须来自用户级配置文件（`loadConfig` 保证 `config.lsp` 不含项目文件的内容）。没有内置服务器，不探测、不下载。模型没有可调用的 LSP 工具（v1）。
 
-- 触发：`wrapTool` 只包 `read`、`write`、`edit`，其他工具原样返回。`write`/`edit` 成功（不是 `isError`）之后，对扩展名匹配的每个服务器取一次诊断，放进 `ToolResult.diagnostics`。`read` 只启动服务器并 `didOpen`，不等待、不产生运行记录。路径取自 `ctx.granted`（循环已经授权的请求），不重新解析工具参数。bash、MCP、memory、撤销不触发。
+- 触发：`wrapTool` 只包 `read`、`write`、`edit`，其他工具原样返回。`write`/`edit` 成功（不是 `isError`）之后，对扩展名匹配的每个服务器取一次诊断，放进 `ToolResult.diagnostics`。`read` 只启动服务器并 `didOpen`，不等待、不产生运行记录。路径取自 `ctx.granted`（循环已经授权的请求），不重新解析工具参数。组装根把它包在钩子外面（`lsp.wrapTool(hooks.wrapTool(tool))`），所以服务器看到的是 `PostToolUse` 钩子（比如格式化）处理之后的文件。扩展名按文件名结尾匹配（可以写 `.d.ts`）。读文件之前确认路径没有变成符号链接（`realpathExisting(path)` 仍是它自己），变了就不读、并从服务器里关掉：否则沙箱里的命令可以把一个已打开的文件换成指向项目外的链接，让 harness 把那个文件的内容交给服务器。bash、MCP、memory、撤销不触发。
 - 沙箱：经组装根注入的 `launch`（`createServerLauncher`，`kind: 'lsp'`）启动，和 bash、MCP 服务器是同一条路径。默认项目只读、断网、凭据目录和模型 key 不可见，可写的只有 `<home>/lsp/<server>/`（`WANLI_LSP_DATA`）和私有 `/tmp`。fail closed：没有 `launch`、平台没有后端、探测失败、名单代理起不来、启动器抛错，服务器都记为 `failed`，不会不受限启动；全局 `sandbox.mode: off` 不算。唯一不受限的路径是用户级配置里该服务器的 `sandbox.enabled: false`，这时 `warnings` 里有一条。
 - 进程：每个服务器在一个项目根上一个进程，第一次用到时启动（`initialize` 受 `startupTimeoutMs` 限制），`close()` 时结束（`shutdown`/`exit`，然后对进程组 SIGTERM、SIGKILL）。进程管理是从 `src/mcp` 复制过来的（模块互不引用）。退出或启动失败后记为 `failed`，下次用到时重启，失败的间隔从 1 秒起翻倍到 60 秒；`restart(server?)` 是用户发起的，无视退避。
 - 文件同步：每个文件 `didOpen` 一次，之后每次改动发全文 `didChange` 和 `didSave`（rust-analyzer 的 cargo check 只在保存时运行）。同时打开的文件最多 100 个，超出时先 `didClose` 最久没碰的；磁盘上被别人改过的文件在下次用到时重新同步，被删掉的关闭。

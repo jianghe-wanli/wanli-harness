@@ -294,7 +294,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     // Diagnostics are for the shared workspace only: a subagent in a git worktree builds its own file tools.
     const sharedTools = [
       ...createFsTools({ projectRoot: paths.projectRoot }).map((tool) =>
-        hooks.wrapTool(lsp.wrapTool(tool)),
+        // Servers are asked last, about the file as a PostToolUse hook (a formatter, say) left it.
+        lsp.wrapTool(hooks.wrapTool(tool)),
       ),
       ...webTools,
     ]
