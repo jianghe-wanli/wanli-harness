@@ -506,14 +506,25 @@ function gitDirs(git: string): { dirs: string[]; links: string[]; complete: bool
 /** Whether `dir` has the shape of git's object store all the way down, so that no git directory can lie in it. */
 function isObjectStore(dir: string): boolean {
   if (isLink(dir)) return false
-  const fans = readDir(dir)?.filter((entry) => !entry.isFile())
+  const fans = fanDirs(dir)
   if (fans === undefined || fans.length > MAX_OBJECT_DIRS) return false
-  return fans.every(
-    (fan) =>
-      fan.isDirectory() &&
-      OBJECT_DIR.test(fan.name) &&
-      readDir(join(dir, fan.name))?.every((entry) => entry.isFile()) === true,
-  )
+  return fans.every((fan) => OBJECT_DIR.test(fan) && fanDirs(join(dir, fan))?.length === 0)
+}
+
+/**
+ * The directories in `dir`, when it holds nothing but those and files that mark no git directory. A file named
+ * `HEAD` or `config` is no object, and would make `dir` a git directory to the search.
+ */
+function fanDirs(dir: string): string[] | undefined {
+  const entries = readDir(dir)
+  if (entries === undefined) return undefined
+  const fans: string[] = []
+  for (const entry of entries) {
+    if (entry.name === 'HEAD' || entry.name === 'config') return undefined
+    if (entry.isDirectory()) fans.push(entry.name)
+    else if (!entry.isFile()) return undefined
+  }
+  return fans
 }
 
 const LFS_FAN = /^[0-9a-f]{2}$/
@@ -525,17 +536,14 @@ const LFS_FAN = /^[0-9a-f]{2}$/
 function isLfsStore(dir: string): boolean {
   if (isLink(dir)) return false
   const fansOf = (path: string): string[] | undefined => {
-    const fans = readDir(path)?.filter((entry) => !entry.isFile())
-    if (fans === undefined) return undefined
-    if (!fans.every((fan) => fan.isDirectory() && LFS_FAN.test(fan.name))) return undefined
-    return fans.map((fan) => join(path, fan.name))
+    const fans = fanDirs(path)
+    return fans?.every((fan) => LFS_FAN.test(fan)) === true
+      ? fans.map((fan) => join(path, fan))
+      : undefined
   }
   return (
     fansOf(dir)?.every(
-      (outer) =>
-        fansOf(outer)?.every(
-          (inner) => readDir(inner)?.every((entry) => entry.isFile()) === true,
-        ) === true,
+      (outer) => fansOf(outer)?.every((inner) => fanDirs(inner)?.length === 0) === true,
     ) === true
   )
 }

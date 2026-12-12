@@ -704,6 +704,25 @@ describe('bubblewrap sandbox: finding the git directories of submodules', () => 
     expectHeld(heldIn(project.root), planted)
   })
 
+  it.each(['', '00', join('00', '01')])(
+    'holds a config or HEAD put among the objects of a store, in "%s"',
+    (inner) => {
+      for (const store of ['objects', join('lfs', 'objects')]) {
+        for (const name of ['config', 'HEAD']) {
+          const project = gitProject()
+          lfsStore(project.sub, 2, 2)
+          const dir = join(project.sub, store, inner)
+          mkdirSync(dir, { recursive: true })
+          writeFileSync(join(dir, name), '[core]\n')
+          const args = heldIn(project.root)
+          const tail = dir.slice(dir.indexOf(join('.git', 'modules')))
+          expect(args, `${store} ${name}`).toContain(`${join(tail, 'hooks')} `)
+          if (name === 'config') expect(args).toContain(`${join(tail, 'config')} `)
+        }
+      }
+    },
+  )
+
   it('refuses a writable project with a link in a git-lfs store', () => {
     const project = gitProject()
     const store = lfsStore(project.sub, 2, 2)
