@@ -1,6 +1,6 @@
 import { removeTempDir } from './testing/temp.ts'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -1609,6 +1609,59 @@ describe.skipIf(process.platform === 'win32')('background commands', () => {
     expect(await stoppedTicking(ticks)).toBe(true)
     await app.run(session, 'how is it going?')
     expect(toolResults(session).at(-1)).toContain('Stopped by the user')
+    await session.close()
+    await app.close()
+  })
+
+  it('the result of the next tool call says that a background command ended, as logged', async () => {
+    writeFileSync(join(project, 'note.txt'), 'plain file\n')
+    const llm = new ScriptedLLM([
+      bash('b1', 'bash', { command: 'sleep 0.3; echo crashed; exit 7', background: true }),
+      bash('b2', 'bash', { command: 'sleep 1.5' }),
+      bash('b3', 'read', { path: 'note.txt' }),
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'go')
+
+    const results = toolResults(session)
+    const note =
+      '[Background commands: bg-1 ended by itself, exit code 7, with unread output. Call bash_output with the id to read it.]'
+    expect(results[1]?.endsWith(`\n\n${note}`)).toBe(true)
+    expect(results[1]).not.toContain('crashed')
+    // Told once: the next result is the tool's own.
+    expect(results[2]).toContain('plain file')
+    expect(results[2]).not.toContain('Background commands')
+    const sent = JSON.stringify(llm.requests.at(-1)?.messages)
+    expect(sent).toContain(JSON.stringify(results[1]).slice(1, -1))
+    await session.close()
+    await app.close()
+  })
+
+  it('the next user message says what happened to a background command between turns', async () => {
+    const llm = new ScriptedLLM([
+      bash('b1', 'bash', { command: 'sleep 60', background: true }),
+      { text: 'started' },
+      { text: 'ok' },
+      { text: 'ok again' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    expect(await app.stopBackground('bg-1')).toBe(true)
+    await app.run(session, 'how is it going?')
+    await app.run(session, 'and now?')
+
+    const users = session
+      .messages()
+      .filter((message) => message.role === 'user')
+      .map((message) => String(message.content))
+    expect(users.at(-2)).toBe(
+      'how is it going?\n\n[Background commands: bg-1 was stopped by the user (do not restart it unless the user asks). Call bash_output with the id to read it.]',
+    )
+    expect(users.at(-1)).toBe('and now?')
+    expect(JSON.stringify(llm.requests.at(-2)?.messages)).toContain('bg-1 was stopped by the user')
     await session.close()
     await app.close()
   })

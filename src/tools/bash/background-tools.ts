@@ -60,6 +60,8 @@ function listing(commands: BackgroundCommands, sessionId: string): ToolResult {
             ? `exited with code ${status.exitCode}`
             : `killed by signal ${status.signal ?? 'unknown'}`
     const unread = each.output.pending ? ', unread output' : ''
+    if (each.output.pending) each.outputNoted = true
+    if (!each.running) each.endNoted = true
     return `${each.id}: ${state}${unread}, started ${status.startedAt}: ${oneLine(each.command)}`
   })
   return { content: lines.join('\n') }
@@ -68,6 +70,7 @@ function listing(commands: BackgroundCommands, sessionId: string): ToolResult {
 /** The new output of `command` and how it stands, as one tool result. */
 function report(command: BackgroundCommand, maxChars: number): ToolResult {
   const read = command.output.take(maxChars)
+  command.outputNoted = false
   const notes: string[] = []
   const log = command.output.log
   const where =
@@ -100,6 +103,51 @@ function report(command: BackgroundCommand, maxChars: number): ToolResult {
   }
   const body = read.text === '' ? '(no new output)' : read.text.replace(/\n+$/, '')
   return { content: `${body}\n\n[${notes.join('\n')}]`, ...(failed ? { isError: true } : {}) }
+}
+
+function describeEnd(command: BackgroundCommand): string {
+  switch (command.stoppedBy) {
+    case 'model':
+      return 'was stopped by bash_stop'
+    case 'user':
+      return 'was stopped by the user (do not restart it unless the user asks)'
+    case 'abort':
+      return 'was stopped when the user interrupted the turn'
+    case 'close':
+      return 'was stopped because the session ended'
+    case undefined:
+      break
+  }
+  const outcome = command.outcome
+  if (outcome?.exitCode !== null && outcome?.exitCode !== undefined) {
+    return `ended by itself, exit code ${outcome.exitCode}`
+  }
+  return `ended by itself, killed by signal ${outcome?.signal ?? 'unknown'}`
+}
+
+/**
+ * What the model of `sessionId` has not been told yet about its commands: which ended, and which
+ * have output it has not read. Each is told once: an end until `bash_output` reported it, output
+ * until it is read. Names ids and states only, never the output or the command text.
+ */
+export function backgroundNews(
+  commands: BackgroundCommands,
+  sessionId: string,
+): string | undefined {
+  const parts: string[] = []
+  for (const each of commands.list(sessionId)) {
+    const unread = each.output.pending
+    if (!each.running && !each.endReported && !each.endNoted) {
+      each.endNoted = true
+      if (unread) each.outputNoted = true
+      parts.push(`${each.id} ${describeEnd(each)}${unread ? ', with unread output' : ''}.`)
+    } else if (unread && !each.outputNoted) {
+      each.outputNoted = true
+      parts.push(`${each.id} has new output.`)
+    }
+  }
+  if (parts.length === 0) return undefined
+  return `[Background commands: ${parts.join(' ')} Call bash_output with the id to read it.]`
 }
 
 function requireId(args: Record<string, unknown>): string {
