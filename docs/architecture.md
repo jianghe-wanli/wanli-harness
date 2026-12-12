@@ -501,8 +501,8 @@ Gemini（`gemini.ts`）：
 - 客户端传来的 `mcpServers` 不启动（MCP 在沙箱外运行，只取自用户级配置），在 stderr 记一行；不调用客户端的 `fs/*`、`terminal/*`。
 - 提示词里的 `text`、`resource_link`、文本 `resource` 合成一条用户消息写进日志；图片、音频、二进制资源回 `-32602`。以 `/技能名` 开头时按技能展开。
 - 会话模式（#155）：`session/new`、`session/load`、`session/resume` 的回应带 `modes`，`session/set_mode` 切换，成功后发 `current_mode_update`。模式是四种权限模式加 `plan`，严格程度 `read-only` < `default` < `accept-edits` < `yolo`；会话创建时 App 的权限模式（命令行参数加该目录的配置）是上限，只列出、只接受不比它宽松的模式，未知或更宽松的 `modeId` 回 `-32602` 且什么都不变。切换和 CLI 的 `/plan` 一样换一个 App（会话不变，`session` 范围的回答作废，旧 App 的后台命令结束）；新 App 建不出来或者权限模式不是要的那个，就保留旧的并报错。回合进行中切换回 `-32600`。
-- `plan` 是 `read-only` 加一段给模型的说明，和 CLI、桌面应用用同一套文字（`src/server/acp/plan.ts`，测试核对与 `src/cli/plan.ts` 逐字一致）：说明附在下一条用户消息末尾写进日志；经 `session/set_mode` 离开计划模式记为“没有批准计划”。日志显示处于计划模式的会话加载后仍是 `plan`（只读）。回放时不显示这段说明；内嵌资源的文本里行首的 `[Plan mode`、`[Skill "` 前加一个空格，附件伪造不了这些说明。
-- `edit` 带 `replace_all` 时，结果里每一处改动各一个 `diff`（整行，`locations` 给出行号）。调用开始时把文件内容留在内存里（普通文件、不超过 2 MiB、UTF-8、不是网络路径），不发送；调用成功后再读一次，确认它正是“把每个 `old_string` 换掉”的结果才按处列出。对不上（或回放历史时）改用工具结果里的统一差异，其中被截断的段不列；一段都没有就仍然显示 `old_string`/`new_string` 那一个片段。
+- `plan` 是 `read-only` 加一段给模型的说明，和 CLI、桌面应用用同一套文字（`src/server/acp/plan.ts`，测试核对与 `src/cli/plan.ts` 逐字一致）：说明附在下一条用户消息末尾写进日志；经 `session/set_mode` 离开计划模式记为“没有批准计划”。日志显示处于计划模式的会话加载后仍是 `plan`（只读）。回放时不显示这段说明；提示词的文本和内嵌资源的文本里，行首的 `[Plan mode`、`[Skill "` 前加一个空格：附件伪造不了这些说明，用户引用它们的文字回放时也不会被当成说明。
+- `edit` 带 `replace_all` 时，结果里每一处改动各一个 `diff`（整行，`locations` 给出行号）。调用开始时把文件内容留在内存里（普通文件、不超过 2 MiB、UTF-8、不是网络路径也不经链接通向网络路径），不发送；调用成功后再读一次，确认它正是“把每个 `old_string` 换掉”的结果才按处列出。对不上（或回放历史时）改用工具结果里的统一差异，其中被截断的段不列；一段都没有就仍然显示 `old_string`/`new_string` 那一个片段。
 
 ### tools/bash（第三轮）
 
