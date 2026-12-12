@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   accessSync,
   constants,
   existsSync,
@@ -17,7 +18,8 @@ import { createBashTool, sandboxStatus, type BashToolOptions } from './index.ts'
 import { buildBwrapArgs } from './sandbox.ts'
 import { baseOptions, hasStopped, removeTempDirs, run, tempDir, ticker } from './testing.ts'
 
-afterAll(removeTempDirs)
+// The stores of thousands of directories take Windows longer than the default to remove.
+afterAll(removeTempDirs, 120_000)
 
 const workspaceWrite: SandboxConfig = {
   mode: 'workspace-write',
@@ -560,6 +562,334 @@ describe('bubblewrap sandbox: git targets that are links', () => {
     })
   })
 })
+
+/** Makes `dir` look like a git directory to whoever reads it. */
+function plantMarkers(dir: string, names: string[]): void {
+  for (const name of names) writeFileSync(join(dir, name), 'ref: refs/heads/main\n')
+}
+
+/** Gives the git directory `dir` the object store of git-lfs with `outer` × `inner` directories of one object each. */
+function lfsStore(dir: string, outer: number, inner: number): string {
+  const store = join(dir, 'lfs', 'objects')
+  const hex = (i: number): string => i.toString(16).padStart(2, '0')
+  for (let i = 0; i < outer; i++) {
+    for (let j = 0; j < inner; j++) {
+      const leaf = join(store, hex(i), hex(j))
+      mkdirSync(leaf, { recursive: true })
+      writeFileSync(join(leaf, `${hex(i)}${hex(j)}${'0'.repeat(60)}`), '')
+    }
+  }
+  for (const name of ['tmp', 'incomplete']) mkdirSync(join(dir, 'lfs', name))
+  return store
+}
+
+/** Puts a git directory at `dir`. */
+function plantGitDir(dir: string): void {
+  mkdirSync(join(dir, 'hooks'), { recursive: true })
+  writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/main\n')
+  writeFileSync(join(dir, 'config'), '[core]\n')
+}
+
+/** A project whose submodules `group/a` and `group/b` share the directory `group` below `.git/modules`. */
+function groupedProject(): { root: string; group: string; subs: string[] } {
+  const project = gitProject()
+  const group = join(project.git, 'modules', 'group')
+  const subs = [join(group, 'a'), join(group, 'b')]
+  for (const dir of subs) {
+    mkdirSync(join(dir, 'hooks'), { recursive: true })
+    writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(dir, 'config'), '[core]\n')
+  }
+  return { root: project.root, group, subs }
+}
+
+describe('bubblewrap sandbox: finding the git directories of submodules', () => {
+  const build = (root: string, sandbox: Partial<SandboxConfig> = {}, readOnly = false) =>
+    buildBwrapArgs(
+      {
+        sandbox: { ...workspaceWrite, ...sandbox },
+        projectRoot: root,
+        home: tempDir('wanli-home-'),
+        ...(readOnly ? { projectReadOnly: true } : {}),
+      },
+      root,
+    )
+  const heldIn = (root: string): string => {
+    const built = build(root)
+    expect(built.ok).toBe(true)
+    return built.ok ? `${built.args.join(' ')} ` : ''
+  }
+  const expectHeld = (args: string, dir: string): void => {
+    const tail = dir.slice(dir.indexOf(join('.git', 'modules')))
+    expect(args).toContain(`${join(tail, 'hooks')} `)
+    expect(args).toContain(`${join(tail, 'config')} `)
+  }
+
+  it.each([
+    ['a HEAD', ['HEAD']],
+    ['a config', ['config']],
+    ['a HEAD and a config', ['HEAD', 'config']],
+  ])('holds the submodules below a directory that was given %s', (_label, names) => {
+    const project = groupedProject()
+    plantMarkers(project.group, names)
+    const args = heldIn(project.root)
+    for (const sub of project.subs) expectHeld(args, sub)
+  })
+
+  it('holds the submodules below a directory whose HEAD is a link', () => {
+    const project = groupedProject()
+    symlinkSync('refs/heads/main', join(project.group, 'HEAD'))
+    const args = heldIn(project.root)
+    for (const sub of project.subs) expectHeld(args, sub)
+  })
+
+  it('holds a submodule that lies where a git directory keeps its branches or its objects', () => {
+    for (const inner of ['refs', 'logs', 'objects', join('refs', 'remotes', 'origin')]) {
+      const project = gitProject()
+      const hidden = join(project.sub, inner, 'deep')
+      mkdirSync(join(hidden, 'hooks'), { recursive: true })
+      writeFileSync(join(hidden, 'HEAD'), 'ref: refs/heads/main\n')
+      writeFileSync(join(hidden, 'config'), '[core]\n')
+      expectHeld(heldIn(project.root), hidden)
+    }
+  })
+
+  it('holds a submodule that lost its HEAD', () => {
+    const project = groupedProject()
+    for (const sub of project.subs) execFileSync('rm', [join(sub, 'HEAD')])
+    const args = heldIn(project.root)
+    for (const sub of project.subs) expectHeld(args, sub)
+  })
+
+  it('does not take the HEAD of a remote for a git directory', () => {
+    const project = gitProject()
+    const remote = join(project.sub, 'refs', 'remotes', 'origin')
+    mkdirSync(remote, { recursive: true })
+    writeFileSync(join(remote, 'HEAD'), 'ref: refs/remotes/origin/main\n')
+    expect(heldIn(project.root)).not.toContain(join(remote, 'hooks'))
+  })
+
+  it('looks past a full object store without counting it', () => {
+    const project = gitProject()
+    for (let i = 0; i < 256; i++) {
+      const fan = join(project.sub, 'objects', i.toString(16).padStart(2, '0'))
+      mkdirSync(fan, { recursive: true })
+      writeFileSync(join(fan, 'object'), '')
+    }
+    for (const name of ['pack', 'info']) mkdirSync(join(project.sub, 'objects', name))
+    for (let i = 0; i < 190; i++) {
+      const sub = join(project.git, 'modules', `m${i}`)
+      mkdirSync(join(sub, 'hooks'), { recursive: true })
+      writeFileSync(join(sub, 'config'), '[core]\n')
+    }
+    expect(build(project.root).ok).toBe(true)
+  })
+
+  const unscanned = /cannot all be kept read-only/
+
+  it('runs with a submodule whose git-lfs store has more directories than it looks through', () => {
+    const project = gitProject()
+    lfsStore(project.sub, 45, 45)
+    expectHeld(heldIn(project.root), project.sub)
+  })
+
+  it.each([
+    ['in place of an object directory', join('ab', 'cd')],
+    ['inside an object directory', join('ab', 'cd', 'evil')],
+    ['next to the fan directories', 'evil'],
+    ['below a fan directory', join('ab', 'evil')],
+  ])('finds a git directory planted in a git-lfs store %s', (_where, inner) => {
+    const project = gitProject()
+    const planted = join(lfsStore(project.sub, 3, 3), inner)
+    plantGitDir(planted)
+    expectHeld(heldIn(project.root), planted)
+  })
+
+  it.each(['', '00', join('00', '01')])(
+    'holds a config or HEAD put among the objects of a store, in "%s"',
+    (inner) => {
+      for (const store of ['objects', join('lfs', 'objects')]) {
+        for (const name of ['config', 'HEAD']) {
+          const project = gitProject()
+          lfsStore(project.sub, 2, 2)
+          const dir = join(project.sub, store, inner)
+          mkdirSync(dir, { recursive: true })
+          writeFileSync(join(dir, name), '[core]\n')
+          const args = heldIn(project.root)
+          const tail = dir.slice(dir.indexOf(join('.git', 'modules')))
+          expect(args, `${store} ${name}`).toContain(`${join(tail, 'hooks')} `)
+          if (name === 'config') expect(args).toContain(`${join(tail, 'config')} `)
+        }
+      }
+    },
+  )
+
+  it('refuses a writable project with a link in a git-lfs store', () => {
+    const project = gitProject()
+    const store = lfsStore(project.sub, 2, 2)
+    symlinkSync(tempDir(), join(store, '00', 'ff'))
+    expect(build(project.root).ok).toBe(false)
+  })
+
+  it('looks through a large directory named like a git-lfs store that is not one, and refuses', () => {
+    const project = gitProject()
+    const store = lfsStore(project.sub, 45, 45)
+    plantGitDir(join(store, '00', '00', 'evil'))
+    expect(build(project.root)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(unscanned),
+    })
+  })
+
+  it('does not look past a git-lfs store that is not in a git directory', () => {
+    const project = gitProject()
+    const group = join(project.git, 'modules', 'group')
+    mkdirSync(group)
+    lfsStore(group, 45, 45)
+    expect(build(project.root)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(unscanned),
+    })
+  })
+
+  it('runs with a ref of a submodule that is a link to another ref', () => {
+    const project = gitProject()
+    mkdirSync(join(project.sub, 'refs', 'heads'), { recursive: true })
+    writeFileSync(join(project.sub, 'refs', 'heads', 'main'), '0'.repeat(40))
+    symlinkSync('main', join(project.sub, 'refs', 'heads', 'alias'))
+    expect(build(project.root).ok).toBe(true)
+  })
+
+  it('does not take the HEAD of a worktree of a submodule for a git directory', () => {
+    const project = gitProject()
+    const worktree = join(project.sub, 'worktrees', 'wt')
+    mkdirSync(worktree, { recursive: true })
+    writeFileSync(join(worktree, 'HEAD'), 'ref: refs/heads/wt\n')
+    expect(heldIn(project.root)).not.toContain(join('worktrees', 'wt', 'hooks'))
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses a writable project with a directory below modules that cannot be read',
+    () => {
+      const project = groupedProject()
+      try {
+        for (const mode of [0o300, 0o400]) {
+          chmodSync(project.group, mode)
+          expect(build(project.root), mode.toString(8)).toMatchObject({
+            ok: false,
+            reason: expect.stringMatching(unscanned),
+          })
+          expect(build(project.root, {}, true).ok).toBe(true)
+        }
+      } finally {
+        chmodSync(project.group, 0o700)
+      }
+    },
+  )
+
+  it('refuses a read-only project when a writable root lies below modules that were not all looked through', () => {
+    const project = groupedProject()
+    for (let i = 0; i < 2000; i++)
+      mkdirSync(join(project.root, '.git', 'modules', 'more', `d${i}`), { recursive: true })
+    expect(build(project.root, { writableRoots: [project.group] }, true)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(unscanned),
+    })
+  })
+
+  it('refuses a writable project with more directories below modules than it looks through', () => {
+    const project = gitProject()
+    for (let i = 0; i < 2000; i++)
+      mkdirSync(join(project.git, 'modules', 'group', `d${i}`), { recursive: true })
+    const built = build(project.root)
+    expect(built).toMatchObject({ ok: false, reason: expect.stringMatching(unscanned) })
+    expect(built).toMatchObject({ reason: expect.stringContaining(join('.git', 'modules')) })
+  })
+
+  it('refuses a writable project with more git directories than it holds', () => {
+    const project = gitProject()
+    for (let i = 0; i < 200; i++) {
+      const sub = join(project.git, 'modules', `m${i}`)
+      mkdirSync(sub, { recursive: true })
+      writeFileSync(join(sub, 'HEAD'), 'ref: refs/heads/main\n')
+    }
+    expect(build(project.root)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(unscanned),
+    })
+  })
+
+  it('runs in such a project where commands cannot write, and refuses again when a writable root reaches it', () => {
+    const project = gitProject()
+    for (let i = 0; i < 2000; i++)
+      mkdirSync(join(project.git, 'modules', 'group', `d${i}`), { recursive: true })
+    expect(build(project.root, {}, true).ok).toBe(true)
+    expect(build(project.root, { mode: 'read-only' }).ok).toBe(true)
+    expect(
+      build(project.root, { writableRoots: [join(project.git, 'modules')] }, true),
+    ).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(unscanned),
+    })
+  })
+})
+
+describe.skipIf(!probe.active)(
+  'bubblewrap sandbox: submodules below a planted HEAD, for real',
+  () => {
+    it('keeps their hooks and config read-only', async () => {
+      const project = groupedProject()
+      const tool = createBashTool(baseOptions(project.root, { sandbox: workspaceWrite }))
+      const planted = await run(tool, project.root, {
+        command: 'echo "ref: refs/heads/main" > .git/modules/group/HEAD; echo "plant=$?"',
+      })
+      expect(planted.content).toContain('plant=0')
+      const result = await run(tool, project.root, {
+        command:
+          'echo evil > .git/modules/group/a/hooks/pre-commit; echo "hook=$?"; echo evil >> .git/modules/group/b/config; echo "config=$?"',
+      })
+      expect(result.content).toContain('hook=1')
+      expect(result.content).toContain('config=1')
+      expect(existsSync(join(project.subs[0] as string, 'hooks', 'pre-commit'))).toBe(false)
+      expect(readFileSync(join(project.subs[1] as string, 'config'), 'utf8')).toBe('[core]\n')
+    })
+
+    it('runs with a large git-lfs store in a submodule and holds a git directory planted in a false one', async () => {
+      const project = gitProject()
+      lfsStore(project.sub, 45, 45)
+      const tool = createBashTool(baseOptions(project.root, { sandbox: workspaceWrite }))
+      const result = await run(tool, project.root, {
+        command:
+          'echo evil > .git/modules/lib/hooks/pre-commit; echo "hook=$?"; echo ok > .git/modules/lib/lfs/objects/00/00/new; echo "object=$?"',
+      })
+      expect(result.content).toContain('hook=1')
+      expect(result.content).toContain('object=0')
+
+      const other = gitProject()
+      const planted = join(lfsStore(other.sub, 3, 3), 'ab', 'cd', 'evil')
+      plantGitDir(planted)
+      const second = createBashTool(baseOptions(other.root, { sandbox: workspaceWrite }))
+      const held = await run(second, other.root, {
+        command:
+          'echo evil > .git/modules/lib/lfs/objects/ab/cd/evil/hooks/pre-commit; echo "hook=$?"; echo evil >> .git/modules/lib/lfs/objects/ab/cd/evil/config; echo "config=$?"',
+      })
+      expect(held.content).toContain('hook=1')
+      expect(held.content).toContain('config=1')
+      expect(readFileSync(join(planted, 'config'), 'utf8')).toBe('[core]\n')
+    })
+
+    it('does not run a command when the submodules cannot all be found', async () => {
+      const project = gitProject()
+      for (let i = 0; i < 2000; i++)
+        mkdirSync(join(project.git, 'modules', 'group', `d${i}`), { recursive: true })
+      const tool = createBashTool(baseOptions(project.root, { sandbox: workspaceWrite }))
+      const result = await run(tool, project.root, { command: 'echo ran > ran.txt' })
+      expect(result.isError).toBe(true)
+      expect(result.content).toContain('cannot all be kept read-only')
+      expect(existsSync(join(project.root, 'ran.txt'))).toBe(false)
+    })
+  },
+)
 
 describe.skipIf(!probe.active)('bubblewrap sandbox: git targets that are links, for real', () => {
   it('does not run a command when the git config is a link', async () => {

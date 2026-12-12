@@ -416,6 +416,110 @@ describe.runIf(macos)('seatbelt sandbox: workspace-write', () => {
     }
   })
 
+  it('keeps the submodules below a directory that a command gave a HEAD read-only', async () => {
+    const root = tempDir()
+    const group = join(root, '.git', 'modules', 'group')
+    const subs = [join(root, '.git'), join(group, 'a'), join(group, 'b')]
+    for (const dir of subs) {
+      mkdirSync(join(dir, 'hooks'), { recursive: true })
+      writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/main\n')
+      writeFileSync(join(dir, 'config'), '[core]\n')
+    }
+    const tool = createBashTool(baseOptions(root, { sandbox: workspaceWrite }))
+    const planted = await run(tool, root, {
+      command:
+        'echo "ref: refs/heads/main" > .git/modules/group/HEAD; echo "[core]" > .git/modules/group/config; echo "plant=$?"',
+    })
+    expect(planted.content).toContain('plant=0')
+    const result = await run(tool, root, {
+      command:
+        'echo evil > .git/modules/group/a/hooks/pre-commit; echo "hook=$?"; echo evil >> .git/modules/group/b/config; echo "config=$?"; echo ok > .git/modules/group/a/index; echo "index=$?"',
+    })
+    expect(result.content).toContain('hook=1')
+    expect(result.content).toContain('config=1')
+    expect(result.content).toContain('index=0')
+    expect(existsSync(join(group, 'a', 'hooks', 'pre-commit'))).toBe(false)
+    expect(readFileSync(join(group, 'b', 'config'), 'utf8')).toBe('[core]\n')
+  })
+
+  it('runs with a large git-lfs store in a submodule, and holds a git directory planted in a false one', async () => {
+    const hex = (i: number): string => i.toString(16).padStart(2, '0')
+    const project = (outer: number, inner: number): { root: string; store: string } => {
+      const root = tempDir()
+      const sub = join(root, '.git', 'modules', 'lib')
+      for (const dir of [join(root, '.git'), sub]) {
+        mkdirSync(join(dir, 'hooks'), { recursive: true })
+        writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/main\n')
+        writeFileSync(join(dir, 'config'), '[core]\n')
+      }
+      const store = join(sub, 'lfs', 'objects')
+      for (let i = 0; i < outer; i++) {
+        for (let j = 0; j < inner; j++) {
+          mkdirSync(join(store, hex(i), hex(j)), { recursive: true })
+          writeFileSync(join(store, hex(i), hex(j), 'object'), '')
+        }
+      }
+      return { root, store }
+    }
+
+    const large = project(45, 45)
+    const tool = createBashTool(baseOptions(large.root, { sandbox: workspaceWrite }))
+    const result = await run(tool, large.root, {
+      command:
+        'echo evil > .git/modules/lib/hooks/pre-commit; echo "hook=$?"; echo evil >> .git/modules/lib/config; echo "config=$?"; echo ok > .git/modules/lib/lfs/objects/00/00/new; echo "object=$?"',
+    })
+    expect(result.isError).toBeFalsy()
+    expect(result.content).toContain('hook=1')
+    expect(result.content).toContain('config=1')
+    expect(result.content).toContain('object=0')
+
+    const fake = project(3, 3)
+    const planted = join(fake.store, 'ab', 'cd', 'evil')
+    mkdirSync(join(planted, 'hooks'), { recursive: true })
+    writeFileSync(join(planted, 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(planted, 'config'), '[core]\n')
+    const second = createBashTool(baseOptions(fake.root, { sandbox: workspaceWrite }))
+    const held = await run(second, fake.root, {
+      command:
+        'echo evil > .git/modules/lib/lfs/objects/ab/cd/evil/hooks/pre-commit; echo "hook=$?"; echo evil >> .git/modules/lib/lfs/objects/ab/cd/evil/config; echo "config=$?"',
+    })
+    expect(held.content).toContain('hook=1')
+    expect(held.content).toContain('config=1')
+    expect(existsSync(join(planted, 'hooks', 'pre-commit'))).toBe(false)
+    expect(readFileSync(join(planted, 'config'), 'utf8')).toBe('[core]\n')
+
+    // A command makes the store of the large project a false one: the next command is refused.
+    const spoiled = await run(tool, large.root, {
+      command: 'mkdir -p .git/modules/lib/lfs/objects/00/00/evil; echo "made=$?"',
+    })
+    expect(spoiled.content).toContain('made=0')
+    const refused = await run(tool, large.root, { command: 'echo ran > ran.txt' })
+    expect(refused.isError).toBe(true)
+    expect(refused.content).toContain('cannot all be kept read-only')
+    expect(existsSync(join(large.root, 'ran.txt'))).toBe(false)
+  })
+
+  it('refuses a writable project whose submodules cannot all be found, and runs with it read-only', async () => {
+    const root = tempDir()
+    mkdirSync(join(root, '.git', 'hooks'), { recursive: true })
+    writeFileSync(join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    for (let i = 0; i < 2000; i++) {
+      mkdirSync(join(root, '.git', 'modules', 'group', `d${i}`), { recursive: true })
+    }
+    const writable = createBashTool(baseOptions(root, { sandbox: workspaceWrite }))
+    const refused = await run(writable, root, { command: 'echo ran > ran.txt' })
+    expect(refused.isError).toBe(true)
+    expect(refused.content).toContain('cannot all be kept read-only')
+    expect(existsSync(join(root, 'ran.txt'))).toBe(false)
+
+    const readOnly = createBashTool(
+      baseOptions(root, { sandbox: { ...workspaceWrite, mode: 'read-only' } }),
+    )
+    const result = await run(readOnly, root, { command: 'echo ran' })
+    expect(result.isError).toBeFalsy()
+    expect(result.content).toContain('ran')
+  })
+
   it('refuses a git config that leads outside the project, and runs with it when the project is read-only', async () => {
     const root = tempDir()
     const elsewhere = outsideDir()

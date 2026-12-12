@@ -16,7 +16,13 @@ import type {
 import { readNativeSandboxAck } from './mxc-ack.ts'
 import { networkMode } from './network.ts'
 import type { RunOutcome } from './run.ts'
-import { HIDDEN_HOME_PATHS, entryKind, gitTargets, type SandboxLayout } from './sandbox.ts'
+import {
+  HIDDEN_HOME_PATHS,
+  entryKind,
+  gitScan,
+  unscannedReason,
+  type SandboxLayout,
+} from './sandbox.ts'
 
 /** The request the backend sends: the part of the SDK's `ContainerRequest` it uses, spelled out. */
 export interface MxcRequest {
@@ -224,7 +230,15 @@ export function buildMxcPolicy(layout: SandboxLayout, cwd: string, places: MxcPl
   const guarded: MxcGuard[] = []
   if (sandbox.mode === 'workspace-write') {
     // Unlike a mount, a grant can cover a config that is missing or a link: both are held too.
-    const git = gitTargets(projectRoot).flatMap((target) =>
+    const scan = gitScan(projectRoot)
+    const { unscanned } = scan
+    if (
+      unscanned !== undefined &&
+      writable.some((root) => isPathUnder(unscanned, root) || isPathUnder(root, unscanned))
+    ) {
+      return { ok: false, reason: unscannedReason(unscanned) }
+    }
+    const git = scan.targets.flatMap((target) =>
       basename(target) === 'hooks' ? [target, join(dirname(target), 'config')] : [target],
     )
     const targets = [join(projectRoot, '.wanli'), home, ...new Set(git)]
