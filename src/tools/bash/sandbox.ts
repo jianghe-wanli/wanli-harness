@@ -427,7 +427,9 @@ function gitDirs(git: string): { dirs: string[]; links: string[] } {
       continue
     }
     if (entryKind(dir) !== 'directory') continue
-    if (entryKind(join(dir, 'HEAD')) === 'file') {
+    const head = join(dir, 'HEAD')
+    // Git also takes a HEAD that is a link to the branch (core.preferSymlinkRefs).
+    if (entryKind(head) === 'file' || isLink(head)) {
       dirs.push(dir)
       pending.push(join(dir, 'modules'))
       continue

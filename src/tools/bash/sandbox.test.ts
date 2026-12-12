@@ -531,6 +531,17 @@ describe('bubblewrap sandbox: git targets that are links', () => {
     }
   })
 
+  it('keeps the hooks and config of a submodule whose HEAD is a link to its branch', () => {
+    const project = gitProject()
+    relink(join(project.sub, 'HEAD'), 'refs/heads/main')
+    const built = build(project.root)
+    expect(built.ok).toBe(true)
+    const args = built.ok ? built.args.join(' ') : ''
+    const held = (name: string) => `${join('.git', 'modules', 'lib', name)} `
+    expect(args).toContain(held('hooks'))
+    expect(args).toContain(held('config'))
+  })
+
   it('accepts the links where commands cannot write: a read-only project', () => {
     const project = gitProject()
     relink(join(project.git, 'config'), join(project.root, 'shared-config'))
