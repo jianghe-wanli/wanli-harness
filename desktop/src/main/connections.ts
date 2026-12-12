@@ -263,6 +263,7 @@ export class ConnectionManager {
         projectPath: project.path,
         mode: mode ?? settings.permissionMode,
         model: settings.provider.model,
+        ...(settings.provider.api === '' ? {} : { api: settings.provider.api }),
         baseUrl: settings.provider.baseUrl,
         apiKey,
         wslDistro: settings.wslDistro,

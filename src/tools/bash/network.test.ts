@@ -32,7 +32,9 @@ function allowlist(...allowedDomains: string[]): SandboxConfig {
   }
 }
 
-const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: allowlist() }))
+const status = await sandboxStatus(baseOptions(tempDir(), { sandbox: allowlist() }))
+// The Seatbelt backend of macOS has its own tests, in seatbelt.test.ts.
+const probe = { ...status, active: status.active && status.backend === 'bubblewrap' }
 removeTempDirs()
 
 /** A web server on the host's loopback address: the "internet" of these tests, and what a direct connection must not reach. */

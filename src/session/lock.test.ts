@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Session, SessionEventBody, SessionStore } from '../core/types.ts'
-import { createSessionStore } from './index.ts'
+import { acquireLock, createSessionStore, probeLock } from './index.ts'
 
 let root: string
 let sessionsDir: string
@@ -507,4 +507,45 @@ describe('writer lock across processes', () => {
     await plantLock(session, { pid: await deadPid() })
     await race(session, 4)
   }, 60_000)
+})
+
+describe('a lock file on its own', () => {
+  const holder = (fields: Record<string, unknown>): string =>
+    JSON.stringify({
+      pid: process.ppid,
+      host: hostname(),
+      acquiredAt: new Date().toISOString(),
+      token: 'a'.repeat(32),
+      ...fields,
+    })
+
+  it('is held from acquire to release, and probing changes nothing', async () => {
+    const path = join(root, 'thing.lock')
+    expect(await probeLock(path)).toEqual({ state: 'none' })
+    const lock = await acquireLock(path, 'the thing')
+    expect(await probeLock(path)).toEqual({
+      state: 'held',
+      by: expect.stringContaining(String(process.pid)),
+    })
+    await expect(acquireLock(path, 'the thing')).rejects.toMatchObject({ code: 'session_locked' })
+    await lock.release()
+    expect(await probeLock(path)).toEqual({ state: 'none' })
+  })
+
+  it('says gone only for a holder that certainly no longer exists', async () => {
+    const path = join(root, 'thing.lock')
+    await writeFile(path, holder({ pid: await deadPid() }))
+    expect(await probeLock(path)).toEqual({ state: 'gone' })
+    expect(await readFile(path, 'utf8')).toContain('"pid"')
+
+    for (const content of [
+      holder({}),
+      holder({ pid: await deadPid(), host: 'some-other-host' }),
+      '',
+      'not json',
+    ]) {
+      await writeFile(path, content)
+      expect(await probeLock(path)).toMatchObject({ state: 'held' })
+    }
+  })
 })

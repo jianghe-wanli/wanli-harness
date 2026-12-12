@@ -41,6 +41,7 @@ import {
   usageDetail,
 } from './usage.ts'
 import { exportCommand } from './export.ts'
+import { worktreesCommand } from './worktrees.ts'
 import { memoryCommand } from './memory.ts'
 import { createInteractiveQuestioner } from './question.ts'
 import { todoLines } from './todos.ts'
@@ -62,6 +63,7 @@ const COMMANDS_HELP = [
   '/jobs          background commands the model started (/jobs stop <id> or /jobs stop all ends them)',
   '/memory        long-term memory: what is remembered (/memory show, add, edit, rm, clear change it)',
   '/export        write this session as Markdown to <WANLI_HOME>/exports/<session-id>.md',
+  '/worktrees     subagent worktrees and wanli/task-* branches left in this project (/worktrees prune [--force] removes them)',
   '/<skill> [args] run a skill as a command: its SKILL.md becomes your message (Tab completes names)',
   '/exit          quit (also Ctrl-D, or Ctrl-C twice when idle)',
   'Ctrl-C         interrupt the running turn',
@@ -556,8 +558,17 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
     const cost = summary.cost === undefined ? undefined : formatCost(summary.cost, pricing)
     if (cost !== undefined) {
       const others = summary.otherModels.map((model) => oneLine(model, 60)).join(', ')
+      const reasons: string[] = []
+      if (others !== '') {
+        reasons.push(`priced at the configured rates, part of the usage is from ${others}`)
+      }
+      if (summary.cacheWriteUnpriced) {
+        reasons.push(
+          'cache writes have no price (pricing.cacheWriteInputPerMillion) and count at the input price',
+        )
+      }
       out.line(
-        `  cost     ${cost}${others === '' ? '' : ` (approximate: priced at the configured rates, part of the usage is from ${others})`}`,
+        `  cost     ${cost}${reasons.length === 0 ? '' : ` (approximate: ${reasons.join('; ')})`}`,
       )
     }
   }
@@ -629,6 +640,9 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         return false
       case '/export':
         exportCommand(arg, app, session, (text) => out.line(visible(text)))
+        return false
+      case '/worktrees':
+        await worktreesCommand(arg, app.worktrees, (text) => out.line(text))
         return false
       case '/compact': {
         const current = session

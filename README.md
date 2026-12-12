@@ -4,13 +4,13 @@
 
 - 线性 agent loop，6 个工具：`read` `write` `edit` `grep` `glob` `bash`
 - JSONL 追加式会话日志，可恢复、可分叉，自动压缩
-- allow/ask/deny 规则文件 + 不可绕过的硬性底线，bash 在 Linux 上走 bubblewrap 沙箱
+- allow/ask/deny 规则文件 + 不可绕过的硬性底线，bash 在 Linux 上走 bubblewrap 沙箱，在 macOS 上走 Seatbelt 沙箱
 - 分层 `AGENTS.md` + `SKILL.md`
 - OpenAI 兼容接口（默认 DeepSeek）
 
 ## 使用
 
-需要 Linux、Node ≥ 22.18，以及 `bubblewrap` 和 `ripgrep`（`sudo apt-get install -y bubblewrap ripgrep`）。
+需要 Linux 或 macOS、Node ≥ 22.18。Linux 上还要 `bubblewrap` 和 `ripgrep`（`sudo apt-get install -y bubblewrap ripgrep`）；macOS 用系统自带的 `sandbox-exec`，`ripgrep` 可选（`brew install ripgrep`）。
 
 ```sh
 npm install
@@ -64,7 +64,7 @@ wanli -c             # 接着这个目录最近的会话继续
 ```
 
 - 支持：新建、列出、加载（回放历史）、恢复、关闭会话；提示词（文本、文件链接、内嵌的文本资源）；流式输出正文和思考；工具调用及结果（`edit` 带差异，`replace_all` 时每一处改动各一段）；审批（允许一次 / 本会话始终允许 / 本项目始终允许 / 拒绝）；取消；把技能作为斜杠命令。
-- 参数同 `wanli serve`：`--model`、`--base-url`、`--api-key-env`、`--mode`、`--sandbox`、`--windows-sandbox`。权限模式、沙箱、项目配置的行为与 CLI 完全一样；审批没有得到明确的“允许”一律按拒绝处理。
+- 参数同 `wanli serve`：`--model`、`--api`、`--base-url`、`--api-key-env`、`--mode`、`--sandbox`、`--windows-sandbox`。权限模式、沙箱、项目配置的行为与 CLI 完全一样；审批没有得到明确的“允许”一律按拒绝处理。
 - 权限模式可以在编辑器里切换（ACP 的 session modes）：`read-only`、`plan`、`default`、`accept-edits`、`yolo`。只能切到不比启动时更宽松的模式：以 `--mode default` 启动就只有 `read-only`、`plan`、`default` 可选，更宽松的不会列出，请求也会被拒绝。`plan` 即 CLI 的计划模式（只读，并让模型先给出计划）。回合进行中不能切换；切换后“本会话始终允许”的回答作废，该会话的后台命令结束。
 - 同一个项目里同时打开的几个会话共用“本项目始终允许”的回答：在一个会话里选了，其他会话不再问。
 - 模型的 `ask_user` 提问在 ACP 里没有对应的请求：调用立刻失败，模型被告知没人可问（和 `-p` 一样），不会卡住。
@@ -119,6 +119,8 @@ wanli -c             # 接着这个目录最近的会话继续
 
 导出会话：交互模式里 `/export` 把当前会话写成 Markdown，放在 `~/.wanli/exports/<会话 id>.md`（目录 0700、文件 0600，不在仓库里；不接受路径参数）。`wanli export <会话 id>` 把同样的内容打印到标准输出，要存到别处自己重定向：`wanli export <id> > session.md`。内容有用户和助手的消息、工具调用及其结果、上下文压缩和撤销的位置；不含系统提示；消息里的图片和 HTML 按文字显示，打开导出文件不会联网。导出不启动 MCP 服务，也不需要模型密钥。导出文件里有会话里出现过的一切（文件内容、命令输出），分享前自己检查。
 
+清理子 agent 的工作树：带 `worktree: true` 的子 agent 结束时会删掉自己的工作树，改动留在 `wanli/task-<id>` 分支上；进程被杀时工作树会留在 `~/.wanli-worktrees/<项目>` 下。`wanli worktrees`（交互模式里 `/worktrees`）列出本项目留下的工作树和 `wanli/task-*` 分支，以及 `prune` 会怎么处理；`wanli worktrees prune`（`/worktrees prune`）删掉进程已结束且内容没有丢失风险的工作树，以及提交在别的分支、标签或 `HEAD` 上也有的分支。其余的（有未记录改动的工作树、提交只在这个分支上的分支，包括用 `git apply` 应用过的）要加 `--force`。只要有正在运行的 wanli 占着其中一个工作树，`prune` 什么都不删；你自己的分支和工作树、被检出的分支、你在上面提交过的 `wanli/task-*` 分支永远不动。
+
 长期记忆：跨会话保留的笔记，是 `~/.wanli` 下的纯 Markdown 文件（用户级 `~/.wanli/memory/`，项目级 `~/.wanli/projects/<项目>/memory/`，都不在仓库里）。新会话开始时把 `MEMORY.md` 和主题列表放进系统提示，并注明它们只是背景、不是指令，也不能授予任何权限。模型用 `memory` 工具写或删记忆时每次都要你批准（审批里显示 diff；只读和计划模式下直接拒绝，无头模式下没人可问也是拒绝；「本项目始终允许」不覆盖用户级记忆）。你自己用 `/memory` 查看，`/memory show`、`/memory add [--user] <文字>`、`/memory edit`、`/memory rm <主题>`、`/memory clear [--user]` 修改；改动对新会话生效。不要往里放密钥。桌面端在侧栏的「记忆」里查看、编辑和删除同样的文件，模型要写记忆时在对话里弹出审批。
 
 Skill 命令：`~/.wanli/skills/<名字>/SKILL.md`（用户级）和项目里 `.wanli/skills/`、`.agents/skills/` 下的 skill 都可以直接敲 `/名字 [参数]` 运行，`/help` 会列出它们，Tab 补全名字；`wanli -p "/名字 参数"` 也行。运行一个 skill 就是把它的 `SKILL.md` 正文作为你的这条消息发给模型（正文里的 `$ARGUMENTS` 换成参数），权限、沙箱和审批跟平时一样；项目里的 skill 是仓库内容，不比别的仓库文件更可信，它不能执行命令，也不能顶替 `/undo` 这样的内置命令。frontmatter 里可以写 `argument-hint: "[环境]"`，或者 `user-invocable: false` 让它不出现在命令里。桌面端在输入框里敲 `/` 可以看到同样的 skill（新建会话的页面上还没有连接，不显示列表，但直接敲 `/名字` 照样运行）。
@@ -130,8 +132,9 @@ pricing: # 每百万 token 的价格；不填就只显示 token 数
   inputPerMillion: 0.3
   cachedInputPerMillion: 0.03
   outputPerMillion: 2.5
+  cacheWriteInputPerMillion: 0.375 # 可选：写入缓存的输入（Anthropic 接口会报告）；不填表示未知，按输入价估算并把费用标为约数
   currency: USD
-  models: # 可选：某个模型自己的价格，没列出的模型用上面三项
+  models: # 可选：某个模型自己的价格，没列出的模型用上面几项
     some-model: { inputPerMillion: 1, cachedInputPerMillion: 0.1, outputPerMillion: 4 }
 mcp:
   servers:

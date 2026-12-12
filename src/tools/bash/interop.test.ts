@@ -19,7 +19,10 @@ const workspaceWrite: SandboxConfig = {
   allowedDomains: [],
 }
 
-const probe = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
+const status = await sandboxStatus(baseOptions(tempDir(), { sandbox: workspaceWrite }))
+const probe = { ...status, active: status.active && status.backend === 'bubblewrap' }
+// The stand-in for bubblewrap answers a check that reads Linux's /proc.
+const linux = process.platform === 'linux'
 removeTempDirs()
 
 /** Outside the project and outside /tmp, which the sandbox replaces with a private one. */
@@ -181,7 +184,7 @@ describe.skipIf(!probe.active)('WSL interop is out of reach in the sandbox', () 
   })
 })
 
-describe('WSL interop check fails closed (no bubblewrap needed)', () => {
+describe.runIf(linux)('WSL interop check fails closed (no bubblewrap needed)', () => {
   /**
    * Stands in for a bubblewrap that "works" by running the command unconfined. The check of
    * what a command holds cannot pass outside a sandbox, so it is answered instead of run.

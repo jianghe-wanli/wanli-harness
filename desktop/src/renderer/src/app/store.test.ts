@@ -296,7 +296,9 @@ test('a save that fails changes neither the key nor the settings', async () => {
     if (patch.provider?.baseUrl === 'bad') throw new Error('rejected')
     return setSettings(patch)
   }
-  expect(await store.saveSettings({ provider: { baseUrl: 'bad', model: '' } }, 'k')).toBe(false)
+  expect(await store.saveSettings({ provider: { api: '', baseUrl: 'bad', model: '' } }, 'k')).toBe(
+    false,
+  )
   expect(control.calls.some((c) => c.method === 'setApiKey')).toBe(false)
 
   api.setApiKey = async () => {

@@ -1,5 +1,5 @@
 import type { PricingConfig } from '../core/config.ts'
-import { addUsage, costOf, emptyUsage } from '../core/tokens.ts'
+import { addUsage, cacheWritePriceMissing, costOf, emptyUsage } from '../core/tokens.ts'
 import type { Session, SessionEvent, Usage } from '../core/types.ts'
 import { oneLine } from './style.ts'
 
@@ -34,11 +34,17 @@ export interface UsageSummary {
   cost: number | undefined
   /** Models other than `model` that produced part of the usage and have no prices of their own. */
   otherModels: string[]
+  /** True when tokens written to the cache have no price and count at the input price: `cost` is a lower bound. */
+  cacheWriteUnpriced: boolean
 }
 
 export function formatUsage(usage: Usage): string {
+  const parts: string[] = []
   const cached = usage.cachedInputTokens ?? 0
-  return `${usage.inputTokens} in${cached > 0 ? ` (${cached} cached)` : ''}, ${usage.outputTokens} out`
+  const written = usage.cacheWriteInputTokens ?? 0
+  if (cached > 0) parts.push(`${cached} cached`)
+  if (written > 0) parts.push(`${written} cache write`)
+  return `${usage.inputTokens} in${parts.length > 0 ? ` (${parts.join(', ')})` : ''}, ${usage.outputTokens} out`
 }
 
 function tokens(usage: Usage): number {
@@ -55,6 +61,7 @@ export function summarizeUsage(
   let compaction = emptyUsage()
   let cost: number | undefined
   const otherModels = new Set<string>()
+  let cacheWriteUnpriced = false
   for (const event of events) {
     total = addUsage(total, event.usage)
     if (event.source === 'subagent') subagent = addUsage(subagent, event.usage)
@@ -65,12 +72,15 @@ export function summarizeUsage(
     }
     // Priced per request: the cached share is capped by each request's own input.
     const price = costOf(event.usage, pricing, event.model)
-    if (price !== undefined) cost = (cost ?? 0) + price
+    if (price !== undefined) {
+      cost = (cost ?? 0) + price
+      if (cacheWritePriceMissing(event.usage, pricing, event.model)) cacheWriteUnpriced = true
+    }
   }
   // Nothing used yet: a zero in the currency when the model has a price. Requests that have no
   // price stay without one; the current model's list is not theirs.
   if (events.length === 0) cost = costOf(total, pricing, model)
-  return { total, subagent, compaction, cost, otherModels: [...otherModels] }
+  return { total, subagent, compaction, cost, otherModels: [...otherModels], cacheWriteUnpriced }
 }
 
 export function formatCost(cost: number, pricing: PricingConfig): string | undefined {
@@ -93,8 +103,10 @@ export function usageText(summary: UsageSummary, pricing: PricingConfig): string
   let text = `${formatUsage(summary.total)}${usageDetail(summary)}`
   const cost = summary.cost === undefined ? undefined : formatCost(summary.cost, pricing)
   if (cost !== undefined) {
-    // A model without prices of its own is priced with the default list.
-    text += ` · cost ${summary.otherModels.length > 0 ? '~' : ''}${cost}`
+    // A model without prices of its own is priced with the default list; cache writes without a
+    // price count at the input price.
+    const rough = summary.otherModels.length > 0 || summary.cacheWriteUnpriced
+    text += ` · cost ${rough ? '~' : ''}${cost}`
   }
   return text
 }

@@ -36,7 +36,7 @@ describe('SettingsStore', () => {
   it('starts with defaults and no key', () => {
     expect(open().settings()).toEqual({
       theme: 'system',
-      provider: { baseUrl: '', model: '' },
+      provider: { api: '', baseUrl: '', model: '' },
       hasApiKey: false,
       permissionMode: 'default',
       sandboxEngine: 'wsl2',
@@ -46,13 +46,13 @@ describe('SettingsStore', () => {
   it('persists a patch and reads it back in a new instance', () => {
     const updated = open().update({
       theme: 'dark',
-      provider: { baseUrl: ' https://api.example.com/v1 ', model: 'm-1' },
+      provider: { api: 'anthropic', baseUrl: ' https://api.example.com/v1 ', model: 'm-1' },
       permissionMode: 'accept-edits',
       wslDistro: 'Ubuntu-22.04',
     })
     expect(updated).toEqual({
       theme: 'dark',
-      provider: { baseUrl: 'https://api.example.com/v1', model: 'm-1' },
+      provider: { api: 'anthropic', baseUrl: 'https://api.example.com/v1', model: 'm-1' },
       hasApiKey: false,
       permissionMode: 'accept-edits',
       wslDistro: 'Ubuntu-22.04',
@@ -82,10 +82,13 @@ describe('SettingsStore', () => {
       'x',
       { theme: 'pink' },
       { permissionMode: 'root' },
-      { provider: { baseUrl: 'ftp://x', model: 'm' } },
-      { provider: { baseUrl: 'https://user:pw@x', model: 'm' } },
-      { provider: { baseUrl: 'https://x', model: '--mode' } },
-      { provider: { baseUrl: 'https://x' } },
+      { provider: { api: '', baseUrl: 'ftp://x', model: 'm' } },
+      { provider: { api: '', baseUrl: 'https://user:pw@x', model: 'm' } },
+      { provider: { api: '', baseUrl: 'https://x', model: '--mode' } },
+      { provider: { api: '', baseUrl: 'https://x' } },
+      { provider: { baseUrl: 'https://x', model: 'm' } },
+      { provider: { api: 'claude', baseUrl: 'https://x', model: 'm' } },
+      { provider: { api: '--mode', baseUrl: 'https://x', model: 'm' } },
       { wslDistro: '-d evil' },
       { hasApiKey: true },
       { apiKey: 'x' },
@@ -169,7 +172,7 @@ describe('SettingsStore', () => {
       file,
       JSON.stringify({
         theme: 'neon',
-        provider: { baseUrl: 'javascript:alert(1)', model: 'ok-model' },
+        provider: { api: 'file', baseUrl: 'javascript:alert(1)', model: 'ok-model' },
         permissionMode: 'yolo',
         wslDistro: '--exec',
         apiKey: 'not base64 !!',
@@ -184,7 +187,7 @@ describe('SettingsStore', () => {
     const store = open()
     expect(store.settings()).toEqual({
       theme: 'system',
-      provider: { baseUrl: '', model: 'ok-model' },
+      provider: { api: '', baseUrl: '', model: 'ok-model' },
       hasApiKey: false,
       permissionMode: 'yolo',
       sandboxEngine: 'wsl2',

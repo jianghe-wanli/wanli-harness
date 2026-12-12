@@ -190,14 +190,18 @@ describe('bubblewrap arguments on a WSL host', () => {
     expect(args).toContain(`--remount-ro ${interopDir} `)
   })
 
-  it('adds nothing for an interop directory that an emptied directory already hides', () => {
-    const interopDir = join(tempDir(), 'WSL')
-    mkdirSync(interopDir)
-    const { interopDir: unused, ...rest } = layout(true)
-    const built = buildBwrapArgs(rest, rest.projectRoot, { interopDir, windowsExecutables: [] })
-    expect(unused).not.toBe(interopDir)
-    expect(built.ok && built.args.join(' ')).not.toContain(interopDir)
-  })
+  // On macOS the temp directory is behind a link (/var), which this comparison of names does not follow.
+  it.runIf(process.platform === 'linux')(
+    'adds nothing for an interop directory that an emptied directory already hides',
+    () => {
+      const interopDir = join(tempDir(), 'WSL')
+      mkdirSync(interopDir)
+      const { interopDir: unused, ...rest } = layout(true)
+      const built = buildBwrapArgs(rest, rest.projectRoot, { interopDir, windowsExecutables: [] })
+      expect(unused).not.toBe(interopDir)
+      expect(built.ok && built.args.join(' ')).not.toContain(interopDir)
+    },
+  )
 
   it('leaves the arguments of a host that is not WSL untouched', () => {
     const { interopDir, ...rest } = layout(true)
@@ -259,11 +263,11 @@ describe('platforms without a sandbox backend', () => {
   })
 
   it('keeps the message for other platforms as it was', async () => {
-    const probe = await selectSandboxBackend('darwin').probe(request)
+    const probe = await selectSandboxBackend('freebsd').probe(request)
     expect(probe).toEqual({
       ok: false,
       reason:
-        'the bubblewrap sandbox needs Linux and this host is darwin. To run commands unconfined instead, set `sandbox.mode: off` in the user config (~/.wanli/config.yaml).',
+        'the bubblewrap sandbox needs Linux and this host is freebsd. To run commands unconfined instead, set `sandbox.mode: off` in the user config (~/.wanli/config.yaml).',
     })
   })
 })

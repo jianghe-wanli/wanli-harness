@@ -219,7 +219,7 @@ describe('Launcher on Windows (injected wsl.exe)', () => {
     const spawned = runner.calls[3]
     expect(spawned?.env?.[API_KEY_ENV]).toBeUndefined()
     expect(spawned?.env?.WSLENV ?? '').not.toContain(API_KEY_ENV)
-    for (const flag of ['--model', '--base-url', '--api-key-env']) {
+    for (const flag of ['--model', '--api', '--base-url', '--api-key-env']) {
       expect(spawned?.args).not.toContain(flag)
     }
   })
@@ -744,6 +744,7 @@ describe.skipIf(process.platform === 'win32')('Launcher on Linux (real scripts)'
       input({
         mode: 'read-only',
         model: 'model-x',
+        api: 'gemini',
         baseUrl: 'https://api.example.com/v1',
         apiKey: SECRET,
       }),
@@ -755,6 +756,8 @@ describe.skipIf(process.platform === 'win32')('Launcher on Linux (real scripts)'
         'read-only',
         '--model',
         'model-x',
+        '--api',
+        'gemini',
         '--base-url',
         'https://api.example.com/v1',
         '--api-key-env',
