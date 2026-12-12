@@ -405,6 +405,20 @@ describe('loadConfig', () => {
       return () => loadConfig({ cwd: project, env })
     }
     expect(load('pricing: { models: { m: { inputPerMillion: -1 } } }')).toThrow(/0 or more/)
+    for (const key of [
+      'inputPerMillion',
+      'cachedInputPerMillion',
+      'outputPerMillion',
+      'cacheWriteInputPerMillion',
+    ]) {
+      expect(load(`pricing: { ${key}: -0.5 }`)).toThrow(
+        `pricing.${key} must be a number, 0 or more`,
+      )
+      expect(load(`pricing: { models: { m: { ${key}: -0.5 } } }`)).toThrow(
+        `pricing.models."m".${key} must be a number, 0 or more`,
+      )
+      expect(load(`pricing: { ${key}: 0, models: { m: { ${key}: 0 } } }`)).not.toThrow()
+    }
     expect(load('pricing: { models: { m: { inputPerMillion: "1" } } }')).toThrow(/number/)
     expect(load('pricing: { models: { m: { currency: EUR } } }')).toThrow(/unknown key/)
     expect(load('pricing: { models: [] }')).toThrow(/pricing\.models/)

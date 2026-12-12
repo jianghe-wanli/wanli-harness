@@ -95,6 +95,22 @@ test.each([
   expect('problem' in read && read.problem).toMatch(message)
 })
 
+test.each([
+  'inputPerMillion',
+  'cachedInputPerMillion',
+  'outputPerMillion',
+  'cacheWriteInputPerMillion',
+] as const)('a negative %s cannot be saved, for every model or for one; 0 can', (key) => {
+  for (const patch of [
+    { defaults: { ...price, [key]: '-0.5' } },
+    { models: [{ name: 'm', ...price, [key]: '-0.5' }] },
+  ]) {
+    const read = readPricingForm(form(patch))
+    expect('problem' in read && read.problem).toMatch(/单价要写成数字/)
+  }
+  expect('pricing' in readPricingForm(form({ defaults: { ...price, [key]: '0' } }))).toBe(true)
+})
+
 test('a model named __proto__ is an entry like any other', () => {
   const read = readPricingForm(form({ models: [{ name: '__proto__', ...price }] }))
   expect('pricing' in read && Object.keys(read.pricing.models ?? {})).toEqual(['__proto__'])
