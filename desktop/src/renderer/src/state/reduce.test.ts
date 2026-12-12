@@ -19,6 +19,7 @@ const INFO: ServerInfo = {
   permissionMode: 'default',
   sandbox: { active: true, backend: 'bubblewrap', mode: 'workspace-write', network: false },
   mcp: [],
+  lsp: [],
   background: [],
   pricing: { inputPerMillion: 1, cachedInputPerMillion: 0.1, outputPerMillion: 2, currency: 'USD' },
   checkpoints: true,
@@ -588,4 +589,73 @@ test('an approval asked by one of several subagents marks the card of that one',
   ])
   expect(s.view.approval).toMatchObject({ requestId: 7, origin: { toolCallId: 't2' } })
   expect(s.view.approval?.from).toBe(rows[1]?.code)
+})
+
+test('diagnostics of an edit show on its row, from the log and from the live result, and stay out of its diff', () => {
+  const edit: ToolCall = { id: 'e1', name: 'edit', arguments: '{"path":"/p/a.ts"}' }
+  const feedback = '<diagnostics server="ts" file="a.ts">\nerror 1:7 2322: no\n</diagnostics>'
+  const run = {
+    server: 'ts',
+    file: 'a.ts',
+    outcome: 'ok' as const,
+    durationMs: 40,
+    errors: 1,
+    warnings: 0,
+    shown: [{ severity: 'error' as const, line: 1, column: 7, message: 'no', code: '2322' }],
+    feedback,
+  }
+  const content = `Edited /p/a.ts\n@@ -1 +1 @@\n-a\n+b\n\n${feedback}`
+  const logged = start(
+    log(
+      { type: 'checkpoint', id: 'k', turnStart: true },
+      { type: 'message', message: { role: 'user', content: 'fix' } },
+      { type: 'message', message: { role: 'assistant', content: '', toolCalls: [edit] } },
+      { type: 'diagnostics', run, toolCallId: 'e1' },
+      { type: 'message', message: { role: 'tool', toolCallId: 'e1', name: 'edit', content } },
+    ),
+  )
+  const turn = logged.view.turns[0]
+  const tools = turn?.items.find((i) => i.kind === 'tools')
+  expect(tools?.kind === 'tools' && tools.rows[0]?.diagnostics).toEqual([run])
+  expect(turn?.files[0]).toMatchObject({ path: 'a.ts', added: 1, removed: 1 })
+  expect(turn?.files[0]?.diffs[0]?.lines.some((line) => line.text.includes('diagnostics'))).toBe(
+    false,
+  )
+
+  let live = reduce(start(), { type: 'turn_started', input: 'fix', at: AT })
+  live = reduce(live, {
+    type: 'turn_event',
+    event: {
+      type: 'assistant_message',
+      message: { role: 'assistant', content: '', toolCalls: [edit] },
+      usage: { inputTokens: 1, outputTokens: 1 },
+    },
+    at: AT,
+  })
+  live = reduce(live, { type: 'turn_event', event: { type: 'tool_start', call: edit }, at: AT })
+  live = reduce(live, {
+    type: 'turn_event',
+    event: {
+      type: 'tool_end',
+      call: edit,
+      result: { content, diagnostics: [run] },
+      durationMs: 50,
+    },
+    at: AT,
+  })
+  const row = live.view.turns[0]?.items.flatMap((i) => (i.kind === 'tools' ? i.rows : []))[0]
+  expect(row?.diagnostics).toEqual([run])
+
+  const told = messageAction(
+    {
+      kind: 'notification',
+      connectionId: 'c',
+      method: 'lsp/changed',
+      params: { lsp: [{ name: 'ts', state: 'ready', extensions: ['.ts'], sandbox: 'sandboxed' }] },
+    },
+    AT,
+  )
+  expect(reduce(live, told).info.lsp).toEqual([
+    { name: 'ts', state: 'ready', extensions: ['.ts'], sandbox: 'sandboxed' },
+  ])
 })

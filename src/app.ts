@@ -26,6 +26,7 @@ import type {
   Checkpointer,
   Compactor,
   LLMProvider,
+  LspServerStatus,
   McpServerStatus,
   PermissionEngine,
   Questioner,
@@ -35,6 +36,7 @@ import type {
 } from './core/types.ts'
 import { createHooks } from './hooks/index.ts'
 import { createProvider } from './llm/index.ts'
+import { createLsp } from './lsp/index.ts'
 import { connectMcp } from './mcp/index.ts'
 import { createMemoryStore, createMemoryTool, type MemoryStore } from './memory/index.ts'
 import { createPermissionEngine } from './permissions/index.ts'
@@ -143,13 +145,23 @@ export interface App {
    * reported there, not thrown.
    */
   reconnectMcp(server?: string): Promise<McpServerStatus[]>
+  /** One entry per configured language server. */
+  lspStatus(): LspServerStatus[]
+  /**
+   * Asked for by the user: stops the language servers (only `server`, when given) and starts
+   * again those that were running or had failed. Resolves with the status afterwards; a server
+   * that still fails is reported there, not thrown.
+   */
+  restartLsp(server?: string): Promise<LspServerStatus[]>
+  /** Calls `listener` whenever the state of a language server changes; returns the unsubscribe function. */
+  onLspChange(listener: () => void): () => void
   /** The background commands the model started in this App, running and recently ended, oldest first. */
   background(): BackgroundCommandStatus[]
   /** Asked for by the user: stops background command `id`. Resolves `false` when there is none or it has ended. */
   stopBackground(id: string): Promise<boolean>
   /** Calls `listener` whenever a background command starts or ends; returns the unsubscribe function. */
   onBackgroundChange(listener: () => void): () => void
-  /** Stops background commands and MCP servers. Call once before the process exits; sessions are closed by whoever opened them. */
+  /** Stops background commands, MCP servers and language servers. Call once before the process exits; sessions are closed by whoever opened them. */
   close(): Promise<void>
 }
 
@@ -181,6 +193,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     hiddenEnv,
   }
   let background: BackgroundControl | undefined
+  let closeLsp: (() => Promise<void>) | undefined
   const mcp = await connectMcp({
     config: config.mcp,
     env,
@@ -235,8 +248,54 @@ export async function createApp(options: AppOptions): Promise<App> {
       maxResultChars: config.limits.maxToolResultChars,
       ...(options.version !== undefined ? { version: options.version } : {}),
     }).map((tool) => hooks.wrapTool(tool))
+    // `config.lsp` only ever holds what the user-level file says. Servers start with the first file they are for,
+    // in the sandbox MCP servers run in; one that cannot be confined is not started.
+    const lsp = createLsp({
+      config: config.lsp,
+      env,
+      hiddenEnv,
+      projectRoot: paths.projectRoot,
+      client: { name: 'wanli-harness', version: options.version ?? '0.0.0' },
+      launch: createServerLauncher({
+        sandbox: config.sandbox,
+        projectRoot: paths.projectRoot,
+        home: paths.home,
+        env,
+        hiddenEnv,
+      }),
+    })
+    closeLsp = () => lsp.close()
+    let lspWarnings: string[] = []
+    const refreshLspWarnings = (): void => {
+      for (const warning of lspWarnings) {
+        const at = warnings.indexOf(warning)
+        if (at !== -1) warnings.splice(at, 1)
+      }
+      lspWarnings = [
+        ...lsp
+          .status()
+          .filter((server) => server.state === 'failed')
+          .map(
+            (server) =>
+              `Language server "${server.name}" is not available: ${server.error ?? 'unknown'}`,
+          ),
+        ...lsp
+          .status()
+          .filter((server) => server.sandbox === 'unconfined' && server.state !== 'disabled')
+          .map(
+            (server) =>
+              `Language server "${server.name}" runs outside the sandbox, with your full access to files and the network (lsp.servers.${server.name}.sandbox.enabled is false).`,
+          ),
+      ]
+      warnings.push(...lspWarnings)
+    }
+    refreshLspWarnings()
+    lsp.onChange(refreshLspWarnings)
+    // Diagnostics are for the shared workspace only: a subagent in a git worktree builds its own file tools.
     const sharedTools = [
-      ...createFsTools({ projectRoot: paths.projectRoot }).map((tool) => hooks.wrapTool(tool)),
+      ...createFsTools({ projectRoot: paths.projectRoot }).map((tool) =>
+        hooks.wrapTool(lsp.wrapTool(tool)),
+      ),
       ...webTools,
     ]
     const bash = createBashTools(bashOptions)
@@ -481,12 +540,19 @@ export async function createApp(options: AppOptions): Promise<App> {
       },
       background: () => bash.background.status(),
       stopBackground: (id) => bash.background.stop(id),
+      lspStatus: () => lsp.status(),
+      restartLsp: (server) => lsp.restart(server),
+      onLspChange: (listener) => lsp.onChange(listener),
       onBackgroundChange: (listener) => bash.background.onChange(listener),
       async close() {
         try {
           await bash.background.close()
         } finally {
-          await mcp.close()
+          try {
+            await mcp.close()
+          } finally {
+            await lsp.close()
+          }
         }
       },
       async undo(session) {
@@ -543,6 +609,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     // The caller gets no App to close, so the servers started above are stopped here.
     await background?.close().catch(() => undefined)
     await mcp.close().catch(() => undefined)
+    await closeLsp?.().catch(() => undefined)
     throw error
   }
 }

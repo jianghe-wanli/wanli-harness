@@ -22,6 +22,7 @@ import { ProtocolClient, ProtocolRequestError } from './protocol-client.ts'
 import {
   checkApprovalAnswer,
   checkBackground,
+  checkLsp,
   checkQuestionAnswer,
   checkConnectInput,
   checkMemoryRequest,
@@ -344,7 +345,7 @@ export class ConnectionManager {
       const background = checkBackground(info.background) ?? []
       return {
         client,
-        info: { ...(info as unknown as ServerInfo), background },
+        info: { ...(info as unknown as ServerInfo), background, lsp: checkLsp(info.lsp) ?? [] },
         engine: started.engine,
         distro: started.distro,
       }
@@ -392,6 +393,11 @@ export class ConnectionManager {
           method,
           params: { background },
         })
+      }
+      case 'lsp/changed': {
+        const lsp = checkLsp(params.lsp)
+        if (lsp === undefined) return
+        return this.#emit(entry, { kind: 'notification', connectionId, method, params: { lsp } })
       }
       case 'question/cancelled':
         if (typeof params.id !== 'number') return

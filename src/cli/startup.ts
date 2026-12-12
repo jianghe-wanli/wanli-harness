@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import type { App } from '../app.ts'
 import { HarnessError, errorMessage } from '../core/errors.ts'
 import type { Session } from '../core/types.ts'
+import { lspSummary } from './lsp.ts'
 import { mcpSummary } from './mcp.ts'
 import type { Printer } from './printer.ts'
 import { oneLine, type Style } from './style.ts'
@@ -90,6 +91,8 @@ export function printBanner(
   out.line(`  sandbox  ${sandboxSummary(app, status)}`)
   const mcp = mcpSummary(app)
   if (mcp !== undefined) out.line(`  mcp      ${mcp}`)
+  const lsp = lspSummary(app)
+  if (lsp !== undefined) out.line(`  lsp      ${lsp}`)
   for (const warning of startupWarnings(app, status)) {
     out.line(style.bold(style.yellow(`! ${warning}`)))
   }

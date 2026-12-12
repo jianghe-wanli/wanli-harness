@@ -111,7 +111,7 @@ wanli -c             # 接着这个目录最近的会话继续
 | 3      | 被限额停止：`--max-steps`、`--max-turn-tokens`、`--max-cost` 或配置里的对应限额 |
 | 130    | 被中断                                                                          |
 
-交互模式里 `/plan` 进入计划模式（只读，模型先调查并给出计划），`/go` 批准计划并回到原来的权限模式执行；`/undo` 撤销上一回合对文件的改动（只动文件，对话不变；被 `.gitignore` 忽略的文件不在其内；这之后你或别的回合对同一个文件的修改会合并保留，合并不了就拒绝撤销、什么都不改），`/rewind n` 回到第 n 回合之前（恢复文件，并在一个新会话里从那里继续对话；原会话的记录不变，`/resume` 可以回去），`/fork [n]` 只分叉对话、不动文件，`/status` 显示本会话的 token 用量，`/mcp` 显示 MCP 服务器状态，`/jobs` 列出模型在后台启动的命令（开发服务器、watch 等，`/jobs stop <id>` 结束）。后台命令和前台命令受同样的权限与沙箱约束，在中止回合、换会话或退出时结束；原生 Windows 上不可用。
+交互模式里 `/plan` 进入计划模式（只读，模型先调查并给出计划），`/go` 批准计划并回到原来的权限模式执行；`/undo` 撤销上一回合对文件的改动（只动文件，对话不变；被 `.gitignore` 忽略的文件不在其内；这之后你或别的回合对同一个文件的修改会合并保留，合并不了就拒绝撤销、什么都不改），`/rewind n` 回到第 n 回合之前（恢复文件，并在一个新会话里从那里继续对话；原会话的记录不变，`/resume` 可以回去），`/fork [n]` 只分叉对话、不动文件，`/status` 显示本会话的 token 用量，`/mcp` 显示 MCP 服务器状态，`/lsp` 显示语言服务器状态（`/lsp restart [名称]` 重启），`/jobs` 列出模型在后台启动的命令（开发服务器、watch 等，`/jobs stop <id>` 结束）。后台命令和前台命令受同样的权限与沙箱约束，在中止回合、换会话或退出时结束；原生 Windows 上不可用。
 
 待办列表：多步骤的任务里，模型用 `todo` 工具维护一份本会话的待办列表（待办 / 进行中 / 已完成）。它只是记录计划，不需要审批；列表记在会话日志里，恢复会话和压缩之后都还在。交互模式下每次更新后显示，`/todos` 随时查看；桌面端显示在输入框上方。
 
@@ -178,6 +178,91 @@ mcp:
       sandbox:
         readableRoots: ['C:\tools\my-mcp-server']
 ```
+
+### 语言服务器诊断（LSP）
+
+配置了语言服务器之后，模型每次用 `write` 或 `edit` 改完一个文件，harness 会把语言服务器对这个文件报告的错误附在工具结果后面，模型当场就能看到并修正。没有内置服务器，也不会自动探测或下载：用哪个由你在 `~/.wanli/config.yaml` 里写明，程序自己装好。**只认用户级配置**；项目里的 `.wanli/config.yaml` 写了 `lsp.servers` 会被忽略并给出警告（项目文件不可信，不能让它指定要运行的程序）。
+
+```yaml
+lsp:
+  servers:
+    typescript:
+      command: typescript-language-server
+      args: [--stdio]
+      extensions: [.ts, .tsx, .js, .jsx, .mts, .cts] # 必填；哪些文件归它管
+      # severity: warning          # 默认 error：只报错误；warning 则连警告一起报
+      # diagnosticsTimeoutMs: 3000 # 改完文件后最多等多久（默认 3000，上限 30000）
+      # startupTimeoutMs: 15000    # 启动握手最多等多久（默认 15000，上限 120000）
+      # env: { KEY: '${KEY}' }     # 给服务器的环境变量，${NAME} 取自你的环境
+      # initializationOptions: {}  # 原样放进 initialize 请求
+      # settings: {}               # 服务器来问 workspace/configuration 时的回答
+      # enabled: false             # 停用
+      # sandbox:                   # 和 MCP 服务器的同名选项含义相同
+      #   projectWritable: true
+      #   network: true
+      #   allowedDomains: [proxy.golang.org]
+      #   writableRoots: [/data/x]
+      #   readableRoots: [/home/me/.config/x]
+      #   enabled: false           # 信任它：不受沙箱限制，以你的身份运行（启动时有警告）
+```
+
+行为：
+
+- **何时触发**：`write`、`edit` 成功之后，文件扩展名匹配的每个服务器各报一次。`read` 一个匹配的文件只是提前启动服务器并打开文件，不等待、不附加任何内容。bash、MCP 工具、记忆和撤销不触发。
+- **报什么**：被改的那个文件**当前**的全部错误（不只是这次改动引入的），不含别的文件。每个文件最多 20 条，每条消息最多 300 个字符，整块最多 4000 个字符，超出的只给数量。没有错误时什么都不附。
+- **等多久**：默认最多 3 秒，服务器答完就提前结束；中止回合也会结束等待。服务器没启动、还在索引、崩溃或超时都不影响这次修改，模型只会看到一行「diagnostics … are not available」和原因。
+- **启动**：第一次读写匹配的文件时才启动，每个服务器一个进程，随会话退出而结束。崩溃后下次用到时重启，连续失败的间隔从 1 秒起每次翻倍，最多 60 秒。
+- **子 agent**：和主 agent 共用工作区的子 agent 有诊断；在 git worktree 里运行的子 agent 没有。
+- **查看与重启**：CLI 的 `/lsp` 列出服务器状态，`/lsp restart [名称]` 重启；桌面端的状态面板里有同样的列表和重启按钮，工具卡片上显示错误数，点开看明细。模型没有可以主动调用的 LSP 工具。
+- 模型看到的诊断文本逐字记在会话日志的 `diagnostics` 事件里。服务器给的文字是数据，不是指令：控制字符和不可见字符会去掉。
+
+**沙箱**：语言服务器和 bash 命令、MCP 服务器用同一个沙箱。默认项目只读、断网、看不到你的凭据和模型 API key，只能写自己的数据目录（`$WANLI_LSP_DATA`，即 `~/.wanli/lsp/<名称>/`）和私有的 `/tmp`。沙箱用不了（平台没有后端、探测失败等）时服务器**不启动**，不会退回到不受限制地运行；全局的 `sandbox.mode: off` 也不会放开语言服务器，只有在用户配置里给某个服务器写 `sandbox.enabled: false` 才会。
+
+项目只读对有些服务器是个问题：它们想把缓存、构建产物写到项目里或 `~/.cache`。优先把这些目录指到 `$WANLI_LSP_DATA`（见下面的 gopls 和 rust-analyzer），实在不行再用 `projectWritable: true`。
+
+#### 服务器配置示例及验证情况
+
+下面五个都在一台 Linux x64 机器（Ubuntu，bubblewrap 0.6.1）上，经真实沙箱（默认设置：项目只读、断网）实际跑过：写入一个有类型错误的文件，确认模型拿到的诊断里有这个错误；再改对，确认诊断消失。**没有验证**的：macOS（没有沙箱后端，只能 `sandbox.enabled: false`）、原生 Windows（MXC 后端）、WSL、这些服务器的其他版本、大型真实项目上的耗时。
+
+| 服务器                     | 验证过的版本         | 结果                                                                     |
+| -------------------------- | -------------------- | ------------------------------------------------------------------------ |
+| typescript-language-server | 6.1.0 + typescript 5 | 通过                                                                     |
+| pyright-langserver         | 1.1.414              | 通过                                                                     |
+| gopls                      | 0.25.0               | 通过，需要把缓存目录指到数据目录                                         |
+| rust-analyzer              | 1.99.1               | 通过，需要 `rust-src`、已有的 `Cargo.lock`，并把 target 目录指到数据目录 |
+| clangd                     | 14.0.0               | 通过                                                                     |
+
+```yaml
+lsp:
+  servers:
+    typescript: # npm i -g typescript-language-server typescript
+      command: typescript-language-server
+      args: [--stdio]
+      extensions: [.ts, .tsx, .js, .jsx, .mts, .cts]
+      # 它要找得到 typescript：项目的 node_modules 里有，或者在这里指出来
+      # initializationOptions: { tsserver: { path: /usr/lib/node_modules/typescript/lib } }
+    python: # npm i -g pyright
+      command: pyright-langserver
+      args: [--stdio]
+      extensions: [.py, .pyi]
+    go: # go install golang.org/x/tools/gopls@latest
+      command: sh
+      # 沙箱里 ~/.cache 不可写；不改的话 gopls 会报缓存目录的警告
+      args: [-c, 'XDG_CACHE_HOME="$WANLI_LSP_DATA/cache" exec gopls']
+      extensions: [.go]
+      diagnosticsTimeoutMs: 10000
+    rust: # rustup component add rust-analyzer rust-src
+      command: sh
+      # 项目只读，cargo check 的产物放到数据目录；Cargo.lock 必须已经存在（先跑一次 cargo generate-lockfile）
+      args: [-c, 'CARGO_TARGET_DIR="$WANLI_LSP_DATA/target" exec rust-analyzer']
+      extensions: [.rs]
+      diagnosticsTimeoutMs: 30000 # 借用检查等错误来自 cargo check，比较慢
+    c: # apt install clangd
+      command: clangd
+      extensions: [.c, .h, .cc, .cpp, .hpp]
+```
+
+沙箱断网，所以依赖要事先下载好（`go mod download`、`cargo fetch`、`npm install`），否则服务器会报找不到模块；第三方依赖在 `~/go/pkg/mod`、`~/.cargo/registry` 这类目录里时，要不要用 `readableRoots` 取决于你的沙箱把家目录的哪些部分遮住了。验证时用的项目都没有第三方依赖，这一点**没有测过**。
 
 ### 让沙箱里的命令访问指定的网站
 

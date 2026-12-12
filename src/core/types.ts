@@ -232,6 +232,12 @@ export interface ToolResult {
    * appends its `feedback` to the content, after the size cap.
    */
   hooks?: HookRun[]
+  /**
+   * What language servers said about the files the call changed. The loop logs
+   * each as a `diagnostics` event and appends its `feedback` to the content,
+   * after the size cap and before what hooks say.
+   */
+  diagnostics?: DiagnosticsRun[]
 }
 
 /** A command the model started in the background, as the interfaces show it. */
@@ -277,6 +283,59 @@ export interface HookRun {
   reason?: string
   /** Text given to the model because of this run, exactly as given. */
   feedback?: string
+}
+
+// ───────────────────────── Diagnostics ─────────────────────────
+
+/** One problem a language server reported in a file. */
+export interface Diagnostic {
+  severity: 'error' | 'warning'
+  /** 1-based. */
+  line: number
+  /** 1-based, in UTF-16 code units as the server counts them. */
+  column: number
+  /** On one line, shortened. */
+  message: string
+  /** The server's code for the problem, such as `TS2322`. */
+  code?: string
+}
+
+/** One language server asked about one file after a tool changed it, as recorded in the session log. */
+export interface DiagnosticsRun {
+  /** The configured name of the server. */
+  server: string
+  /** Absolute path of the file. */
+  file: string
+  /**
+   * `ok`: the server answered. `timeout`: it did not within the limit.
+   * `unavailable`: it is not running (still starting, failed, or not started).
+   */
+  outcome: 'ok' | 'timeout' | 'unavailable'
+  /** Why, for `timeout` and `unavailable`. */
+  reason?: string
+  durationMs: number
+  /** How many errors and warnings the server reported for the file, shown or not. */
+  errors: number
+  warnings: number
+  /** The ones given to the model, in the order given. */
+  shown: Diagnostic[]
+  /** Text given to the model because of this run, exactly as given. Absent when there was nothing to say. */
+  feedback?: string
+}
+
+/** A configured language server, as the interfaces show it. */
+export interface LspServerStatus {
+  name: string
+  /**
+   * `idle`: not started yet; it starts with the first matching file. `failed`: it could not be
+   * started or went away; the next matching file, or the user, starts it again.
+   */
+  state: 'idle' | 'starting' | 'ready' | 'failed' | 'disabled'
+  extensions: string[]
+  /** Why the server is not running, with `failed`. */
+  error?: string
+  /** How the process is confined: `sandboxed`, or `unconfined` where the user marked it as trusted. */
+  sandbox: 'sandboxed' | 'unconfined'
 }
 
 /** Type-erased tool held by the registry. Build one with `defineTool`. */
@@ -432,6 +491,12 @@ export type SessionEventBody =
       run: HookRun
       /** The tool call the hook ran for, on tool events. */
       toolCallId?: string
+    }
+  | {
+      /** A language server was asked about a file a tool changed. `run.feedback` is part of the tool result that follows. */
+      type: 'diagnostics'
+      run: DiagnosticsRun
+      toolCallId: string
     }
 
 export type SessionEvent = SessionEventBody & {

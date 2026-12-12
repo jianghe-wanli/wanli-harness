@@ -259,6 +259,9 @@ export async function runTurn(
       }
     }
     const record = async (call: ToolCall, { result, durationMs }: Outcome): Promise<void> => {
+      for (const run of result.diagnostics ?? []) {
+        await session.append({ type: 'diagnostics', run, toolCallId: call.id })
+      }
       for (const run of result.hooks ?? []) {
         await session.append({ type: 'hook', run, toolCallId: call.id })
       }
@@ -490,11 +493,11 @@ function failure(content: string): ToolResult {
 }
 
 /**
- * What hooks say goes after the cap, so it is never cut and the model sees
- * exactly the `feedback` the log records for each run.
+ * What language servers and hooks say goes after the cap, so it is never cut
+ * and the model sees exactly the `feedback` the log records for each run.
  */
 function withHookFeedback(result: ToolResult): ToolResult {
-  const feedback = (result.hooks ?? []).flatMap((run) =>
+  const feedback = [...(result.diagnostics ?? []), ...(result.hooks ?? [])].flatMap((run) =>
     run.feedback !== undefined && run.feedback !== '' ? [run.feedback] : [],
   )
   if (feedback.length === 0) return result

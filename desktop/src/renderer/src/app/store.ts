@@ -886,6 +886,25 @@ export class Store {
     }
   }
 
+  /** Has the harness stop one language server and start it again; the session and a running turn are left alone. */
+  async restartLsp(server: string): Promise<void> {
+    const live = this.current()
+    if (!live || live.state.closed) return
+    const sessionId = live.summary.meta.id
+    try {
+      const status = await this.api.request(live.connectionId, 'lsp/restart', { server })
+      this.dispatch(sessionId, { type: 'status', status })
+      const info = this.state.live[sessionId]?.state.info
+      if (info) this.set({ lastInfo: { ...this.state.lastInfo, [live.projectId]: info } })
+      const now = status.lsp.find((entry) => entry.name === server)
+      if (now?.state === 'failed') {
+        this.toast(`语言服务器 ${server} 仍然启动失败：${now.error ?? '未知原因'}`)
+      }
+    } catch (error) {
+      this.toast(`重启语言服务器失败：${messageOf(error)}`)
+    }
+  }
+
   /** Stops one background command of the open session, on the user's click. */
   async stopBackground(id: string): Promise<void> {
     const live = this.current()

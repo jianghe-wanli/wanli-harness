@@ -17,6 +17,7 @@ import type {
   BackgroundCommandStatus,
   ChatRequest,
   Decision,
+  LspServerStatus,
   McpServerStatus,
   PermissionEngine,
   PermissionRequest,
@@ -112,6 +113,10 @@ export interface FakeAppSpec {
     { active: boolean; backend: string; reason?: string; networkUnavailable?: string } | Error
   warnings?: string[]
   mcp?: McpServerStatus[]
+  /** What `lspStatus` reports. */
+  lsp?: LspServerStatus[]
+  /** What `restartLsp` turns the status into; it is left as it is when absent. */
+  restartLsp?: (server: string | undefined) => LspServerStatus[]
   /** What `reconnectMcp` turns the status into; it is left as it is when absent. */
   reconnectMcp?: (server: string | undefined) => McpServerStatus[]
   /** The background commands the app reports; `stopBackground` marks a running one as stopped by the user. */
@@ -140,6 +145,7 @@ export interface FakeWorld {
   /** Times `app.close()` was called. */
   appClosed: number
   backgroundListeners: Set<() => void>
+  lspListeners: Set<() => void>
 }
 
 export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
@@ -160,6 +166,7 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
     remembered: [],
     appClosed: 0,
     backgroundListeners: new Set(),
+    lspListeners: new Set(),
     async createApp(options) {
       world.appOptions.push(options)
       const failure = createErrors.shift()
@@ -256,6 +263,16 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
           return spec.sandbox ?? { active: true, backend: 'bubblewrap' }
         },
         undo: async (session) => spec.undo?.(session),
+        lspStatus: () => spec.lsp ?? [],
+        async restartLsp(server) {
+          if (spec.restartLsp !== undefined) spec.lsp = spec.restartLsp(server)
+          for (const listener of world.lspListeners) listener()
+          return spec.lsp ?? []
+        },
+        onLspChange(listener) {
+          world.lspListeners.add(listener)
+          return () => world.lspListeners.delete(listener)
+        },
         mcpStatus: () => spec.mcp ?? [],
         async reconnectMcp(server) {
           if (spec.reconnectMcp !== undefined) spec.mcp = spec.reconnectMcp(server)

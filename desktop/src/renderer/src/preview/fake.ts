@@ -131,6 +131,8 @@ interface Conn {
   engine: SandboxEngine
   /** The failed MCP server was reconnected. */
   mcpBack?: boolean
+  /** The failed language server was started again. */
+  lspBack?: boolean
   background: BackgroundCommandStatus[]
 }
 
@@ -279,6 +281,18 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
               tools: [],
               error: 'connect ECONNREFUSED 127.0.0.1:8931',
             },
+      ],
+      lsp: [
+        {
+          name: 'typescript',
+          state: conn.lspBack === true ? 'ready' : 'failed',
+          extensions: ['.ts', '.tsx'],
+          sandbox: 'sandboxed',
+          ...(conn.lspBack === true
+            ? {}
+            : { error: 'the server did not start: typescript-language-server: not found' }),
+        },
+        { name: 'pyright', state: 'idle', extensions: ['.py'], sandbox: 'sandboxed' },
       ],
       background: conn.background,
       pricing: structuredClone(pricing),
@@ -880,6 +894,7 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
           return {
             sandbox: info.sandbox,
             mcp: info.mcp,
+            lsp: info.lsp,
             background: info.background,
             warnings: info.warnings,
           }
@@ -901,6 +916,12 @@ export function createFake(options: FakeOptions): { api: DesktopApi; control: Fa
           conn.mcpBack = true
           const info = infoOf(conn)
           return { mcp: info.mcp, warnings: info.warnings }
+        }
+        case 'lsp/restart': {
+          await sleep(600)
+          conn.lspBack = true
+          const info = infoOf(conn)
+          return { lsp: info.lsp, warnings: info.warnings }
         }
         default:
           throw new Error(`unknown method ${method}`)
