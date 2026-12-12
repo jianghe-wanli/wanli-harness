@@ -36,6 +36,9 @@ const MAX_CLAIM_DEPTH = 3
 const RETRY_BASE_MS = 5
 const RETRY_JITTER_MS = 20
 const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'])
+/** What Windows answers for a file another process has removed but still holds open, or is opening right now. */
+const BUSY = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const MAX_REMOVE_ATTEMPTS = 20
 
 /** Files this process owns (locks, claims, temporaries), by path; removed when the process exits. */
 const owned = new Map<string, string>()
@@ -43,7 +46,11 @@ const owned = new Map<string, string>()
 const liveTokens = new Set<string>()
 let exitHookInstalled = false
 
-type Seen = { state: 'missing' } | { state: 'unreadable' } | { state: 'held'; holder: LockHolder }
+type Seen =
+  | { state: 'missing' }
+  | { state: 'unreadable' }
+  | { state: 'busy'; error: unknown }
+  | { state: 'held'; holder: LockHolder }
 type Attempt = { ok: true; token: string } | { ok: false; blockedBy: Seen | 'takeover' }
 
 /**
@@ -97,7 +104,7 @@ export type LockState = { state: 'none' } | { state: 'gone' } | { state: 'held';
 export async function probeLock(path: string): Promise<LockState> {
   const seen = await readLock(path)
   if (seen.state === 'missing') return { state: 'none' }
-  if (seen.state === 'unreadable') return { state: 'held', by: 'a lock file that cannot be read' }
+  if (seen.state !== 'held') return { state: 'held', by: 'a lock file that cannot be read' }
   return isStale(seen.holder)
     ? { state: 'gone' }
     : { state: 'held', by: describeHolder(seen.holder) }
@@ -140,15 +147,25 @@ async function tryAcquire(path: string, now: () => Date, depth: number): Promise
 
       const seen = await readLock(path)
       if (seen.state === 'missing') continue
+      if (seen.state === 'busy') {
+        // Another process is removing or creating the lock right now; see what is there once it is done.
+        blockedBy = seen
+        await sleep(RETRY_BASE_MS + Math.random() * RETRY_JITTER_MS)
+        continue
+      }
       if (seen.state === 'unreadable' || !isStale(seen.holder)) {
         return { ok: false, blockedBy: seen }
       }
       blockedBy = seen
       if (depth >= MAX_CLAIM_DEPTH) break
-      if (!(await removeStale(path, seen.holder.token, now, depth))) {
-        // Someone else is taking the stale lock over right now; see who ends up holding it.
-        await sleep(RETRY_BASE_MS + Math.random() * RETRY_JITTER_MS)
+      const claimBlockedBy = await removeStale(path, seen.holder.token, now, depth)
+      if (claimBlockedBy === undefined) continue
+      // The claim already waited its full time for a file that stayed busy; waiting that long again each round would take minutes.
+      if (claimBlockedBy !== 'takeover' && claimBlockedBy.state === 'busy') {
+        return { ok: false, blockedBy: claimBlockedBy }
       }
+      // Someone else is taking the stale lock over right now; see who ends up holding it.
+      await sleep(RETRY_BASE_MS + Math.random() * RETRY_JITTER_MS)
     }
     return { ok: false, blockedBy }
   } finally {
@@ -158,21 +175,21 @@ async function tryAcquire(path: string, now: () => Date, depth: number): Promise
   }
 }
 
-/** Removes the lock at `path` if it still carries `staleToken`. Resolves false when another process holds the claim. */
+/** Removes the lock at `path` if it still carries `staleToken`. Resolves with what kept it from the claim when it could not have it. */
 async function removeStale(
   path: string,
   staleToken: string,
   now: () => Date,
   depth: number,
-): Promise<boolean> {
+): Promise<Seen | 'takeover' | undefined> {
   const claimPath = `${path}.claim-${staleToken}`
   const claim = await tryAcquire(claimPath, now, depth + 1)
-  if (!claim.ok) return false
+  if (!claim.ok) return claim.blockedBy
   try {
     // Only the claim holder may remove the lock with this token, and a token
     // is never reused, so what is removed here is the stale lock or nothing.
     await removeIfOurs(path, staleToken)
-    return true
+    return undefined
   } finally {
     try {
       await removeIfOurs(claimPath, claim.token)
@@ -190,7 +207,10 @@ async function createFrom(temp: string, path: string, data: string): Promise<boo
   } catch (error) {
     const code = errnoCode(error)
     if (code === 'EEXIST') return false
-    if (code === undefined || !NO_HARD_LINKS.has(code)) throw error
+    if (code === undefined || !NO_HARD_LINKS.has(code)) {
+      if (isBusy(error)) return false
+      throw error
+    }
   }
   // No hard links on this file system: exclusive create, then write. A crash
   // in between leaves an empty lock, which readers treat as held.
@@ -198,7 +218,7 @@ async function createFrom(temp: string, path: string, data: string): Promise<boo
     await writeExclusive(path, data)
     return true
   } catch (error) {
-    if (errnoCode(error) === 'EEXIST') return false
+    if (errnoCode(error) === 'EEXIST' || isBusy(error)) return false
     throw error
   }
 }
@@ -213,12 +233,19 @@ async function writeExclusive(path: string, data: string): Promise<void> {
 }
 
 async function removeIfOurs(path: string, token: string): Promise<void> {
-  const seen = await readLock(path)
-  if (seen.state !== 'held' || seen.holder.token !== token) return
-  try {
-    await unlink(path)
-  } catch (error) {
-    if (errnoCode(error) !== 'ENOENT') throw error
+  for (let attempt = 1; ; attempt += 1) {
+    const seen = await readLock(path)
+    if (seen.state === 'missing' || seen.state === 'unreadable') return
+    try {
+      if (seen.state === 'busy') throw seen.error
+      if (seen.holder.token !== token) return
+      await unlink(path)
+      return
+    } catch (error) {
+      if (errnoCode(error) === 'ENOENT') return
+      if (!isBusy(error) || attempt >= MAX_REMOVE_ATTEMPTS) throw error
+      await sleep(RETRY_BASE_MS + Math.random() * RETRY_JITTER_MS)
+    }
   }
 }
 
@@ -228,6 +255,7 @@ async function readLock(path: string): Promise<Seen> {
     data = await readFile(path)
   } catch (error) {
     if (errnoCode(error) === 'ENOENT') return { state: 'missing' }
+    if (isBusy(error)) return { state: 'busy', error }
     throw error
   }
   const holder = parseHolder(data)
@@ -373,7 +401,9 @@ function lockedError(path: string, what: string, blockedBy: Seen | 'takeover'): 
     'session_locked',
     blockedBy === 'takeover'
       ? `${capitalise(what)} is being taken over by another process; try again.`
-      : `${capitalise(what)} has a lock file that cannot be read (${path}); if no wanli process is using the session, delete that file.`,
+      : blockedBy.state === 'busy'
+        ? `${capitalise(what)} has a lock file that another process is using or that cannot be opened (${path}: ${errnoCode(blockedBy.error) ?? 'error'}); try again.`
+        : `${capitalise(what)} has a lock file that cannot be read (${path}); if no wanli process is using the session, delete that file.`,
   )
 }
 
@@ -392,6 +422,12 @@ function optional<K extends string>(key: K, value: unknown): { [P in K]?: string
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms))
+}
+
+/** Whether `error` is what Windows answers while another process removes or opens the file; elsewhere such an error is a real one. */
+function isBusy(error: unknown): boolean {
+  const code = errnoCode(error)
+  return process.platform === 'win32' && code !== undefined && BUSY.has(code)
 }
 
 function errnoCode(error: unknown): string | undefined {
