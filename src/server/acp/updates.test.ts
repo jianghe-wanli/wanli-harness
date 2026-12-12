@@ -136,6 +136,17 @@ describe('replace_all regions', () => {
     ])
   })
 
+  it('walks a long line full of matches once', () => {
+    const before = `${'ab'.repeat(300_000)}\nab`
+    const started = Date.now()
+    const regions = replacedRegions({ before, after: before.split('a').join('cc') }, 'a', 'cc')
+    expect(regions?.map(({ line, newText }) => [line, newText.length])).toEqual([
+      [1, 900_001],
+      [2, 3],
+    ])
+    expect(Date.now() - started).toBeLessThan(5_000)
+  })
+
   it('gives nothing when the file changed some other way, or in too many places', () => {
     expect(replacedRegions({ before: 'a a', after: 'b a' }, 'a', 'b')).toBeUndefined()
     expect(replacedRegions({ before: 'c', after: 'c' }, 'a', 'b')).toBeUndefined()

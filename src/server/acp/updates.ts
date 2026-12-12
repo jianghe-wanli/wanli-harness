@@ -203,16 +203,21 @@ export function replacedRegions(
     at !== -1;
     at = before.indexOf(oldString, at + oldString.length)
   ) {
-    const from = lineStart(before, at)
-    // A match that ends with its line's newline does not reach into the next line.
-    const to = lineEnd(before, Math.max(at, at + oldString.length - 1))
+    const end = at + oldString.length
     const last = spans.at(-1)
-    if (last !== undefined && from < last.to) {
-      last.to = Math.max(last.to, to)
+    // Lines are looked for only past the last span: a line full of matches is walked once.
+    if (last !== undefined && at < last.to) {
+      // A match that ends with its line's newline does not reach into the next line.
+      if (end > last.to) last.to = lineEnd(before, end - 1)
       last.shiftAfter += grow
     } else {
       if (spans.length === MAX_REGIONS) return undefined
-      spans.push({ from, to, shiftBefore: count * grow, shiftAfter: (count + 1) * grow })
+      spans.push({
+        from: lineStart(before, at),
+        to: lineEnd(before, Math.max(at, end - 1)),
+        shiftBefore: count * grow,
+        shiftAfter: (count + 1) * grow,
+      })
     }
     count += 1
   }
