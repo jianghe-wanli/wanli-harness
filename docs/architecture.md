@@ -254,7 +254,7 @@ Gemini（`gemini.ts`）：
 - **`read-only` 的 deny 不能被放宽。** `read-only` 模式下，项目内写入、项目外写入、执行其他命令、MCP 调用这四类的 deny 是最终结论：配置里的 allow 和 ask 规则、记住的批准（`session` 和 `project` 两种范围）都不能把它变成 allow 或 ask；写到无法确定的文件的重定向同样 deny。deny 规则照常生效；读和已知只读命令不变（规则仍可收紧它们）。计划模式靠的就是这一条。
 - 「已知只读命令」是保守的内置清单（如 `ls`、`cat`、`git status`、`git diff`），带重定向或不确定参数时不算。
 - 已知只读命令点名的文件同时按「读」判定一次（和重定向的文件一样），取两者中更严的：读规则 deny 的文件 `cat` 也读不了，要审批的会提示；批准并记住时，被问到的文件一并记为可读。
-- `remember`：`session` 只存内存；`project` 写入 `rememberedRulesFile`（YAML，原子写入，权限 0600）。泛化方式（精确命令还是前缀）在实现里定清楚并写进测试。对硬性底线调用 `remember` 不产生任何效果。
+- `remember`：`session` 只存内存；`project` 写入 `rememberedRulesFile`（YAML，原子写入，权限 0600）。同一进程里用同一个 `rememberedRulesFile` 创建的引擎共用 `project` 范围的回答：一个引擎写入文件成功后，其他已经打开的引擎在下一次 `evaluate` 前取到它（就是它们重启后会从文件读到的内容，各自照常套用自己的模式、规则和硬性底线）；`session` 范围的回答不共用，别的进程要到下次启动才读到。泛化方式（精确命令还是前缀）在实现里定清楚并写进测试。对硬性底线调用 `remember` 不产生任何效果。
 - `evaluate` 必须同步、无副作用；`reason` 要让用户和模型都看得懂是哪条规则。
 - 测试：表驱动，覆盖每种模式 × 请求类别、规则顺序、复合命令、符号链接和 `..` 路径、底线不可覆盖、持久化往返。
 
@@ -524,6 +524,9 @@ Gemini（`gemini.ts`）：
 - 取消：`session/cancel` 和指向进行中 `session/prompt` 的 `$/cancel_request` 中止回合，`session/prompt` 回 `stopReason: cancelled` 而不是错误。
 - 客户端传来的 `mcpServers` 不启动（MCP 在沙箱外运行，只取自用户级配置），在 stderr 记一行；不调用客户端的 `fs/*`、`terminal/*`。
 - 提示词里的 `text`、`resource_link`、文本 `resource` 合成一条用户消息写进日志；图片、音频、二进制资源回 `-32602`。以 `/技能名` 开头时按技能展开。
+- 会话模式（#155）：`session/new`、`session/load`、`session/resume` 的回应带 `modes`，`session/set_mode` 切换，成功后发 `current_mode_update`。模式是四种权限模式加 `plan`，严格程度 `read-only` < `default` < `accept-edits` < `yolo`；会话创建时 App 的权限模式（命令行参数加该目录的配置）是上限，只列出、只接受不比它宽松的模式，未知或更宽松的 `modeId` 回 `-32602` 且什么都不变。切换和 CLI 的 `/plan` 一样换一个 App（会话不变，`session` 范围的回答作废，旧 App 的后台命令结束）；新 App 建不出来或者权限模式不是要的那个，就保留旧的并报错。回合进行中切换回 `-32600`。
+- `plan` 是 `read-only` 加一段给模型的说明，和 CLI、桌面应用用同一套文字（`src/server/acp/plan.ts`，测试核对与 `src/cli/plan.ts` 逐字一致）：说明附在下一条用户消息末尾写进日志；经 `session/set_mode` 离开计划模式记为“没有批准计划”。日志显示处于计划模式的会话加载后仍是 `plan`（只读）。回放时不显示这段说明；提示词的文本和内嵌资源的文本里，行首的 `[Plan mode`、`[Skill "` 前加一个空格：附件伪造不了这些说明，用户引用它们的文字回放时也不会被当成说明。
+- `edit` 带 `replace_all` 时，结果里每一处改动各一个 `diff`（整行，`locations` 给出行号）。调用开始时把文件内容留在内存里（普通文件、不超过 2 MiB、UTF-8、不是网络路径也不经链接通向网络路径），不发送；调用成功后再读一次，确认它正是“把每个 `old_string` 换掉”的结果才按处列出。对不上（或回放历史时）改用工具结果里的统一差异，其中被截断的段不列；一段都没有就仍然显示 `old_string`/`new_string` 那一个片段。
 
 ### tools/bash（第三轮）
 
@@ -533,10 +536,11 @@ Gemini（`gemini.ts`）：
 
 ### tools/bash（后台命令，#124）
 
-`createBashTools(options, limits?)` 返回 `{ tools, background }`：带 `background` 参数的 `bash`、`bash_output`、`bash_stop`，以及 `src/app.ts` 用的控制对象（状态、停止、按会话中止、关闭、变化通知）。`createBashTool` 不变，没有后台能力；子 agent 用的是它。
+`createBashTools(options, limits?)` 返回 `{ tools, background }`：带 `background` 参数的 `bash`、`bash_output`、`bash_stop`，以及 `src/app.ts` 用的控制对象（状态、停止、按会话中止、关闭、给模型的提示、变化通知）。`createBashTool` 不变，没有后台能力；子 agent 用的是它。
 
 - **启动**：`bash {command, background: true}` 不能带 `timeout_ms`。权限请求和前台一样是 `exec`，多一个 `background: true`（审批提示据此说明命令会一直运行）；沙箱探测和包装走同一条路径。探测失败、包装失败、或后端自己执行命令（原生 Windows 的 MXC/PowerShell）时拒绝，不会不受限地运行；原生 Windows 上（无论沙箱开关）模型看不到 `background` 参数。结果里是命令的 id（`bg-1`）和完整输出的日志文件路径，不等命令结束。
 - **读取**：`bash_output {id, wait_ms?}` 只返回上次读取之后的输出，并说明仍在运行、退出码或被谁停止；`wait_ms`（上限 120 s）等到有新输出、命令结束或回合中止。不带 `id` 列出本会话的命令。输出只通过工具结果到达模型，因此都在会话日志里；harness 不会主动把后台输出塞给模型。
+- **提示**：命令结束或有未读的新输出时，模型会收到一行提示，例如 `[Background commands: bg-1 ended by itself, exit code 1, with unread output. bg-2 has new output. Call bash_output with the id to read it.]`。`BackgroundControl.news(sessionId)` 生成它并记为已告知；`src/app.ts` 把它接在主 agent 下一个工具结果的末尾（任何工具），回合开始时接在用户消息末尾。两处都是照常写进会话日志的消息，所以提示可以从日志还原；不会改动已经发出的模型请求，没有回合在跑时也不会唤起模型。提示只含命令 id 和状态，不含输出和命令文本。每条命令的结束只说一次（`bash_output`、`bash_stop` 已经报告过的不再说），新输出在读走之前只说一次。
 - **停止**：`bash_stop {id}` 结束整个进程组（SIGTERM，`killGraceMs` 后 SIGKILL）并返回剩余输出。用户也可以停（CLI `/jobs stop`、协议 `background/stop`），模型下次读取时被告知是用户停的、不要自行重启。
 - **归属**：命令属于启动它的会话；别的会话的 id 等同于不存在。`bash_output`、`bash_stop` 不需要权限：它们只触及本会话已经批准启动的命令。
 - **上限**：同时运行 8 个；已结束的保留 16 个供读取；每个命令未读输出在内存里最多 256 000 字符（超出丢中间并说明丢了多少），单次读取不超过 `bash.maxOutputChars`；日志文件不超过前台溢出文件的上限（64 MiB），超出后不再写并说明。
@@ -625,7 +629,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 ## 已知限制
 
 - **macOS 沙箱（Seatbelt）比 Linux 的弱一些，用法也有不同。** 没有私有 `/tmp`（用 `$TMPDIR`；`/tmp` 不可读写）；`sandbox.network: false` 时连 `localhost` 也没有，命令不能监听端口；没有进程命名空间（看得到进程号，但碰不到沙箱外的进程）；白名单模式的中继在命令存活期间监听宿主的 `127.0.0.1`，本机其他进程可以借它访问名单里的主机。依赖已被 Apple 标为弃用的 `sandbox-exec`。只在 macOS 26（arm64）上实测过。详见「tools/bash（macOS：Seatbelt 后端，#34）」。
-- **后台命令的限制。** 原生 Windows 上不可用（MXC 沙箱自己执行命令，且 Windows 没有可整体终止的进程组）；不随会话恢复，换会话、切换权限模式、中止回合都会结束它们；没有 stdin；命令有新输出或退出时模型不会被主动告知，要它自己用 `bash_output` 读。沙箱关闭网络或使用域名白名单时，后台启动的服务只能在它自己那条命令里访问，别的命令和宿主机上的浏览器都连不到。
+- **后台命令的限制。** 原生 Windows 上不可用（MXC 沙箱自己执行命令，且 Windows 没有可整体终止的进程组）；不随会话恢复，换会话、切换权限模式、中止回合都会结束它们；没有 stdin；命令有新输出或退出时，模型要到下一个工具结果或下一个回合才得到提示，没有回合在跑时不会被唤起；输出本身仍要它用 `bash_output` 读。沙箱关闭网络或使用域名白名单时，后台启动的服务只能在它自己那条命令里访问，别的命令和宿主机上的浏览器都连不到。
 
 - **Windows 原生沙箱（MXC）比 WSL2 弱，默认关闭。** 沙箱里的程序能截屏、能清空剪贴板、能按标题探知宿主窗口；MXC 向微软发送必需诊断数据。域名白名单不可用（设置了就是断网）。只在 Windows 11 25H2（ARM64，build 26200.9974）的 GitHub 托管机上实测过，x64 的 Windows 11 没有实测；`windows-latest`（Server 2025）没有进程容器。读取范围是逐路径授权，项目之外的工具链要用 `sandbox.readableRoots` 授权。
 - **记忆不回退、不加密、不去重。** `/undo`、`/rewind` 不还原记忆文件；文件是明文，凭据检查只认常见形状；`write` 是整文件替换，两个会话同时改同一个文件时后写的覆盖先写的（审批里的 diff 以写入前一刻的内容为准）。

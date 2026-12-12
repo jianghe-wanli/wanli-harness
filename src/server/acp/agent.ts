@@ -1,9 +1,14 @@
-import { statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import type { App, AppOptions } from '../../app.ts'
-import { findProjectRoot, loadConfig, type ConfigOverrides } from '../../core/config.ts'
+import {
+  findProjectRoot,
+  loadConfig,
+  type ConfigOverrides,
+  type PermissionMode,
+} from '../../core/config.ts'
 import { HarnessError, errorMessage } from '../../core/errors.ts'
-import { isNetworkPath, realpathExisting } from '../../core/paths.ts'
+import { isNetworkPath, leadsToNetwork, realpathExisting } from '../../core/paths.ts'
 import type {
   AgentEvent,
   ApprovalAnswer,
@@ -17,11 +22,14 @@ import type {
 } from '../../core/types.ts'
 import { LineSplitter, type InputLine } from '../lines.ts'
 import { MAX_LINE_BYTES, physical, summarize, type ServeSignal } from '../server.ts'
+import { planLogged, planNote, withPlanNote, withoutNotes } from './plan.ts'
 import {
+  absolute,
   messageChunk,
   permissionContent,
   permissionKind,
   permissionTitle,
+  replaceAllEdit,
   replayUpdates,
   toolCallFields,
   toolResultFields,
@@ -77,6 +85,53 @@ const STOP_REASONS: Record<TurnEndReason, string> = {
   aborted: 'cancelled',
 }
 
+/** Permission modes from the strictest to the loosest: a session never goes right of the one it started in. */
+const STRICTNESS: readonly PermissionMode[] = ['read-only', 'default', 'accept-edits', 'yolo']
+
+const PLAN_MODE = 'plan'
+
+/** The session modes, in the order a client lists them. */
+const MODES: ReadonlyArray<{
+  id: string
+  name: string
+  description: string
+  permissions: PermissionMode
+}> = [
+  {
+    id: 'read-only',
+    name: 'Read-only',
+    description: 'Reads and read-only commands; writes and other commands are denied.',
+    permissions: 'read-only',
+  },
+  {
+    id: PLAN_MODE,
+    name: 'Plan',
+    description: 'Read-only, and the model is told to investigate and propose a plan.',
+    permissions: 'read-only',
+  },
+  {
+    id: 'default',
+    name: 'Default',
+    description: 'Asks before file writes and commands that are not read-only.',
+    permissions: 'default',
+  },
+  {
+    id: 'accept-edits',
+    name: 'Accept edits',
+    description: 'File writes in the project run unasked; other commands still ask.',
+    permissions: 'accept-edits',
+  },
+  {
+    id: 'yolo',
+    name: 'Yolo',
+    description: 'Runs tools without asking; hard floors and deny rules still apply.',
+    permissions: 'yolo',
+  },
+]
+
+/** The largest file whose `replace_all` edit is shown place by place. */
+const MAX_EDITED_BYTES = 2 * 1024 * 1024
+
 type RequestId = string | number
 
 const NO_QUESTIONS = 'the ACP client cannot show questions'
@@ -125,6 +180,16 @@ interface ActiveSession {
   turn: Turn | undefined
   /** Tool calls reported as started and not yet ended, by ACP tool call id. */
   running: Map<string, ToolCall>
+  /** The text a file had when a `replace_all` edit of it started, by ACP tool call id. */
+  editing: Map<string, { path: string; before: string }>
+  /** The loosest permission mode the session may be in: the one it started in. */
+  ceiling: PermissionMode
+  /** True in plan mode: the App is read-only and the log says, or will say, so to the model. */
+  plan: boolean
+  /** True while `session/set_mode` replaces the App. */
+  switching: boolean
+  /** Hands the App its session once there is one; approvals are denied before. */
+  holder: { active?: ActiveSession }
 }
 
 /** One `wanli acp` run: an ACP v1 agent over a pair of streams. */
@@ -281,6 +346,8 @@ export class AcpAgent {
         return this.#closeSession(params)
       case 'session/prompt':
         return this.#prompt(id, params)
+      case 'session/set_mode':
+        return this.#setMode(params, after)
       default:
         throw new AcpError(METHOD_NOT_FOUND, `Method ${printable(method)} is not supported.`)
     }
@@ -318,8 +385,8 @@ export class AcpAgent {
       await this.#closeApp(app)
       throw error
     }
-    holder.active = await this.#activate(app, session, cwd, after)
-    return { sessionId: holder.active.id }
+    const active = await this.#activate(app, session, cwd, holder, after)
+    return { sessionId: active.id, modes: modesOf(active) }
   }
 
   async #openSession(params: unknown, replay: boolean, after: Array<() => void>): Promise<unknown> {
@@ -332,8 +399,10 @@ export class AcpAgent {
     this.#opening.add(id)
     try {
       const holder: { active?: ActiveSession } = {}
-      const app = await this.#createApp(cwd, this.#approverFor(holder))
+      let app = await this.#createApp(cwd, this.#approverFor(holder))
+      const ceiling = app.config.permissions.mode
       let session: Session | undefined
+      let plan = false
       try {
         session = await app.sessions.open(id)
         if (session.meta.kind === 'subagent') {
@@ -348,6 +417,13 @@ export class AcpAgent {
         }
         // Fail now, not at the first turn, when another process writes this session.
         await session.claim()
+        // A session left in plan mode stays read-only until the client switches modes.
+        plan = planLogged(session.events())
+        if (plan && ceiling !== 'read-only') {
+          const strict = await this.#createApp(cwd, this.#approverFor(holder), 'read-only')
+          await this.#closeApp(app)
+          app = strict
+        }
       } catch (error) {
         await session?.close().catch(() => undefined)
         await this.#closeApp(app)
@@ -359,8 +435,8 @@ export class AcpAgent {
       if (replay) {
         for (const update of replayUpdates(session.events(), cwd)) this.#update(id, update)
       }
-      holder.active = await this.#activate(app, session, cwd, after)
-      return {}
+      const active = await this.#activate(app, session, cwd, holder, after, { ceiling, plan })
+      return { modes: modesOf(active) }
     } finally {
       this.#opening.delete(id)
     }
@@ -433,6 +509,9 @@ export class AcpAgent {
     if (active.turn !== undefined) {
       throw new AcpError(INVALID_REQUEST, 'A turn is already running in this session.')
     }
+    if (active.switching) {
+      throw new AcpError(INVALID_REQUEST, 'The mode of this session is being switched.')
+    }
     if (this.#closing) throw new AcpError(INVALID_REQUEST, 'The agent is shutting down.')
     const controller = new AbortController()
     let finished = (): void => undefined
@@ -444,8 +523,16 @@ export class AcpAgent {
     active.turn = turn
     try {
       const untitled = summarize(active.session.meta, active.session.events()).title === ''
-      const text = await this.#expandSkill(active.app, typed)
+      const expanded = await this.#expandSkill(active.app, typed)
       if (controller.signal.aborted) return { stopReason: 'cancelled' }
+      // The mode change reaches the model in the logged user message, never beside the log.
+      const text = withPlanNote(
+        expanded,
+        planNote(active.session.events(), {
+          plan: active.plan,
+          mode: active.app.config.permissions.mode,
+        }),
+      )
       const result = await active.app.run(active.session, text, {
         signal: controller.signal,
         onEvent: (event) => this.#onEvent(active, event),
@@ -465,9 +552,72 @@ export class AcpAgent {
       throw error
     } finally {
       active.running.clear()
+      active.editing.clear()
       active.turn = undefined
       finished()
     }
+  }
+
+  /**
+   * Switches the permission mode of a session, never to one looser than it started in.
+   * The App is replaced, as `/plan` does in the CLI: "this session" answers are forgotten.
+   */
+  async #setMode(params: unknown, after: Array<() => void>): Promise<unknown> {
+    const input = objectParams(params)
+    const active = this.#requireSession(input)
+    const { modeId } = input
+    const mode = MODES.find((candidate) => candidate.id === modeId)
+    // Unknown and looser are refused alike: the client was only offered what it may pick.
+    if (mode === undefined || !allowed(mode.permissions, active.ceiling)) {
+      throw new AcpError(
+        INVALID_PARAMS,
+        `"modeId" must be one of: ${modesOf(active)
+          .availableModes.map(({ id }) => id)
+          .join(', ')}. This session cannot be looser than "${active.ceiling}".`,
+      )
+    }
+    if (active.turn !== undefined) {
+      throw new AcpError(
+        INVALID_REQUEST,
+        'A turn is running in this session. Cancel it or wait for it to end, then switch the mode.',
+      )
+    }
+    if (active.switching) {
+      throw new AcpError(INVALID_REQUEST, 'The mode of this session is already being switched.')
+    }
+    if (this.#closing) throw new AcpError(INVALID_REQUEST, 'The agent is shutting down.')
+    const plan = mode.id === PLAN_MODE
+    if (active.app.config.permissions.mode !== mode.permissions) {
+      active.switching = true
+      try {
+        const next = await this.#createApp(
+          active.cwd,
+          this.#approverFor(active.holder),
+          mode.permissions,
+        )
+        if (this.#closing || this.#sessions.get(active.id) !== active) {
+          await this.#closeApp(next)
+          throw new AcpError(INVALID_REQUEST, 'The session was closed.')
+        }
+        const previous = active.app
+        this.#looseApps.delete(next)
+        active.app = next
+        active.plan = plan
+        // Closing the old App also stops the background commands it started.
+        await this.#closeApp(previous)
+      } finally {
+        active.switching = false
+      }
+    } else {
+      active.plan = plan
+    }
+    after.push(() =>
+      this.#update(active.id, {
+        sessionUpdate: 'current_mode_update',
+        currentModeId: modesOf(active).currentModeId,
+      }),
+    )
+    return {}
   }
 
   /** The turn input for a prompt that is a skill command; the prompt itself otherwise. */
@@ -536,9 +686,13 @@ export class AcpAgent {
         : this.#ask(holder.active, request, verdict, signal, origin)
   }
 
-  async #createApp(cwd: string, ask: Approver['ask']): Promise<App> {
+  /** Builds an App for `cwd`; with `mode`, one in that permission mode or none at all. */
+  async #createApp(cwd: string, ask: Approver['ask'], mode?: PermissionMode): Promise<App> {
     const { env } = this.#options
     let overrides = this.#options.overrides
+    if (mode !== undefined) {
+      overrides = { ...overrides, permissions: { ...overrides.permissions, mode } }
+    }
     // In read-only permission mode the bash sandbox is read-only too, unless the user turned
     // the sandbox off.
     const { permissions, sandbox } = loadConfig({ cwd, env, overrides }).config
@@ -555,6 +709,14 @@ export class AcpAgent {
       version: this.#options.version,
     })
     this.#looseApps.add(app)
+    if (mode !== undefined && app.config.permissions.mode !== mode) {
+      const got = app.config.permissions.mode
+      await this.#closeApp(app)
+      throw new AcpError(
+        INTERNAL_ERROR,
+        `The permission mode could not be switched to "${mode}": the configuration gives "${got}".`,
+      )
+    }
     for (const warning of app.warnings) this.#options.log(warning)
     return app
   }
@@ -572,7 +734,12 @@ export class AcpAgent {
     app: App,
     session: Session,
     cwd: string,
+    holder: { active?: ActiveSession },
     after: Array<() => void>,
+    mode: { ceiling: PermissionMode; plan: boolean } = {
+      ceiling: app.config.permissions.mode,
+      plan: false,
+    },
   ): Promise<ActiveSession> {
     const active: ActiveSession = {
       id: session.meta.id,
@@ -581,6 +748,11 @@ export class AcpAgent {
       session,
       turn: undefined,
       running: new Map(),
+      editing: new Map(),
+      ceiling: mode.ceiling,
+      plan: mode.plan,
+      switching: false,
+      holder,
     }
     if (this.#closing) {
       await session.close().catch(() => undefined)
@@ -589,6 +761,7 @@ export class AcpAgent {
     }
     this.#looseApps.delete(app)
     this.#sessions.set(active.id, active)
+    holder.active = active
     let commands: Array<Record<string, unknown>> = []
     try {
       commands = (await app.skills()).map((skill) => ({
@@ -651,6 +824,13 @@ export class AcpAgent {
       case 'tool_start': {
         const id = scoped(event.call)
         active.running.set(id, event.call)
+        const every = replaceAllEdit(event.call)
+        if (every !== undefined) {
+          // Kept here, not sent: it is shown once the edit was allowed and made.
+          const path = absolute(every.path, active.cwd)
+          const before = readText(path)
+          if (before !== undefined) active.editing.set(id, { path, before })
+        }
         return this.#update(active.id, {
           sessionUpdate: 'tool_call',
           ...toolCallFields(event.call, active.cwd, id),
@@ -660,10 +840,23 @@ export class AcpAgent {
       case 'tool_end': {
         const id = scoped(event.call)
         active.running.delete(id)
+        const editing = active.editing.get(id)
+        active.editing.delete(id)
+        const after =
+          editing === undefined || event.result.isError === true
+            ? undefined
+            : readText(editing.path)
         return this.#update(active.id, {
           sessionUpdate: 'tool_call_update',
           toolCallId: id,
-          ...toolResultFields(event.call, event.result, active.cwd),
+          ...toolResultFields(
+            event.call,
+            event.result,
+            active.cwd,
+            editing !== undefined && after !== undefined
+              ? { before: editing.before, after }
+              : undefined,
+          ),
         })
       }
       case 'assistant_message': {
@@ -872,9 +1065,43 @@ export function promptText(prompt: unknown): string {
       )
     }
   }
-  const text = parts.join('\n\n')
+  // Nothing the client sent, typed, linked or attached, reads as a note when the log is read back.
+  const text = withoutNotes(parts.join('\n\n'))
   if (text.trim() === '') throw new AcpError(INVALID_PARAMS, 'The prompt has no text.')
   return text
+}
+
+function allowed(mode: PermissionMode, ceiling: PermissionMode): boolean {
+  const rank = STRICTNESS.indexOf(mode)
+  // A mode this table does not know is not ranked, so it is never allowed.
+  return rank !== -1 && rank <= STRICTNESS.indexOf(ceiling)
+}
+
+/** The `modes` member of a session's setup response. */
+function modesOf(active: Pick<ActiveSession, 'app' | 'ceiling' | 'plan'>): {
+  currentModeId: string
+  availableModes: Array<{ id: string; name: string; description: string }>
+} {
+  return {
+    currentModeId: active.plan ? PLAN_MODE : active.app.config.permissions.mode,
+    availableModes: MODES.filter(({ permissions }) => allowed(permissions, active.ceiling)).map(
+      ({ id, name, description }) => ({ id, name, description }),
+    ),
+  }
+}
+
+/** The text of a regular file of modest size; `undefined` when it cannot be shown as text. */
+function readText(path: string): string | undefined {
+  try {
+    // Never a network path: looking at one already contacts the host.
+    // That holds for a link that leads to one too, and nobody was asked about this path yet.
+    if (isNetworkPath(path) || leadsToNetwork(path)) return undefined
+    const stats = statSync(path)
+    if (!stats.isFile() || stats.size > MAX_EDITED_BYTES) return undefined
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path))
+  } catch {
+    return undefined
+  }
 }
 
 function sessionIdParam(input: Record<string, unknown>): string {

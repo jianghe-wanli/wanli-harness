@@ -169,6 +169,10 @@ export class BackgroundCommand {
   activity: NetworkActivity[] = []
   /** Whether the end was already told to the model. */
   endReported = false
+  /** Whether a note already told the model that the command ended. */
+  endNoted = false
+  /** Whether a note already told the model about the output it has not read yet. */
+  outputNoted = false
   done: Promise<void> = Promise.resolve()
   #waiters = new Set<() => void>()
 

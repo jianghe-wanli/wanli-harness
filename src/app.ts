@@ -32,6 +32,7 @@ import type {
   Questioner,
   Session,
   SessionStore,
+  Tool,
   TurnResult,
 } from './core/types.ts'
 import { createHooks } from './hooks/index.ts'
@@ -299,10 +300,32 @@ export async function createApp(options: AppOptions): Promise<App> {
       hiddenEnv,
       projectRoot: paths.projectRoot,
     })
+    // Every result of the main agent can carry the note about its background commands; other sessions have none.
+    const wrap = (tool: Tool): Tool => {
+      const hooked = hooks.wrapTool(tool)
+      return {
+        spec: hooked.spec,
+        parse: (raw) => hooked.parse(raw),
+        permissions: (args, ctx) => hooked.permissions(args, ctx),
+        ...(hooked.refusal !== undefined
+          ? { refusal: (args, ctx) => hooked.refusal?.(args, ctx) }
+          : {}),
+        ...(hooked.concurrent !== undefined
+          ? { concurrent: (args) => hooked.concurrent?.(args) === true }
+          : {}),
+        async execute(args, ctx) {
+          const result = await hooked.execute(args, ctx)
+          const news = background?.news(ctx.sessionId)
+          return news === undefined
+            ? result
+            : { ...result, content: `${result.content}\n\n${news}` }
+        },
+      }
+    }
     const webTools = createWebTools({
       maxResultChars: config.limits.maxToolResultChars,
       ...(options.version !== undefined ? { version: options.version } : {}),
-    }).map((tool) => hooks.wrapTool(tool))
+    }).map((tool) => wrap(tool))
     // `config.lsp` only ever holds what the user-level file says. Servers start with the first file they are for,
     // in the sandbox MCP servers run in; one that cannot be confined is not started.
     const lsp = createLsp({
@@ -350,27 +373,26 @@ export async function createApp(options: AppOptions): Promise<App> {
     const sharedTools = [
       ...createFsTools({ projectRoot: paths.projectRoot }).map((tool) =>
         // Servers are asked last, about the file as a PostToolUse hook (a formatter, say) left it.
-        lsp.wrapTool(hooks.wrapTool(tool)),
+        // The model reads the result, the note about background commands, then diagnostics, then hooks.
+        lsp.wrapTool(wrap(tool)),
       ),
       ...webTools,
     ]
     const bash = createBashTools(bashOptions)
     background = bash.background
-    const bashTools = bash.tools.map((tool) => hooks.wrapTool(tool))
-    let mcpTools = new Map(mcp.tools.map((tool) => [tool, hooks.wrapTool(tool)]))
+    const bashTools = bash.tools.map((tool) => wrap(tool))
+    let mcpTools = new Map(mcp.tools.map((tool) => [tool, wrap(tool)]))
     const tools = new ToolRegistry([...sharedTools, ...bashTools, ...mcpTools.values()])
     // Subagents get the base and MCP tools, which leaves out the task tool itself and the memory tool.
     // Their `bash` has no background commands: a subagent's session ends with its call, and nothing would own what it left running.
     const subagentTools = new ToolRegistry([
       ...sharedTools,
-      hooks.wrapTool(createBashTool(bashOptions)),
+      wrap(createBashTool(bashOptions)),
       ...mcpTools.values(),
     ])
     // The loop logs the new list as a `tools` event before the next model request of each session.
     mcp.onToolsChanged(() => {
-      const next = new Map(
-        mcp.tools.map((tool) => [tool, mcpTools.get(tool) ?? hooks.wrapTool(tool)]),
-      )
+      const next = new Map(mcp.tools.map((tool) => [tool, mcpTools.get(tool) ?? wrap(tool)]))
       for (const registry of [tools, subagentTools]) {
         for (const tool of mcpTools.values()) registry.unregister(tool.spec.name)
         for (const tool of next.values()) registry.register(tool)
@@ -381,11 +403,11 @@ export async function createApp(options: AppOptions): Promise<App> {
     // Not in `baseTools`: subagents get neither the memory tool nor memory in their prompt.
     const ownsProject = (cwd: string): boolean =>
       samePath(resolvePaths({ cwd, env }).projectStateDir, paths.projectStateDir)
-    tools.register(hooks.wrapTool(createMemoryTool(memory, { ownsProject })))
+    tools.register(wrap(createMemoryTool(memory, { ownsProject })))
     // Main agent only: nobody answers a subagent.
     if (!askUserDenied(config.permissions.rules)) {
       tools.register(
-        hooks.wrapTool(
+        wrap(
           createAskUserTool({
             ...(options.questioner !== undefined ? { questioner: options.questioner } : {}),
             ...(options.noQuestionerReason !== undefined
@@ -396,7 +418,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       )
     }
     // Main agent only: a subagent's list would be shown to nobody.
-    if (!todoDenied(config.permissions.rules)) tools.register(hooks.wrapTool(createTodoTool()))
+    if (!todoDenied(config.permissions.rules)) tools.register(wrap(createTodoTool()))
     const permissions: PermissionEngine = await createPermissionEngine({
       config: config.permissions,
       projectRoot: paths.projectRoot,
@@ -433,7 +455,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       })
       for (const warning of defined.warnings) pushOnce(warnings, warning)
       tools.register(
-        hooks.wrapTool(
+        wrap(
           createTaskTool({
             config: config.subagents,
             agents: defined.agents,
@@ -534,7 +556,8 @@ export async function createApp(options: AppOptions): Promise<App> {
           ...(checkpointer !== undefined ? { checkpointer } : {}),
         },
         session,
-        [input, ...added].join('\n\n'),
+        // What happened to background commands since the model last heard of them, e.g. between turns.
+        [input, ...added, ...[bash.background.news(session.meta.id) ?? []].flat()].join('\n\n'),
         runOptions,
       )
 

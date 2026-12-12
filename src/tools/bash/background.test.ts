@@ -444,6 +444,82 @@ describe.skipIf(windows)('background commands: ending with the turn and the sess
   })
 })
 
+describe.skipIf(windows)('background commands: notes for the model', () => {
+  const news = (made: BashTools, sessionId = 'session-a') => made.background.news(sessionId)
+
+  it('says nothing while nothing happened', async () => {
+    const { bash, root, made } = setup()
+    expect(news(made)).toBeUndefined()
+    await start(bash, ctx(root), 'sleep 30')
+    expect(news(made)).toBeUndefined()
+  })
+
+  it('tells new output once until it is read, and never quotes it', async () => {
+    const { bash, output, root, made } = setup()
+    const context = ctx(root)
+    const id = await start(bash, context, 'echo secret-words; sleep 0.5; echo more; sleep 30')
+    await call(output, context, { id, wait_ms: 5000 })
+    expect(news(made)).toBeUndefined()
+    await sleep(900)
+    const note = news(made)
+    expect(note).toBe(
+      `[Background commands: ${id} has new output. Call bash_output with the id to read it.]`,
+    )
+    expect(news(made)).toBeUndefined()
+    expect((await call(output, context, { id })).content).toContain('more')
+    expect(news(made)).toBeUndefined()
+  })
+
+  it('tells the end once, with the exit code and whether output is unread', async () => {
+    const { bash, output, root, made } = setup()
+    const context = ctx(root)
+    const failing = await start(bash, context, 'echo boom; exit 3')
+    const quiet = await start(bash, context, 'exit 0')
+    await sleep(500)
+    expect(news(made)).toBe(
+      `[Background commands: ${failing} ended by itself, exit code 3, with unread output. ${quiet} ended by itself, exit code 0. Call bash_output with the id to read it.]`,
+    )
+    expect(news(made)).toBeUndefined()
+    // Reading afterwards still reports the failure as before.
+    expect((await call(output, context, { id: failing })).isError).toBe(true)
+  })
+
+  it('does not repeat what bash_output and bash_stop already reported', async () => {
+    const { bash, output, stop, root, made } = setup()
+    const context = ctx(root)
+    const ended = await start(bash, context, 'echo hi')
+    await sleep(500)
+    await call(output, context, { id: ended })
+    const stopped = await start(bash, context, 'echo up; sleep 30')
+    await call(stop, context, { id: stopped })
+    expect(news(made)).toBeUndefined()
+  })
+
+  it('a listing counts as told', async () => {
+    const { bash, output, root, made } = setup()
+    const context = ctx(root)
+    await start(bash, context, 'echo hi')
+    await sleep(500)
+    await call(output, context, {})
+    expect(news(made)).toBeUndefined()
+  })
+
+  it('says who stopped a command, and only to the session that started it', async () => {
+    const { bash, root, made } = setup()
+    const byUser = await start(bash, ctx(root, 'session-a'), 'sleep 30')
+    const byAbort = await start(bash, ctx(root, 'session-b'), 'sleep 30')
+    await made.background.stop(byUser)
+    await made.background.abortSession('session-b')
+    expect(news(made, 'session-a')).toBe(
+      `[Background commands: ${byUser} was stopped by the user (do not restart it unless the user asks). Call bash_output with the id to read it.]`,
+    )
+    expect(news(made, 'session-b')).toBe(
+      `[Background commands: ${byAbort} was stopped when the user interrupted the turn. Call bash_output with the id to read it.]`,
+    )
+    expect(news(made, 'session-c')).toBeUndefined()
+  })
+})
+
 describe.skipIf(windows)('background commands: sandbox', () => {
   it('refuses without the sandbox, exactly like a foreground command', async () => {
     const { bash, root, made } = setup({
