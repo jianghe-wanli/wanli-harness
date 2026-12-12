@@ -386,39 +386,65 @@ export function buildBwrapArgs(
  * outside the sandbox, and that no diff shows: hooks and the repository
  * config. Commits, branches and the index stay writable. A `.git` file
  * (worktree or submodule) is kept as it is so it cannot be pointed elsewhere.
+ * A symbolic link on the way to them is listed itself: what it leads to cannot
+ * be held, so the backends refuse it where commands can write.
  */
 export function gitTargets(projectRoot: string): string[] {
   const git = join(projectRoot, '.git')
   const kind = entryKind(git)
-  if (kind === 'file') return [git]
+  if (kind === 'file' || isLink(git)) return [git]
   if (kind !== 'directory') return []
-  return gitDirs(git).flatMap((dir) => {
-    const config = join(dir, 'config')
-    // A missing config is left alone: covering it would put a directory where git expects a file.
-    return [join(dir, 'hooks'), ...(entryKind(config) === 'file' ? [config] : [])]
-  })
+  const { dirs, links } = gitDirs(git)
+  return [
+    ...dirs.flatMap((dir) => {
+      const config = join(dir, 'config')
+      // A missing config is left alone: covering it would put a directory where git expects a file.
+      const held = entryKind(config) === 'file' || isLink(config)
+      return [join(dir, 'hooks'), ...(held ? [config] : [])]
+    }),
+    ...links,
+  ]
 }
 
 const MAX_GIT_DIRS = 200
 const MAX_VISITED = 2000
 
-/** `git` and the git directories of its submodules, which live below `modules/` under their (possibly nested) names. */
-function gitDirs(git: string): string[] {
-  const found = [git]
+/**
+ * `git` and the git directories of its submodules, which live below `modules/` under their (possibly nested) names,
+ * and the links found where those are looked for.
+ */
+function gitDirs(git: string): { dirs: string[]; links: string[] } {
+  const dirs = [git]
+  const links: string[] = []
   const pending = [join(git, 'modules')]
   let visited = 0
-  while (pending.length > 0 && found.length < MAX_GIT_DIRS && visited < MAX_VISITED) {
+  while (pending.length > 0 && dirs.length < MAX_GIT_DIRS && visited < MAX_VISITED) {
     const dir = pending.pop() as string
     visited += 1
+    if (isLink(dir)) {
+      // Not followed, not even to see what it leads to: it may point at another machine.
+      links.push(dir)
+      continue
+    }
     if (entryKind(dir) !== 'directory') continue
-    if (entryKind(join(dir, 'HEAD')) === 'file') {
-      found.push(dir)
+    const head = join(dir, 'HEAD')
+    // Git also takes a HEAD that is a link to the branch (core.preferSymlinkRefs).
+    if (entryKind(head) === 'file' || isLink(head)) {
+      dirs.push(dir)
       pending.push(join(dir, 'modules'))
       continue
     }
     for (const name of listDir(dir)) pending.push(join(dir, name))
   }
-  return found
+  return { dirs, links }
+}
+
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink()
+  } catch {
+    return false
+  }
 }
 
 function listDir(dir: string): string[] {
@@ -466,7 +492,7 @@ function guard(
     // which would make the protected name point somewhere writable.
     return {
       ok: false,
-      reason: `${entry} is a symbolic link inside a writable directory, so it cannot be kept read-only; replace it with a real directory`,
+      reason: `${entry} is a symbolic link inside a writable directory, so it cannot be kept read-only; replace it with a real file or directory`,
     }
   }
   return { ok: true, mount: { path: entry, rank: 2, kind: exists ? 'ro-bind' : 'mask' } }
