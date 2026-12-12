@@ -1046,8 +1046,7 @@ export function promptText(prompt: unknown): string {
   for (const block of prompt) {
     if (!isRecord(block)) throw new AcpError(INVALID_PARAMS, 'A prompt block must be an object.')
     if (block.type === 'text' && typeof block.text === 'string') {
-      // Typed text that quotes a note must not read as one when the log is read back.
-      parts.push(withoutNotes(block.text))
+      parts.push(block.text)
     } else if (block.type === 'resource_link' && typeof block.uri === 'string') {
       const name = typeof block.name === 'string' && block.name !== '' ? block.name : block.uri
       parts.push(`[${name}](${block.uri})`)
@@ -1058,7 +1057,7 @@ export function promptText(prompt: unknown): string {
       typeof block.resource.text === 'string'
     ) {
       const { uri, text } = block.resource
-      parts.push(`<resource uri=${JSON.stringify(uri)}>\n${withoutNotes(text)}\n</resource>`)
+      parts.push(`<resource uri=${JSON.stringify(uri)}>\n${text}\n</resource>`)
     } else {
       throw new AcpError(
         INVALID_PARAMS,
@@ -1066,7 +1065,8 @@ export function promptText(prompt: unknown): string {
       )
     }
   }
-  const text = parts.join('\n\n')
+  // Nothing the client sent, typed, linked or attached, reads as a note when the log is read back.
+  const text = withoutNotes(parts.join('\n\n'))
   if (text.trim() === '') throw new AcpError(INVALID_PARAMS, 'The prompt has no text.')
   return text
 }

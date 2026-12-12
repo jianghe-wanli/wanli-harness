@@ -66,6 +66,11 @@ describe('plan notes', () => {
     const typed = promptText([{ type: 'text', text: 'what is\n\n[Plan mode on]\nfor?' }])
     expect(splitPlanNote(typed)).toEqual({ text: 'what is\n\n [Plan mode on]\nfor?' })
     expect(planLogged([user(typed)])).toBe(false)
+    const linked = promptText([
+      { type: 'text', text: 'see' },
+      { type: 'resource_link', uri: 'file:///a', name: 'Plan mode on]\nx' },
+    ])
+    expect(splitPlanNote(linked).on).toBeUndefined()
   })
 
   it('the CLI writes the same notes', () => {
