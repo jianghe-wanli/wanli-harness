@@ -1,8 +1,15 @@
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent, SessionEventBody } from '../../core/types.ts'
-import { describeRequest, permissionTitle, replayUpdates, toolCallFields } from './updates.ts'
+import {
+  describeRequest,
+  diffRegions,
+  permissionTitle,
+  replacedRegions,
+  replayUpdates,
+  toolCallFields,
+} from './updates.ts'
 
 function log(bodies: SessionEventBody[]): SessionEvent[] {
   return bodies.map((body, index) => ({ ...body, seq: index + 1, ts: '2026-01-01T00:00:00.000Z' }))
@@ -101,5 +108,117 @@ describe('describeRequest', () => {
       /^Start in the background in \/work \(it keeps running until/,
     )
     expect(permissionTitle(request)).toBe('Background: npm run dev')
+  })
+})
+
+describe('replace_all regions', () => {
+  it('lists each changed run of lines once, at its line in the new file', () => {
+    const before = 'a x\nb\nx x\nmulti\nline\nend x\n'
+    expect(replacedRegions({ before, after: before.split('x').join('1\n2') }, 'x', '1\n2')).toEqual(
+      [
+        { oldText: 'a x\n', newText: 'a 1\n2\n', line: 1 },
+        { oldText: 'x x\n', newText: '1\n2 1\n2\n', line: 4 },
+        { oldText: 'end x\n', newText: 'end 1\n2\n', line: 9 },
+      ],
+    )
+  })
+
+  it('joins matches that share a line and handles matches that span lines', () => {
+    const before = 'one\ntwo\nthree\ntwo\nthree'
+    expect(replacedRegions({ before, after: 'one\n2-3\n2-3' }, 'two\nthree', '2-3')).toEqual([
+      { oldText: 'two\nthree\n', newText: '2-3\n', line: 2 },
+      { oldText: 'two\nthree', newText: '2-3', line: 3 },
+    ])
+    expect(replacedRegions({ before: 'ab\nab\n', after: 'ab\n' }, 'ab\n', '')).toBeUndefined()
+    expect(replacedRegions({ before: 'ab\nab\nc', after: 'c' }, 'ab\n', '')).toEqual([
+      { oldText: 'ab\n', newText: '', line: 1 },
+      { oldText: 'ab\n', newText: '', line: 1 },
+    ])
+  })
+
+  it('gives nothing when the file changed some other way, or in too many places', () => {
+    expect(replacedRegions({ before: 'a a', after: 'b a' }, 'a', 'b')).toBeUndefined()
+    expect(replacedRegions({ before: 'c', after: 'c' }, 'a', 'b')).toBeUndefined()
+    const before = 'a\n'.repeat(201)
+    expect(replacedRegions({ before, after: 'b\n'.repeat(201) }, 'a', 'b')).toBeUndefined()
+  })
+
+  const result = [
+    'Edited a.ts (2 replacements).',
+    '--- a/a.ts',
+    '+++ b/a.ts',
+    '@@ -1,3 +1,3 @@',
+    '-foo()',
+    '+bar()',
+    ' ',
+    ' keep',
+    '@@ -10,2 +10,3 @@',
+    ' x',
+    '-foo()',
+    '+bar()',
+    '+more',
+  ]
+
+  it('reads the hunks of the diff a result ends with', () => {
+    expect(diffRegions(result.join('\n'))).toEqual([
+      { oldText: 'foo()\n\nkeep\n', newText: 'bar()\n\nkeep\n', line: 1 },
+      { oldText: 'x\nfoo()\n', newText: 'x\nbar()\nmore\n', line: 10 },
+    ])
+    expect(diffRegions('Edited a.ts (1 replacement).\nNo line of a.ts changes, but x.')).toEqual([])
+  })
+
+  it('leaves out a hunk the tool cut short', () => {
+    const cut = [...result.slice(0, -1), '[... 9 more diff lines ...]'].join('\n')
+    expect(diffRegions(cut)).toHaveLength(1)
+    const long = result.join('\n').replace('-foo()\n+bar()\n ', `-${'f'.repeat(300)}…\n+bar()\n `)
+    expect(diffRegions(long)).toEqual([
+      { oldText: 'x\nfoo()\n', newText: 'x\nbar()\nmore\n', line: 10 },
+    ])
+  })
+
+  it('a replayed replace_all edit shows the hunks of its logged result', () => {
+    const edit = (replaceAll: boolean) =>
+      replayUpdates(
+        log([
+          {
+            type: 'message',
+            message: {
+              role: 'assistant',
+              content: '',
+              toolCalls: [
+                {
+                  id: 'e',
+                  name: 'edit',
+                  arguments: JSON.stringify({
+                    path: 'a.ts',
+                    old_string: 'foo',
+                    new_string: 'bar',
+                    replace_all: replaceAll,
+                  }),
+                },
+              ],
+            },
+          },
+          {
+            type: 'message',
+            message: { role: 'tool', toolCallId: 'e', name: 'edit', content: result.join('\n') },
+          },
+        ]),
+        '/work',
+      )[0] as unknown as { content: Array<Record<string, unknown>>; locations: unknown }
+    const path = resolve('/work', 'a.ts')
+    expect(edit(true).content.map((item) => item.type)).toEqual(['diff', 'diff', 'content'])
+    expect(edit(true).content[1]).toEqual({
+      type: 'diff',
+      path,
+      oldText: 'x\nfoo()\n',
+      newText: 'x\nbar()\nmore\n',
+    })
+    expect(edit(true).locations).toEqual([
+      { path, line: 1 },
+      { path, line: 10 },
+    ])
+    expect(edit(false).content[0]).toMatchObject({ oldText: 'foo', newText: 'bar' })
+    expect(edit(false).content).toHaveLength(2)
   })
 })

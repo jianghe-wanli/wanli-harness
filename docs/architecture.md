@@ -251,7 +251,7 @@ Gemini（`gemini.ts`）：
 - **`read-only` 的 deny 不能被放宽。** `read-only` 模式下，项目内写入、项目外写入、执行其他命令、MCP 调用这四类的 deny 是最终结论：配置里的 allow 和 ask 规则、记住的批准（`session` 和 `project` 两种范围）都不能把它变成 allow 或 ask；写到无法确定的文件的重定向同样 deny。deny 规则照常生效；读和已知只读命令不变（规则仍可收紧它们）。计划模式靠的就是这一条。
 - 「已知只读命令」是保守的内置清单（如 `ls`、`cat`、`git status`、`git diff`），带重定向或不确定参数时不算。
 - 已知只读命令点名的文件同时按「读」判定一次（和重定向的文件一样），取两者中更严的：读规则 deny 的文件 `cat` 也读不了，要审批的会提示；批准并记住时，被问到的文件一并记为可读。
-- `remember`：`session` 只存内存；`project` 写入 `rememberedRulesFile`（YAML，原子写入，权限 0600）。泛化方式（精确命令还是前缀）在实现里定清楚并写进测试。对硬性底线调用 `remember` 不产生任何效果。
+- `remember`：`session` 只存内存；`project` 写入 `rememberedRulesFile`（YAML，原子写入，权限 0600）。同一进程里用同一个 `rememberedRulesFile` 创建的引擎共用 `project` 范围的回答：一个引擎写入文件成功后，其他已经打开的引擎在下一次 `evaluate` 前取到它（就是它们重启后会从文件读到的内容，各自照常套用自己的模式、规则和硬性底线）；`session` 范围的回答不共用，别的进程要到下次启动才读到。泛化方式（精确命令还是前缀）在实现里定清楚并写进测试。对硬性底线调用 `remember` 不产生任何效果。
 - `evaluate` 必须同步、无副作用；`reason` 要让用户和模型都看得懂是哪条规则。
 - 测试：表驱动，覆盖每种模式 × 请求类别、规则顺序、复合命令、符号链接和 `..` 路径、底线不可覆盖、持久化往返。
 
@@ -500,6 +500,9 @@ Gemini（`gemini.ts`）：
 - 取消：`session/cancel` 和指向进行中 `session/prompt` 的 `$/cancel_request` 中止回合，`session/prompt` 回 `stopReason: cancelled` 而不是错误。
 - 客户端传来的 `mcpServers` 不启动（MCP 在沙箱外运行，只取自用户级配置），在 stderr 记一行；不调用客户端的 `fs/*`、`terminal/*`。
 - 提示词里的 `text`、`resource_link`、文本 `resource` 合成一条用户消息写进日志；图片、音频、二进制资源回 `-32602`。以 `/技能名` 开头时按技能展开。
+- 会话模式（#155）：`session/new`、`session/load`、`session/resume` 的回应带 `modes`，`session/set_mode` 切换，成功后发 `current_mode_update`。模式是四种权限模式加 `plan`，严格程度 `read-only` < `default` < `accept-edits` < `yolo`；会话创建时 App 的权限模式（命令行参数加该目录的配置）是上限，只列出、只接受不比它宽松的模式，未知或更宽松的 `modeId` 回 `-32602` 且什么都不变。切换和 CLI 的 `/plan` 一样换一个 App（会话不变，`session` 范围的回答作废，旧 App 的后台命令结束）；新 App 建不出来或者权限模式不是要的那个，就保留旧的并报错。回合进行中切换回 `-32600`。
+- `plan` 是 `read-only` 加一段给模型的说明，和 CLI、桌面应用用同一套文字（`src/server/acp/plan.ts`，测试核对与 `src/cli/plan.ts` 逐字一致）：说明附在下一条用户消息末尾写进日志；经 `session/set_mode` 离开计划模式记为“没有批准计划”。日志显示处于计划模式的会话加载后仍是 `plan`（只读）。回放时不显示这段说明；内嵌资源的文本里行首的 `[Plan mode`、`[Skill "` 前加一个空格，附件伪造不了这些说明。
+- `edit` 带 `replace_all` 时，结果里每一处改动各一个 `diff`（整行，`locations` 给出行号）。调用开始时把文件内容留在内存里（普通文件、不超过 2 MiB、UTF-8、不是网络路径），不发送；调用成功后再读一次，确认它正是“把每个 `old_string` 换掉”的结果才按处列出。对不上（或回放历史时）改用工具结果里的统一差异，其中被截断的段不列；一段都没有就仍然显示 `old_string`/`new_string` 那一个片段。
 
 ### tools/bash（第三轮）
 

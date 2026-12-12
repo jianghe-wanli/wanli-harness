@@ -1,5 +1,6 @@
 import { homedir } from 'node:os'
 import { isAbsolute, resolve, sep } from 'node:path'
+import { splitPlanNote } from './plan.ts'
 import type {
   PermissionRequest,
   PermissionVerdict,
@@ -110,7 +111,7 @@ function toolTitle(call: ToolCall, args: Record<string, unknown> | undefined): s
 }
 
 /** Where the file tools take `path` to be: `~` is the home directory, the rest is under `cwd`. */
-function absolute(path: string, cwd: string): string {
+export function absolute(path: string, cwd: string): string {
   if (path === '~') return resolve(homedir())
   if (path.startsWith('~/') || path.startsWith(`~${sep}`)) return resolve(homedir(), path.slice(2))
   return isAbsolute(path) ? path : resolve(cwd, path)
@@ -147,6 +148,140 @@ function diffContent(
   return [{ type: 'diff', path: absolute(path, cwd), oldText, newText }]
 }
 
+/** One changed region of a file: the whole lines before and after, and where they are now. */
+export interface Region {
+  oldText: string
+  newText: string
+  /** 1-based line of the region in the file after the change. */
+  line: number
+}
+
+/** A file an `edit` call with `replace_all` changed: its text before the call and after it. */
+export interface EditedFile {
+  before: string
+  after: string
+}
+
+const MAX_REGIONS = 200
+
+/** The arguments of an `edit` call that replaces every match; `undefined` for any other call. */
+export function replaceAllEdit(
+  call: ToolCall,
+): { path: string; oldString: string; newString: string } | undefined {
+  if (call.name !== 'edit') return undefined
+  const args = parseArguments(call)
+  const path = stringArg(args, 'path')
+  const oldString = stringArg(args, 'old_string')
+  const newString = args?.new_string
+  if (args?.replace_all !== true || path === undefined || oldString === undefined) return undefined
+  return typeof newString === 'string' ? { path, oldString, newString } : undefined
+}
+
+/**
+ * The regions replacing every `oldString` of `before` changes, as whole lines; `undefined`
+ * when that is not how `before` became `after`, or when there are too many to list.
+ */
+export function replacedRegions(
+  file: EditedFile,
+  oldString: string,
+  newString: string,
+): Region[] | undefined {
+  const { before, after } = file
+  if (oldString === '' || before.split(oldString).join(newString) !== after) return undefined
+  const lineStart = (text: string, offset: number): number =>
+    offset === 0 ? 0 : text.lastIndexOf('\n', offset - 1) + 1
+  const lineEnd = (text: string, offset: number): number => {
+    const newline = text.indexOf('\n', offset)
+    return newline === -1 ? text.length : newline + 1
+  }
+  /** Line spans in `before`, each with how much longer the text up to its end is in `after`. */
+  const spans: Array<{ from: number; to: number; shiftBefore: number; shiftAfter: number }> = []
+  const grow = newString.length - oldString.length
+  let count = 0
+  for (
+    let at = before.indexOf(oldString);
+    at !== -1;
+    at = before.indexOf(oldString, at + oldString.length)
+  ) {
+    const from = lineStart(before, at)
+    // A match that ends with its line's newline does not reach into the next line.
+    const to = lineEnd(before, Math.max(at, at + oldString.length - 1))
+    const last = spans.at(-1)
+    if (last !== undefined && from < last.to) {
+      last.to = Math.max(last.to, to)
+      last.shiftAfter += grow
+    } else {
+      if (spans.length === MAX_REGIONS) return undefined
+      spans.push({ from, to, shiftBefore: count * grow, shiftAfter: (count + 1) * grow })
+    }
+    count += 1
+  }
+  if (spans.length === 0) return undefined
+  const regions: Region[] = []
+  let line = 1
+  let counted = 0
+  for (const span of spans) {
+    const start = span.from + span.shiftBefore
+    for (let at = after.indexOf('\n', counted); at !== -1 && at < start;) {
+      line += 1
+      at = after.indexOf('\n', at + 1)
+    }
+    counted = start
+    regions.push({
+      oldText: before.slice(span.from, span.to),
+      newText: after.slice(start, span.to + span.shiftAfter),
+      line,
+    })
+  }
+  return regions
+}
+
+const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@$/
+
+/**
+ * The regions in the unified diff an `edit` result ends with. The tool cuts a long diff
+ * short: a hunk that is not whole is left out, and the text of the result says what is missing.
+ */
+export function diffRegions(result: string): Region[] {
+  const lines = result.split('\n')
+  let index = lines.findIndex(
+    (line, at) => line.startsWith('--- a/') && lines[at + 1]?.startsWith('+++ b/') === true,
+  )
+  if (index === -1) return []
+  index += 2
+  const regions: Region[] = []
+  while (index < lines.length) {
+    const head = HUNK.exec(lines[index] as string)
+    if (head === null) break
+    index += 1
+    const oldLines: string[] = []
+    const newLines: string[] = []
+    let whole = true
+    for (; index < lines.length; index += 1) {
+      const line = lines[index] as string
+      const kind = line[0]
+      if (kind !== ' ' && kind !== '-' && kind !== '+') break
+      // How the tool marks a line it shortened.
+      if (line.length > 300 && line.endsWith('…')) whole = false
+      if (kind !== '+') oldLines.push(line.slice(1))
+      if (kind !== '-') newLines.push(line.slice(1))
+    }
+    if (
+      whole &&
+      oldLines.length === Number(head[1] ?? 1) &&
+      newLines.length === Number(head[3] ?? 1)
+    ) {
+      const joined = (part: string[]): string => part.map((line) => `${line}\n`).join('')
+      regions.push({
+        oldText: joined(oldLines),
+        newText: joined(newLines),
+        line: Math.max(1, Number(head[2])),
+      })
+    }
+  }
+  return regions
+}
+
 /** The fields of a tool call that are known before it runs. */
 export function toolCallFields(call: ToolCall, cwd: string, id = call.id): Record<string, unknown> {
   const args = parseArguments(call)
@@ -162,17 +297,35 @@ export function toolCallFields(call: ToolCall, cwd: string, id = call.id): Recor
   }
 }
 
-/** The fields that report how a tool call ended. */
+/**
+ * The fields that report how a tool call ended. An `edit` that replaced every match shows
+ * each place it changed: from `edited` when the caller saw the file change, else from
+ * the diff in the result.
+ */
 export function toolResultFields(
   call: ToolCall,
   result: Pick<ToolResult, 'content' | 'isError'>,
   cwd: string,
+  edited?: EditedFile,
 ): Record<string, unknown> {
   const failed = result.isError === true
+  const every = failed ? undefined : replaceAllEdit(call)
+  let regions: Region[] = []
+  if (every !== undefined) {
+    regions =
+      (edited && replacedRegions(edited, every.oldString, every.newString)) ??
+      diffRegions(result.content)
+  }
+  const path = every === undefined ? '' : absolute(every.path, cwd)
   return {
     status: failed ? 'failed' : 'completed',
+    ...(regions.length > 0 ? { locations: regions.map(({ line }) => ({ path, line })) } : {}),
     content: [
-      ...(failed ? [] : diffContent(call, parseArguments(call), cwd)),
+      ...(failed
+        ? []
+        : regions.length > 0
+          ? regions.map(({ oldText, newText }) => ({ type: 'diff', path, oldText, newText }))
+          : diffContent(call, parseArguments(call), cwd)),
       textContent(result.content),
     ],
     rawOutput: { content: result.content, isError: failed },
@@ -268,7 +421,9 @@ export function replayUpdates(events: readonly SessionEvent[], cwd: string): Ses
     if (event.type !== 'message') continue
     const { message } = event
     if (message.role === 'user') {
-      if (message.content !== '') updates.push(messageChunk('user_message_chunk', message.content))
+      // The plan note is for the model; the mode it stands for is in the answer to the load.
+      const typed = splitPlanNote(message.content).text
+      if (typed !== '') updates.push(messageChunk('user_message_chunk', typed))
     } else if (message.role === 'assistant') {
       if (message.reasoning !== undefined && message.reasoning !== '') {
         updates.push(messageChunk('agent_thought_chunk', message.reasoning))
