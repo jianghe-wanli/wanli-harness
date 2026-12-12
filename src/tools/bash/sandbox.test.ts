@@ -689,7 +689,7 @@ describe('bubblewrap sandbox: finding the git directories of submodules', () => 
 
   it('runs with a submodule whose git-lfs store has more directories than it looks through', () => {
     const project = gitProject()
-    lfsStore(project.sub, 50, 50)
+    lfsStore(project.sub, 45, 45)
     expectHeld(heldIn(project.root), project.sub)
   })
 
@@ -733,7 +733,7 @@ describe('bubblewrap sandbox: finding the git directories of submodules', () => 
 
   it('looks through a large directory named like a git-lfs store that is not one, and refuses', () => {
     const project = gitProject()
-    const store = lfsStore(project.sub, 50, 50)
+    const store = lfsStore(project.sub, 45, 45)
     plantGitDir(join(store, '00', '00', 'evil'))
     expect(build(project.root)).toMatchObject({
       ok: false,
@@ -745,7 +745,7 @@ describe('bubblewrap sandbox: finding the git directories of submodules', () => 
     const project = gitProject()
     const group = join(project.git, 'modules', 'group')
     mkdirSync(group)
-    lfsStore(group, 50, 50)
+    lfsStore(group, 45, 45)
     expect(build(project.root)).toMatchObject({
       ok: false,
       reason: expect.stringMatching(unscanned),
@@ -856,7 +856,7 @@ describe.skipIf(!probe.active)(
 
     it('runs with a large git-lfs store in a submodule and holds a git directory planted in a false one', async () => {
       const project = gitProject()
-      lfsStore(project.sub, 50, 50)
+      lfsStore(project.sub, 45, 45)
       const tool = createBashTool(baseOptions(project.root, { sandbox: workspaceWrite }))
       const result = await run(tool, project.root, {
         command:

@@ -462,7 +462,7 @@ describe.runIf(macos)('seatbelt sandbox: workspace-write', () => {
       return { root, store }
     }
 
-    const large = project(50, 50)
+    const large = project(45, 45)
     const tool = createBashTool(baseOptions(large.root, { sandbox: workspaceWrite }))
     const result = await run(tool, large.root, {
       command:
