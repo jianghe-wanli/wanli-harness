@@ -28,9 +28,12 @@ export function undoTarget(events: readonly SessionEvent[]): UndoTarget | undefi
  * What the turn starting at checkpoint event `target` changed, as spans to
  * revert. A span runs from a checkpoint taken right before tool calls ran to
  * the next checkpoint in the log, which the loop takes as soon as they are
- * over or have to wait for a person. What somebody else changed in between, or
- * after the turn, is in no span. A span with no checkpoint after it (the run
- * was killed) reaches up to the workspace as it is now.
+ * over or have to wait for a person. A checkpoint marked `background` starts a
+ * span as well, the turn's first one included: a background command was
+ * running and may write at any time, also after the turn. What somebody else
+ * changed outside the spans is in none. A span with no checkpoint after it
+ * (the run was killed, or a background command is still running) reaches up to
+ * the workspace as it is now.
  */
 export function undoSpans(events: readonly SessionEvent[], target: UndoTarget): CheckpointSpan[] {
   const start = events.find((event) => event.seq === target.seq)
@@ -38,7 +41,7 @@ export function undoSpans(events: readonly SessionEvent[], target: UndoTarget): 
     return legacySpans(events, target)
   }
   const spans: CheckpointSpan[] = []
-  let from: string | undefined
+  let from = start.background === true ? start.id : undefined
   for (const event of events) {
     if (event.seq <= target.seq) continue
     if (event.type === 'restore') break
@@ -46,7 +49,7 @@ export function undoSpans(events: readonly SessionEvent[], target: UndoTarget): 
     if (from !== undefined && event.id !== from) spans.push({ from, to: event.id })
     from = undefined
     if (event.turnStart === true) return spans
-    if (event.beforeTools === true) from = event.id
+    if (event.beforeTools === true || event.background === true) from = event.id
   }
   if (from !== undefined) spans.push({ from })
   return spans

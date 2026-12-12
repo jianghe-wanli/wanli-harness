@@ -127,6 +127,83 @@ describe('undoSpans', () => {
   })
 })
 
+describe('undoSpans with background commands', () => {
+  it('covers the time a background command was running, up to the next turn', async () => {
+    const session = new MemorySession()
+    const start = await session.append({
+      type: 'checkpoint',
+      id: 'a',
+      turnStart: true,
+      beforeTools: false,
+    })
+    await session.append({ type: 'checkpoint', id: 'b', beforeTools: true })
+    // The call that started the command is over; the command is not.
+    await session.append({ type: 'checkpoint', id: 'c', beforeTools: false, background: true })
+    await session.append({ type: 'checkpoint', id: 'd', beforeTools: true, background: true })
+    await session.append({ type: 'checkpoint', id: 'e', beforeTools: false, background: true })
+    const target = { id: 'a', seq: start.seq }
+    // Still running after the turn: up to now.
+    expect(undoSpans(session.events(), target)).toEqual([
+      { from: 'b', to: 'c' },
+      { from: 'c', to: 'd' },
+      { from: 'd', to: 'e' },
+      { from: 'e' },
+    ])
+
+    // It ended, and the checkpoint taken then keeps later changes out.
+    await session.append({ type: 'checkpoint', id: 'f', beforeTools: false })
+    await session.append({ type: 'checkpoint', id: 'g', turnStart: true, beforeTools: false })
+    expect(undoSpans(session.events(), target)).toEqual([
+      { from: 'b', to: 'c' },
+      { from: 'c', to: 'd' },
+      { from: 'd', to: 'e' },
+      { from: 'e', to: 'f' },
+    ])
+  })
+
+  it('gives what a command writes during a later turn to that turn', async () => {
+    const session = new MemorySession()
+    const first = await session.append({
+      type: 'checkpoint',
+      id: 'a',
+      turnStart: true,
+      beforeTools: false,
+    })
+    await session.append({ type: 'checkpoint', id: 'a', beforeTools: true })
+    await session.append({ type: 'checkpoint', id: 'a', beforeTools: false, background: true })
+    const second = await session.append({
+      type: 'checkpoint',
+      id: 'b',
+      turnStart: true,
+      beforeTools: false,
+      background: true,
+    })
+    expect(undoSpans(session.events(), { id: 'a', seq: first.seq })).toEqual([
+      { from: 'a', to: 'b' },
+    ])
+    // No tool call ran in the second turn, yet the command did.
+    expect(undoSpans(session.events(), { id: 'b', seq: second.seq })).toEqual([{ from: 'b' }])
+    await session.append({ type: 'checkpoint', id: 'c', beforeTools: false })
+    expect(undoSpans(session.events(), { id: 'b', seq: second.seq })).toEqual([
+      { from: 'b', to: 'c' },
+    ])
+  })
+
+  it('stops at an undo', async () => {
+    const session = new MemorySession()
+    const start = await session.append({
+      type: 'checkpoint',
+      id: 'a',
+      turnStart: true,
+      beforeTools: false,
+      background: true,
+    })
+    await session.append({ type: 'restore', checkpointSeq: start.seq, files: [] })
+    await session.append({ type: 'checkpoint', id: 'b', beforeTools: false })
+    expect(undoSpans(session.events(), { id: 'a', seq: start.seq })).toEqual([{ from: 'a' }])
+  })
+})
+
 describe('undoSpans for a turn logged before checkpoints said whether tool calls follow', () => {
   const tool = {
     type: 'message',

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp, currentTodos, TODO_NOTE_HEAD, type AppOptions } from './app.ts'
 import { loadConfig } from './core/config.ts'
+import type { Session } from './core/types.ts'
 import { startFakeServer, stream, type FakeServer } from './llm/testing.ts'
 import { ScriptedLLM, staticApprover, type ScriptedStep } from './testing/fakes.ts'
 
@@ -1609,6 +1610,101 @@ describe.skipIf(process.platform === 'win32')('background commands', () => {
     expect(await stoppedTicking(ticks)).toBe(true)
     await app.run(session, 'how is it going?')
     expect(toolResults(session).at(-1)).toContain('Stopped by the user')
+    await session.close()
+    await app.close()
+  })
+
+  const checkpoints = (session: Session) =>
+    session.events().flatMap((event) => (event.type === 'checkpoint' ? [event] : []))
+
+  it('undo takes back what a background command wrote after the turn, while it still runs', async () => {
+    const app = await createApp(
+      options([
+        bash('b1', 'bash', {
+          command: 'sleep 0.5; echo late > late.txt; sleep 60',
+          background: true,
+        }),
+        { text: 'started' },
+      ]),
+    )
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    expect(existsSync(join(project, 'late.txt'))).toBe(false)
+    await waitFor(() => existsSync(join(project, 'late.txt')))
+
+    expect(await app.undo(session)).toEqual({ files: ['late.txt'] })
+    expect(existsSync(join(project, 'late.txt'))).toBe(false)
+    expect(app.background()).toMatchObject([{ id: 'bg-1', state: 'running' }])
+    await session.close()
+    await app.close()
+  })
+
+  it('undo leaves alone what the user changed after the background command had ended', async () => {
+    const app = await createApp(
+      options([
+        bash('b1', 'bash', { command: 'sleep 0.5; echo late > late.txt', background: true }),
+        { text: 'started' },
+      ]),
+    )
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    expect(checkpoints(session).at(-1)).toMatchObject({ beforeTools: false, background: true })
+    await waitFor(() => app.background()[0]?.state === 'exited')
+    // The checkpoint that ends the command's span is in the log.
+    await waitFor(() => checkpoints(session).at(-1)?.background === undefined)
+    await writeFile(join(project, 'mine.txt'), 'by hand\n')
+
+    expect(await app.undo(session)).toEqual({ files: ['late.txt'] })
+    expect(existsSync(join(project, 'late.txt'))).toBe(false)
+    expect(await readFile(join(project, 'mine.txt'), 'utf8')).toBe('by hand\n')
+    await session.close()
+    await app.close()
+  })
+
+  it('what a background command writes during a later turn is undone with that turn', async () => {
+    const app = await createApp(
+      options([
+        bash('b1', 'bash', {
+          command: 'sleep 0.3; echo 1 > one.txt; sleep 1.2; echo 2 > two.txt; sleep 60',
+          background: true,
+        }),
+        { text: 'started' },
+        { text: 'nothing to do' },
+      ]),
+    )
+    const session = await app.newSession()
+    await app.run(session, 'go')
+    await waitFor(() => existsSync(join(project, 'one.txt')))
+    await app.run(session, 'wait')
+    expect(checkpoints(session).at(-1)).toMatchObject({ turnStart: true, background: true })
+    await waitFor(() => existsSync(join(project, 'two.txt')))
+
+    expect(await app.undo(session)).toEqual({ files: ['two.txt'] })
+    expect(existsSync(join(project, 'one.txt'))).toBe(true)
+    expect(await app.undo(session)).toEqual({ files: ['one.txt'] })
+    expect(existsSync(join(project, 'one.txt'))).toBe(false)
+    await session.close()
+    await app.close()
+  })
+
+  it('a command stopped with the interrupted turn leaves no open span behind', async () => {
+    const controller = new AbortController()
+    const app = await createApp(
+      options([
+        bash('b1', 'bash', { command: 'echo 1 > one.txt; sleep 60', background: true }),
+        bash('b2', 'bash', { command: 'sleep 30' }),
+      ]),
+    )
+    const session = await app.newSession()
+    const running = app.run(session, 'go', { signal: controller.signal })
+    await waitFor(() => existsSync(join(project, 'one.txt')))
+    controller.abort()
+    await running.catch(() => undefined)
+    expect(checkpoints(session).at(-1)).not.toHaveProperty('background')
+    await writeFile(join(project, 'mine.txt'), 'by hand\n')
+
+    expect(await app.undo(session)).toEqual({ files: ['one.txt'] })
+    expect(existsSync(join(project, 'mine.txt'))).toBe(true)
     await session.close()
     await app.close()
   })

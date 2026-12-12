@@ -394,6 +394,42 @@ export async function createApp(options: AppOptions): Promise<App> {
       )
     }
 
+    const backgroundRunning = (sessionId: string): boolean =>
+      bash.background
+        .status()
+        .some((each) => each.sessionId === sessionId && each.state === 'running')
+    // Sessions whose log may end in a checkpoint marked `background`, and those with a turn in progress.
+    const marked = new Map<string, Session>()
+    const inTurn = new Set<string>()
+    let closing: Promise<void> = Promise.resolve()
+    /**
+     * Once the last background command of a session has ended, a checkpoint ends the span undo
+     * takes back, so that later changes by the user are not counted as the command's. During a
+     * turn the loop's own checkpoints do that; this one would cut a span of running tool calls.
+     */
+    const closeBackgroundSpan = (session: Session): Promise<void> => {
+      closing = closing.then(async () => {
+        const id = session.meta.id
+        if (checkpointer === undefined || inTurn.has(id) || backgroundRunning(id)) return
+        marked.delete(id)
+        const last = session.events().findLast((event) => event.type === 'checkpoint')
+        if (last?.type !== 'checkpoint' || last.background !== true) return
+        // Like the loop's checkpoints, a convenience: e.g. the session may be closed by now.
+        try {
+          const saved = await checkpointer.save()
+          if (saved !== undefined) {
+            await session.append({ type: 'checkpoint', id: saved, beforeTools: false })
+          }
+        } catch {
+          // The span stays open: undo then also takes back what changed later, never less.
+        }
+      })
+      return closing
+    }
+    bash.background.onChange(() => {
+      for (const session of marked.values()) void closeBackgroundSpan(session)
+    })
+
     const turn = async (
       session: Session,
       input: string,
@@ -422,6 +458,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           compactor,
           limits: config.limits,
           ...(checkpointer !== undefined ? { checkpointer } : {}),
+          backgroundRunning,
         },
         session,
         [input, ...added].join('\n\n'),
@@ -495,6 +532,7 @@ export async function createApp(options: AppOptions): Promise<App> {
         if (target === undefined) return undefined
         // Restoring changes the workspace: refuse before that when another process owns the session.
         await session.claim()
+        await closing
         const before = await checkpointer.save()
         const files = await checkpointer.revert(undoSpans(session.events(), target))
         await answerUnansweredCalls(session)
@@ -531,11 +569,16 @@ export async function createApp(options: AppOptions): Promise<App> {
         }
         if (signal?.aborted === true) stopBackground()
         signal?.addEventListener('abort', stopBackground, { once: true })
+        inTurn.add(session.meta.id)
+        marked.set(session.meta.id, session)
         try {
+          await closing
           return await turn(session, input, runOptions, about)
         } finally {
           signal?.removeEventListener('abort', stopBackground)
           await stopping
+          inTurn.delete(session.meta.id)
+          await closeBackgroundSpan(session)
         }
       },
     }
