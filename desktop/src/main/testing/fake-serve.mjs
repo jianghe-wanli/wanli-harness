@@ -45,6 +45,7 @@ const info = () => ({
   permissionMode: option('--mode') ?? 'default',
   sandbox: { active: true, backend: 'fake', mode: 'workspace-write', network: false },
   mcp: [],
+  lsp: [{ name: 'ts', state: 'idle', extensions: ['.ts'], sandbox: 'sandboxed' }],
   background,
   pricing: { inputPerMillion: 0, cachedInputPerMillion: 0, outputPerMillion: 0, currency: 'USD' },
   checkpoints: false,
@@ -255,7 +256,7 @@ async function handle(method, params) {
     case 'session/compact':
       return { compacted: false }
     case 'status/get':
-      return { sandbox: info().sandbox, mcp: [], background, warnings: [] }
+      return { sandbox: info().sandbox, mcp: [], lsp: info().lsp, background, warnings: [] }
     case 'background/stop': {
       const found = background.find((job) => job.id === params?.id && job.state === 'running')
       if (found === undefined) return { stopped: false, background }
@@ -264,6 +265,12 @@ async function handle(method, params) {
       )
       changed()
       return { stopped: true, background }
+    }
+    case 'lsp/restart': {
+      const lsp = [{ name: 'ts', state: 'ready', extensions: ['.ts'], sandbox: 'sandboxed' }]
+      send({ method: 'lsp/changed', params: { lsp } })
+      send({ method: 'lsp/changed', params: { lsp: [{ name: 'ts', state: 'odd' }] } })
+      return { lsp, warnings: [] }
     }
     case 'memory/list':
     case 'memory/read':

@@ -8,6 +8,7 @@ import { createInteractiveApprover } from './approval.ts'
 import { EXIT_INTERRUPTED, EXIT_OK } from './headless.ts'
 import { LineReader } from './lines.ts'
 import { jobsCommand, jobsSummary } from './jobs.ts'
+import { lspStatusLines } from './lsp.ts'
 import { mcpStatusLines } from './mcp.ts'
 import {
   modeAfterPlan,
@@ -60,6 +61,7 @@ const COMMANDS_HELP = [
   '/todos         the todo list the model keeps for this session',
   '/status        model, directory, permission mode, sandbox, session, token use and cost',
   '/mcp           MCP servers: reconnect the failed ones, read the tool lists again, then show state and tools',
+  '/lsp           language servers: state and file endings (/lsp restart [name] stops and starts them again)',
   '/jobs          background commands the model started (/jobs stop <id> or /jobs stop all ends them)',
   '/memory        long-term memory: what is remembered (/memory show, add, edit, rm, clear change it)',
   '/export        write this session as Markdown to <WANLI_HOME>/exports/<session-id>.md',
@@ -622,6 +624,23 @@ export async function runInteractive(runtime: Runtime): Promise<number> {
         }
         for (const line of mcpStatusLines(app, style)) out.line(line)
         return false
+      case '/lsp': {
+        const [verb, name, ...rest] = arg.split(/\s+/).filter((word) => word !== '')
+        if (verb !== undefined && (verb !== 'restart' || rest.length > 0)) {
+          out.line('Usage: /lsp, /lsp restart [name]')
+          return false
+        }
+        if (verb === 'restart') {
+          if (name !== undefined && !app.lspStatus().some((server) => server.name === name)) {
+            out.line(`No language server ${visible(oneLine(name, 60))}; /lsp lists them.`)
+            return false
+          }
+          out.line(style.dim('  restarting language servers…'))
+          await app.restartLsp(name)
+        }
+        for (const line of lspStatusLines(app, style)) out.line(line)
+        return false
+      }
       case '/jobs':
         await jobsCommand(arg, app, style, (text) => out.line(text))
         return false

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import type { ServerInfo } from '../../../../../src/core/protocol.ts'
 import type { BackgroundCommandStatus } from '../../../../../src/core/types.ts'
 import type { Live } from '../app/store.ts'
 import { highlight, languageOf, type Token } from '../markdown/highlight.ts'
@@ -366,6 +367,78 @@ function McpRetry(props: { server: string }) {
   )
 }
 
+const LSP_STATE_TEXT = {
+  idle: '未启动 · 读写匹配的文件时启动',
+  starting: '启动中',
+  ready: '运行中',
+  failed: '启动失败',
+  disabled: '已停用',
+} as const
+
+/** Stops one language server and starts it again; a running turn goes on. */
+function LspRestart(props: { server: string; failed: boolean }) {
+  const store = useStore()
+  const [busy, setBusy] = useState(false)
+  return (
+    <button
+      type="button"
+      className="btn sm"
+      style={{ marginLeft: 8 }}
+      disabled={busy}
+      title="停止并重新启动这个语言服务器；会话和正在进行的回合不受影响"
+      onClick={() => {
+        setBusy(true)
+        void store.restartLsp(props.server).finally(() => setBusy(false))
+      }}
+    >
+      {busy ? '启动中…' : props.failed ? '重试' : '重启'}
+    </button>
+  )
+}
+
+function LspSection(props: { servers: ServerInfo['lsp'] }) {
+  const { servers } = props
+  return (
+    <div className="pane-card">
+      <div className="sec-t">语言服务器</div>
+      {servers.length === 0 && (
+        <div className="warns">
+          没有配置语言服务器。在用户级配置的 lsp.servers 里添加后，编辑文件时会把诊断反馈给模型。
+        </div>
+      )}
+      {servers.map((server) => (
+        <div className="srv" key={server.name} title={server.error ?? server.extensions.join(' ')}>
+          <i
+            className={
+              server.state === 'ready' ? 'dot' : server.state === 'failed' ? 'dot r' : 'dot a'
+            }
+          />
+          <span className="nm">{server.name}</span>
+          <span className="rt">
+            {LSP_STATE_TEXT[server.state]}
+            {server.state !== 'disabled' && server.sandbox === 'sandboxed' && ' · 沙箱内'}
+            {server.state !== 'disabled' && server.sandbox === 'unconfined' && ' · 不受沙箱限制'}
+          </span>
+          {(server.state === 'failed' || server.state === 'ready') && (
+            <LspRestart server={server.name} failed={server.state === 'failed'} />
+          )}
+        </div>
+      ))}
+      {servers.some((s) => s.state === 'failed' && s.error) && (
+        <div className="warns">
+          {servers
+            .filter((s) => s.state === 'failed' && s.error)
+            .map((s) => (
+              <div key={s.name}>
+                {s.name}：{s.error}
+              </div>
+            ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function UsageSection(props: { live: Live }) {
   const store = useStore()
   const app = useApp()
@@ -471,6 +544,7 @@ function UsageSection(props: { live: Live }) {
           </div>
         )}
       </div>
+      <LspSection servers={info.lsp} />
       <div className="pane-card">
         <div className="sec-t">运行环境</div>
         <div className="kv">

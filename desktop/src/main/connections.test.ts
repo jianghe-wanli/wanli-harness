@@ -262,6 +262,23 @@ describe('ConnectionManager', () => {
     ).rejects.toThrow()
   })
 
+  it('passes on the language servers and their changes, and drops a list it cannot check', async () => {
+    const connection = await manager.connect({ projectId: PROJECT })
+    expect(connection.info.lsp).toEqual([
+      { name: 'ts', state: 'idle', extensions: ['.ts'], sandbox: 'sandboxed' },
+    ])
+    expect(await manager.request(connection.id, 'lsp/restart', { server: 'ts' })).toMatchObject({
+      lsp: [{ name: 'ts', state: 'ready' }],
+    })
+    expect(
+      messages.flatMap((message) =>
+        message.kind === 'notification' && message.method === 'lsp/changed'
+          ? [message.params.lsp.map((server) => server.state)]
+          : [],
+      ),
+    ).toEqual([['ready']])
+  })
+
   it('drops a background list it cannot check', async () => {
     const connection = await manager.connect({ projectId: PROJECT })
     await manager.request(connection.id, 'turn/run', { input: 'bad background' })

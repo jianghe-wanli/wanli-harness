@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { Live } from '../app/store.ts'
 import { Markdown, type MarkdownActions } from '../markdown/Markdown.tsx'
 import { formatCost, formatDuration, formatSpan, formatTokens } from '../state/format.ts'
-import type { Item, ToolRow, TurnView } from '../state/view.ts'
+import { diagnosticsTotals, type Item, type ToolRow, type TurnView } from '../state/view.ts'
 import { useStore } from './context.tsx'
 import { Icon, type IconName } from './icons.tsx'
 
@@ -45,6 +45,7 @@ function Row(props: { row: ToolRow; nested?: boolean }) {
       </div>
     )
   }
+  const problems = row.diagnostics ? diagnosticsTotals(row.diagnostics) : undefined
   const right =
     row.approval !== undefined &&
     !(row.kind === 'bash' && row.approval === 'approved' && row.durationMs !== undefined)
@@ -70,6 +71,24 @@ function Row(props: { row: ToolRow; nested?: boolean }) {
           <span className={row.tone === 'bad' ? 'bad stt' : 'ok stt'}>{row.summary}</span>
         )}
         {row.state === 'running' && <i className="spin" />}
+        {problems && (problems.errors > 0 || problems.warnings > 0) && (
+          <span
+            className={problems.errors > 0 ? 'bad stt' : 'stt'}
+            title="语言服务器对这个文件的诊断，展开查看"
+          >
+            {[
+              problems.errors > 0 ? `${problems.errors} 个错误` : '',
+              problems.warnings > 0 ? `${problems.warnings} 个警告` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+        )}
+        {problems?.unavailable && (
+          <span className="stt" title="语言服务器没有及时给出诊断，展开查看原因">
+            诊断不可用
+          </span>
+        )}
         {right && <span className={right.cls}>{right.text}</span>}
       </button>
       {open && (
@@ -78,6 +97,32 @@ function Row(props: { row: ToolRow; nested?: boolean }) {
           <div>{row.args || '（无）'}</div>
           <div className="cap">输出</div>
           {row.output === undefined ? '（还没有输出）' : clip(row.output) || '（空）'}
+          {row.diagnostics?.map((run, i) => (
+            <div key={i} className="diag">
+              <div className="cap">
+                诊断 · {run.server} · {run.file}
+              </div>
+              {run.outcome !== 'ok' ? (
+                <div>
+                  未取得诊断：{run.reason ?? (run.outcome === 'timeout' ? '超时' : '不可用')}
+                </div>
+              ) : run.shown.length === 0 ? (
+                <div>没有问题。</div>
+              ) : (
+                <>
+                  {run.shown.map((d, j) => (
+                    <div key={j} className={d.severity === 'error' ? 'bad' : undefined}>
+                      {d.severity === 'error' ? '错误' : '警告'} {d.line}:{d.column}
+                      {d.code !== undefined ? ` ${d.code}` : ''}：{d.message}
+                    </div>
+                  ))}
+                  {run.errors + run.warnings > run.shown.length && (
+                    <div>…另有 {run.errors + run.warnings - run.shown.length} 条未显示</div>
+                  )}
+                </>
+              )}
+            </div>
+          ))}
         </div>
       )}
     </>

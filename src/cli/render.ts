@@ -1,6 +1,7 @@
 import { todosOfCall } from '../app.ts'
 import type { AgentEvent, ToolCall, ToolResult, TurnEndReason } from '../core/types.ts'
 import { summarizeRequest } from './approval.ts'
+import { diagnosticsLines, diagnosticsNote } from './lsp.ts'
 import { createMarkdownStream } from './markdown.ts'
 import type { Printer } from './printer.ts'
 import { formatDuration, oneLine, sanitize, type Style } from './style.ts'
@@ -43,7 +44,7 @@ export function toolLine(
   const argument = keyArgument(call)
   const head = `${mark} ${style.bold(oneLine(call.name, 40))}${argument === '' ? '' : ` ${argument}`}`
   const time = style.dim(`(${formatDuration(durationMs)})`)
-  if (!failed) return `${head} ${time}`
+  if (!failed) return `${head} ${time}${diagnosticsNote(result, style)}`
   return `${head} ${time} ${style.red(`error: ${oneLine(result.content, 160)}`)}`
 }
 
@@ -339,6 +340,7 @@ export function createRenderer(options: RendererOptions): Renderer {
         }
         subagentSteps.delete(`1:${event.call.id}`)
         out.line(toolLine(event.call, event.result, event.durationMs, style))
+        for (const line of diagnosticsLines(event.result, style)) out.line(line)
         if (showText && event.result.isError !== true) {
           const todos = todosOfCall(event.call)
           if (todos !== undefined) for (const line of todoLines(todos, style)) out.line(line)

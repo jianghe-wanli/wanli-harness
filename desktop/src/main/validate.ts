@@ -1,6 +1,10 @@
 import type { ClientMethod, ClientMethods } from '../../../src/core/protocol.ts'
 import type { PermissionMode, PricingConfig } from '../../../src/core/config.ts'
-import type { ApprovalAnswer, BackgroundCommandStatus } from '../../../src/core/types.ts'
+import type {
+  ApprovalAnswer,
+  BackgroundCommandStatus,
+  LspServerStatus,
+} from '../../../src/core/types.ts'
 import type {
   MemoryMethod,
   PricingHome,
@@ -29,6 +33,9 @@ const MAX_KEY_CHARS = 4096
 const MAX_SERVER_NAME_CHARS = 200
 const BACKGROUND_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const MAX_BACKGROUND_COMMANDS = 256
+const MAX_LSP_SERVERS = 64
+const MAX_LSP_EXTENSIONS = 64
+const MAX_LSP_ERROR_CHARS = 2000
 const MAX_BACKGROUND_COMMAND_CHARS = 2000
 const MAX_MEMORY_CHARS = 256 * 1024
 const TOPIC_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -223,6 +230,15 @@ export function checkRequest(
       }
       return { method, params: { server } }
     }
+    case 'lsp/restart': {
+      onlyKeys(raw, ['server'], 'parameters')
+      const { server } = raw
+      if (server === undefined) return { method, params: {} }
+      if (typeof server !== 'string' || server === '' || server.length > MAX_SERVER_NAME_CHARS) {
+        throw invalid('parameters')
+      }
+      return { method, params: { server } }
+    }
     case 'background/stop':
       onlyKeys(raw, ['id'], 'parameters')
       if (typeof raw.id !== 'string' || !BACKGROUND_ID.test(raw.id)) throw invalid('parameters')
@@ -393,6 +409,35 @@ export function checkBackground(value: unknown): BackgroundCommandStatus[] | und
       ...(typeof exitCode === 'number' ? { exitCode } : {}),
       ...(typeof signal === 'string' ? { signal } : {}),
       ...(by !== undefined ? { stoppedBy: by } : {}),
+    })
+  }
+  return list
+}
+
+const LSP_STATES = ['idle', 'starting', 'ready', 'failed', 'disabled'] as const
+
+/** The list of an `lsp/changed` notification, rebuilt from checked fields, or `undefined` when it is not one. */
+export function checkLsp(value: unknown): LspServerStatus[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_LSP_SERVERS) return undefined
+  const list: LspServerStatus[] = []
+  for (const raw of value) {
+    if (!isRecord(raw)) return undefined
+    const { name, state, extensions, error, sandbox } = raw
+    if (typeof name !== 'string' || name === '' || name.length > MAX_SERVER_NAME_CHARS) {
+      return undefined
+    }
+    const known = LSP_STATES.find((each) => each === state)
+    if (known === undefined) return undefined
+    if (!Array.isArray(extensions) || extensions.some((each) => typeof each !== 'string')) {
+      return undefined
+    }
+    if (sandbox !== 'sandboxed' && sandbox !== 'unconfined') return undefined
+    list.push({
+      name,
+      state: known,
+      extensions: extensions.slice(0, MAX_LSP_EXTENSIONS).map((each) => String(each).slice(0, 32)),
+      ...(typeof error === 'string' ? { error: error.slice(0, MAX_LSP_ERROR_CHARS) } : {}),
+      sandbox,
     })
   }
   return list
