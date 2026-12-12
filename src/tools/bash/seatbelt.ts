@@ -28,7 +28,8 @@ import {
   HIDDEN_HOME_PATHS,
   cacheEnv,
   entryKind,
-  gitTargets,
+  gitScan,
+  unscannedReason,
   type HiddenPath,
   type SandboxLayout,
 } from './sandbox.ts'
@@ -209,7 +210,12 @@ export function buildSeatbeltProfile(
       if (isDirectory(real) && !writable.includes(real)) writable.push(real)
     }
 
-    const targets = [join(projectRoot, '.wanli'), home, ...gitTargets(projectRoot)]
+    const scan = gitScan(projectRoot)
+    const { unscanned } = scan
+    if (unscanned !== undefined && writable.some((root) => isInside(unscanned, root))) {
+      return { ok: false, reason: unscannedReason(unscanned) }
+    }
+    const targets = [join(projectRoot, '.wanli'), home, ...scan.targets]
     for (const target of targets) {
       const inside = writable.find((root) => isInside(root, canonical(target)))
       if (inside !== undefined) {

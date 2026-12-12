@@ -416,6 +416,53 @@ describe.runIf(macos)('seatbelt sandbox: workspace-write', () => {
     }
   })
 
+  it('keeps the submodules below a directory that a command gave a HEAD read-only', async () => {
+    const root = tempDir()
+    const group = join(root, '.git', 'modules', 'group')
+    const subs = [join(root, '.git'), join(group, 'a'), join(group, 'b')]
+    for (const dir of subs) {
+      mkdirSync(join(dir, 'hooks'), { recursive: true })
+      writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/main\n')
+      writeFileSync(join(dir, 'config'), '[core]\n')
+    }
+    const tool = createBashTool(baseOptions(root, { sandbox: workspaceWrite }))
+    const planted = await run(tool, root, {
+      command:
+        'echo "ref: refs/heads/main" > .git/modules/group/HEAD; echo "[core]" > .git/modules/group/config; echo "plant=$?"',
+    })
+    expect(planted.content).toContain('plant=0')
+    const result = await run(tool, root, {
+      command:
+        'echo evil > .git/modules/group/a/hooks/pre-commit; echo "hook=$?"; echo evil >> .git/modules/group/b/config; echo "config=$?"; echo ok > .git/modules/group/a/index; echo "index=$?"',
+    })
+    expect(result.content).toContain('hook=1')
+    expect(result.content).toContain('config=1')
+    expect(result.content).toContain('index=0')
+    expect(existsSync(join(group, 'a', 'hooks', 'pre-commit'))).toBe(false)
+    expect(readFileSync(join(group, 'b', 'config'), 'utf8')).toBe('[core]\n')
+  })
+
+  it('refuses a writable project whose submodules cannot all be found, and runs with it read-only', async () => {
+    const root = tempDir()
+    mkdirSync(join(root, '.git', 'hooks'), { recursive: true })
+    writeFileSync(join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    for (let i = 0; i < 2000; i++) {
+      mkdirSync(join(root, '.git', 'modules', 'group', `d${i}`), { recursive: true })
+    }
+    const writable = createBashTool(baseOptions(root, { sandbox: workspaceWrite }))
+    const refused = await run(writable, root, { command: 'echo ran > ran.txt' })
+    expect(refused.isError).toBe(true)
+    expect(refused.content).toContain('cannot all be kept read-only')
+    expect(existsSync(join(root, 'ran.txt'))).toBe(false)
+
+    const readOnly = createBashTool(
+      baseOptions(root, { sandbox: { ...workspaceWrite, mode: 'read-only' } }),
+    )
+    const result = await run(readOnly, root, { command: 'echo ran' })
+    expect(result.isError).toBeFalsy()
+    expect(result.content).toContain('ran')
+  })
+
   it('refuses a git config that leads outside the project, and runs with it when the project is read-only', async () => {
     const root = tempDir()
     const elsewhere = outsideDir()

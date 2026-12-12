@@ -1,5 +1,13 @@
 import { execFile } from 'node:child_process'
-import { accessSync, constants, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  type Dirent,
+  lstatSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs'
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { SandboxConfig } from '../../core/config.ts'
 import { errorMessage } from '../../core/errors.ts'
@@ -208,7 +216,12 @@ export function buildBwrapArgs(
     }
     for (const root of writable) mounts.push({ path: root, rank: 0, kind: 'bind' })
 
-    const targets = [join(projectRoot, '.wanli'), resolve(layout.home), ...gitTargets(projectRoot)]
+    const scan = gitScan(projectRoot)
+    const { unscanned } = scan
+    if (unscanned !== undefined && writable.some((root) => isInside(unscanned, root))) {
+      return { ok: false, reason: unscannedReason(unscanned) }
+    }
+    const targets = [join(projectRoot, '.wanli'), resolve(layout.home), ...scan.targets]
     for (const target of targets) {
       // A deeper writable mount would win over the read-only carve-out above it.
       const inside = writable.find((root) => isInside(root, resolveExisting(target)))
@@ -374,11 +387,24 @@ export function buildBwrapArgs(
     if (entry.kind !== 'directory') continue
     // Not a name bubblewrap recreates as the way down to something shown below.
     const witness = listDir(entry.path)
-      .map((name) => join(entry.path, name))
+      .map((inner) => join(entry.path, inner.name))
       .find((inner) => !mounts.some((mount) => isInside(mount.path, inner)))
     if (witness !== undefined) entry.witness = witness
   }
   return { ok: true, args, hidden }
+}
+
+/** What the sandbox keeps read-only in the project's git directory. */
+export interface GitScan {
+  /** The paths to hold. A symbolic link among them cannot be held, so the backends refuse it where commands can write. */
+  targets: string[]
+  /** Set when the search stopped at its limits: the directory whose git directories are not all known. */
+  unscanned?: string
+}
+
+/** Why a sandbox is refused when `scan.unscanned` lies where commands can write. */
+export function unscannedReason(unscanned: string): string {
+  return `${unscanned} holds more directories than the sandbox looks through (${MAX_VISITED}) or more git directories than it holds (${MAX_GIT_DIRS}), so the git hooks and configs of the submodules cannot all be kept read-only. Tell the user: the sandbox cannot run commands in this project while it is writable.`
 }
 
 /**
@@ -387,15 +413,15 @@ export function buildBwrapArgs(
  * config. Commits, branches and the index stay writable. A `.git` file
  * (worktree or submodule) is kept as it is so it cannot be pointed elsewhere.
  * A symbolic link on the way to them is listed itself: what it leads to cannot
- * be held, so the backends refuse it where commands can write.
+ * be held.
  */
-export function gitTargets(projectRoot: string): string[] {
+export function gitScan(projectRoot: string): GitScan {
   const git = join(projectRoot, '.git')
   const kind = entryKind(git)
-  if (kind === 'file' || isLink(git)) return [git]
-  if (kind !== 'directory') return []
-  const { dirs, links } = gitDirs(git)
-  return [
+  if (kind === 'file' || isLink(git)) return { targets: [git] }
+  if (kind !== 'directory') return { targets: [] }
+  const { dirs, links, complete } = gitDirs(git)
+  const targets = [
     ...dirs.flatMap((dir) => {
       const config = join(dir, 'config')
       // A missing config is left alone: covering it would put a directory where git expects a file.
@@ -404,22 +430,35 @@ export function gitTargets(projectRoot: string): string[] {
     }),
     ...links,
   ]
+  return complete ? { targets } : { targets, unscanned: join(git, 'modules') }
 }
 
 const MAX_GIT_DIRS = 200
 const MAX_VISITED = 2000
 
+/** As many directories as git's object store has at most: 256 for loose objects, `pack` and `info`. */
+const MAX_OBJECT_DIRS = 258
+const OBJECT_DIR = /^([0-9a-f]{2}|pack|info)$/
+
 /**
  * `git` and the git directories of its submodules, which live below `modules/` under their (possibly nested) names,
  * and the links found where those are looked for.
+ *
+ * Every directory below `modules/` is looked at, also below a git directory: what marks one (`HEAD`, `config`) is a
+ * file a command can put into the directory above real submodules, and must not end the search there. A command can
+ * take the `HEAD` of a git directory away but not its `config`, which is held, so either marks one.
+ * `complete` is false when the limits ended the search.
  */
-function gitDirs(git: string): { dirs: string[]; links: string[] } {
+function gitDirs(git: string): { dirs: string[]; links: string[]; complete: boolean } {
   const dirs = [git]
   const links: string[] = []
-  const pending = [join(git, 'modules')]
+  // `refs`: below the `refs` or `logs` of a git directory, where git keeps a `HEAD` per remote.
+  const pending = [{ path: join(git, 'modules'), refs: false }]
   let visited = 0
-  while (pending.length > 0 && dirs.length < MAX_GIT_DIRS && visited < MAX_VISITED) {
-    const dir = pending.pop() as string
+  while (pending.length > 0) {
+    if (dirs.length >= MAX_GIT_DIRS || visited >= MAX_VISITED)
+      return { dirs, links, complete: false }
+    const { path: dir, refs } = pending.pop() as { path: string; refs: boolean }
     visited += 1
     if (isLink(dir)) {
       // Not followed, not even to see what it leads to: it may point at another machine.
@@ -427,16 +466,39 @@ function gitDirs(git: string): { dirs: string[]; links: string[] } {
       continue
     }
     if (entryKind(dir) !== 'directory') continue
-    const head = join(dir, 'HEAD')
+    const names = listDir(dir)
+    const marks = (name: string): boolean =>
+      names.some((entry) => entry.name === name && (entry.isFile() || entry.isSymbolicLink()))
     // Git also takes a HEAD that is a link to the branch (core.preferSymlinkRefs).
-    if (entryKind(head) === 'file' || isLink(head)) {
-      dirs.push(dir)
-      pending.push(join(dir, 'modules'))
-      continue
+    const isGitDir = marks('config') || (!refs && marks('HEAD'))
+    if (isGitDir) dirs.push(dir)
+    for (const entry of names) {
+      const path = join(dir, entry.name)
+      if (entry.name === 'HEAD' || entry.name === 'config') {
+        if (entry.isDirectory()) pending.push({ path, refs })
+        continue
+      }
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      if (isGitDir && entry.name === 'hooks') continue
+      if (isGitDir && entry.name === 'objects' && isObjectStore(path)) continue
+      const below = refs || (isGitDir && (entry.name === 'refs' || entry.name === 'logs'))
+      pending.push({ path, refs: below })
     }
-    for (const name of listDir(dir)) pending.push(join(dir, name))
   }
-  return { dirs, links }
+  return { dirs, links, complete: true }
+}
+
+/** Whether `dir` has the shape of git's object store all the way down, so that no git directory can lie in it. */
+function isObjectStore(dir: string): boolean {
+  if (isLink(dir)) return false
+  const fans = listDir(dir).filter((entry) => !entry.isFile())
+  if (fans.length > MAX_OBJECT_DIRS) return false
+  return fans.every(
+    (fan) =>
+      fan.isDirectory() &&
+      OBJECT_DIR.test(fan.name) &&
+      listDir(join(dir, fan.name)).every((entry) => entry.isFile()),
+  )
 }
 
 function isLink(path: string): boolean {
@@ -447,9 +509,9 @@ function isLink(path: string): boolean {
   }
 }
 
-function listDir(dir: string): string[] {
+function listDir(dir: string): Dirent[] {
   try {
-    return readdirSync(dir)
+    return readdirSync(dir, { withFileTypes: true })
   } catch {
     return []
   }
