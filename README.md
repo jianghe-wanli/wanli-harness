@@ -4,13 +4,13 @@
 
 - 线性 agent loop，6 个工具：`read` `write` `edit` `grep` `glob` `bash`
 - JSONL 追加式会话日志，可恢复、可分叉，自动压缩
-- allow/ask/deny 规则文件 + 不可绕过的硬性底线，bash 在 Linux 上走 bubblewrap 沙箱
+- allow/ask/deny 规则文件 + 不可绕过的硬性底线，bash 在 Linux 上走 bubblewrap 沙箱，在 macOS 上走 Seatbelt 沙箱
 - 分层 `AGENTS.md` + `SKILL.md`
 - OpenAI 兼容接口（默认 DeepSeek）
 
 ## 使用
 
-需要 Linux、Node ≥ 22.18，以及 `bubblewrap` 和 `ripgrep`（`sudo apt-get install -y bubblewrap ripgrep`）。
+需要 Linux 或 macOS、Node ≥ 22.18。Linux 上还要 `bubblewrap` 和 `ripgrep`（`sudo apt-get install -y bubblewrap ripgrep`）；macOS 用系统自带的 `sandbox-exec`，`ripgrep` 可选（`brew install ripgrep`）。
 
 ```sh
 npm install

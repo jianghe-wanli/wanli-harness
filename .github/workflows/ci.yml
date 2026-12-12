@@ -40,6 +40,22 @@ jobs:
       - run: npm run check
       - run: npm run build
 
+  # The Seatbelt sandbox of macOS against the real sandbox-exec: the bash tool, stdio MCP servers
+  # and the app wiring. A runner that cannot start a sandbox fails here; nothing is skipped.
+  # No artifacts are uploaded.
+  check-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run src/tools/bash src/mcp src/app.test.ts
+
   # The opt-in native Windows sandbox against a real Microsoft MXC process container. Only this
   # runner image has one (windows-latest answers "PSEC is not enabled"), and the SDK needs
   # Node 24.21 or later. A host that cannot start a container fails here; nothing is skipped.

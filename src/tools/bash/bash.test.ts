@@ -357,23 +357,27 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
     await expectRefused({ bwrapPath: fakeBwrap(keeping) }, /capabilities are kept.*CapPrm/s)
   })
 
-  it('refuses every call when a kernel setting is left writable in the sandbox', async () => {
-    // What root gets from bubblewrap alone: no capability, and /proc/sys not covered.
-    const status = 'CapPrm:\\t0000000000000000\\nCapEff:\\t0000000000000000\\n'
-    const mounts = '705 673 0:49 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\\n'
-    const writable = [
-      'while [ "$1" != "--" ]; do shift; done; shift',
-      `printf '${status}' > "$0.status"`,
-      `printf '${mounts}' > "$0.mounts"`,
-      'script=$(printf "%s" "$3" | sed "s|/proc/self/status|$0.status|; s|/proc/self/mountinfo|$0.mounts|")',
-      'shift 3',
-      'exec bash -c "$script" "$@"',
-    ].join('\n')
-    await expectRefused(
-      { bwrapPath: fakeBwrap(writable) },
-      /kernel settings can be changed.*\/proc\/sys is not mounted read-only/s,
-    )
-  })
+  // The stand-ins for bubblewrap below answer a check that reads Linux's /proc.
+  it.runIf(process.platform === 'linux')(
+    'refuses every call when a kernel setting is left writable in the sandbox',
+    async () => {
+      // What root gets from bubblewrap alone: no capability, and /proc/sys not covered.
+      const status = 'CapPrm:\\t0000000000000000\\nCapEff:\\t0000000000000000\\n'
+      const mounts = '705 673 0:49 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\\n'
+      const writable = [
+        'while [ "$1" != "--" ]; do shift; done; shift',
+        `printf '${status}' > "$0.status"`,
+        `printf '${mounts}' > "$0.mounts"`,
+        'script=$(printf "%s" "$3" | sed "s|/proc/self/status|$0.status|; s|/proc/self/mountinfo|$0.mounts|")',
+        'shift 3',
+        'exec bash -c "$script" "$@"',
+      ].join('\n')
+      await expectRefused(
+        { bwrapPath: fakeBwrap(writable) },
+        /kernel settings can be changed.*\/proc\/sys is not mounted read-only/s,
+      )
+    },
+  )
 
   it('refuses every call when the capabilities of the sandboxed command cannot be read', async () => {
     const silent = [
@@ -388,7 +392,7 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
   })
 
   it('refuses every call on a platform without bubblewrap', async () => {
-    await expectRefused({ platform: 'darwin', bwrapPath: fakeBwrap(passthrough) }, /needs Linux/)
+    await expectRefused({ platform: 'freebsd', bwrapPath: fakeBwrap(passthrough) }, /needs Linux/)
   })
 
   it('refuses in read-only mode too', async () => {
@@ -470,18 +474,21 @@ describe('sandbox fails closed (no bubblewrap needed)', () => {
   })
 
   // On a WSL host a bubblewrap that confines nothing is, rightly, never accepted.
-  it.skipIf(detectWsl() !== undefined)('recovers once the sandbox becomes available', async () => {
-    const root = tempDir()
-    const bwrapPath = fakeBwrap('echo "bwrap: no" >&2; exit 1')
-    const tool = createBashTool(
-      baseOptions(root, { sandbox: { ...sandbox }, platform: 'linux', bwrapPath }),
-    )
-    expect((await run(tool, root, { command: 'echo ran' })).isError).toBe(true)
-    writeFileSync(bwrapPath, `#!/bin/sh\n${passthrough}\n`)
-    const result = await run(tool, root, { command: 'echo ran' })
-    expect(result.isError).toBeUndefined()
-    expect(result.content).toContain('ran')
-  })
+  it.skipIf(detectWsl() !== undefined || process.platform !== 'linux')(
+    'recovers once the sandbox becomes available',
+    async () => {
+      const root = tempDir()
+      const bwrapPath = fakeBwrap('echo "bwrap: no" >&2; exit 1')
+      const tool = createBashTool(
+        baseOptions(root, { sandbox: { ...sandbox }, platform: 'linux', bwrapPath }),
+      )
+      expect((await run(tool, root, { command: 'echo ran' })).isError).toBe(true)
+      writeFileSync(bwrapPath, `#!/bin/sh\n${passthrough}\n`)
+      const result = await run(tool, root, { command: 'echo ran' })
+      expect(result.isError).toBeUndefined()
+      expect(result.content).toContain('ran')
+    },
+  )
 
   it('reports the sandbox as inactive, without probing, when the mode is off', async () => {
     const options = baseOptions(tempDir(), { bwrapPath: join(tempDir(), 'no-bwrap-here') })

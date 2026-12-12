@@ -356,6 +356,8 @@ describe('start-up', () => {
 const bwrapWorks =
   process.platform === 'linux' &&
   spawnSync('bwrap', ['--ro-bind', '/', '/', 'true'], { stdio: 'ignore' }).status === 0
+// macOS always has its sandbox: Seatbelt comes with the system.
+const sandboxWorks = bwrapWorks || process.platform === 'darwin'
 
 describe('an MCP server that is not marked as trusted', () => {
   const page = [
@@ -385,7 +387,7 @@ describe('an MCP server that is not marked as trusted', () => {
     return pidFile
   }
 
-  it.runIf(bwrapWorks)(
+  it.runIf(sandboxWorks)(
     'runs in the sandbox, also after a reconnect and with the sandbox of bash turned off',
     async () => {
       const pidFile = await configure()
@@ -422,7 +424,7 @@ describe('an MCP server that is not marked as trusted', () => {
     },
   )
 
-  it.skipIf(bwrapWorks)('is not started where there is no sandbox to run it in', async () => {
+  it.skipIf(sandboxWorks)('is not started where there is no sandbox to run it in', async () => {
     const pidFile = await configure()
     const app = await createApp(options([]))
 

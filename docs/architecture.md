@@ -180,7 +180,7 @@ Gemini（`gemini.ts`）：
 - 输出：stdout 和 stderr 按到达顺序合并，报告退出码；超过 `bash.maxOutputChars` 时保留头尾并把完整输出写入临时文件，在结果里给出路径。
 - 超时和中止信号都要杀掉整个进程组（先 SIGTERM 后 SIGKILL），不留孤儿进程。
 - `permissions()` 返回一条 `{ kind: 'exec', command, cwd }`。
-- 沙箱（Linux，bubblewrap）：
+- 沙箱（Linux，bubblewrap；macOS 用 Seatbelt，保证相同、差别见「tools/bash（macOS：Seatbelt 后端，#34）」）：
   - `workspace-write`：文件系统只读挂载，只有 `projectRoot`、`sandbox.writableRoots` 和私有 `/tmp` 可写；`<projectRoot>/.wanli` 保持只读；harness 的 `home` 目录不可写；`<projectRoot>/.git/hooks` 和 `<projectRoot>/.git/config` 只读（它们会让 git 之后在沙箱外执行命令，且不出现在 diff 里），提交、分支、暂存区仍可写。
   - git 的限制（在真实 bubblewrap 里实测，git 2.56）：`git add`、`git commit`、`git branch`、`git checkout`、`git tag`、`git merge`、`git rebase`、`git reset`、`git worktree add`、`git gc`、不带 `-u` 的 `git push`、在项目里 `git clone` 出新仓库都正常。要改写 `.git/config` 的命令分两种：`git config <键> <值>`、`git config --unset`、`git remote add`、在已有仓库里再次 `git init`、`git lfs install --local` 直接失败，报 `error: could not write config file .git/config: Device or resource busy`（git 把锁文件改名覆盖只读挂载的 `config` 时被拒）；`git branch --set-upstream-to`（`-u`）、`git checkout --track`、`git push -u` 打印同一条报错后继续并以 0 退出（推送本身成功，甚至照常打印 `branch … set up to track …`），但上游分支没有记下来。这是有意的保护，没有开关。工具描述里写明了这一点；输出里出现这条报错时（无论退出码）追加一行说明，告诉模型这是沙箱保护、不要重试或绕过、请用户自己在沙箱外执行。
   - 读范围：除下面几项外，主机文件系统只读可见。
@@ -505,7 +505,7 @@ Gemini（`gemini.ts`）：
 
 - 把 bubblewrap 相关代码整理到一个 `SandboxBackend` 接口之后（探测、为一次命令生成启动参数、名字），`createBashTool` 和 `sandboxStatus` 只通过接口使用它。对外行为、导出的工厂签名、错误措辞都不变。后端由平台决定，不加配置项。
 - WSL2：在 WSL 里（`/proc/sys/fs/binfmt_misc/WSLInterop*` 存在或内核版本串含 `microsoft`），沙箱内的命令不得能启动 Windows 程序（`cmd.exe`、`powershell.exe` 经 binfmt 互操作会在沙箱外以用户身份运行）。无论 `sandbox.network` 取何值都要挡住：去掉 `WSL_INTEROP` 等互操作环境变量，遮住 `/run/WSL` 和互操作用的套接字，并在探测时实际验证挡住了；验证不了就让探测失败（fail closed）；`/run/WSL` 存在而项目之外找不到可以试着启动的 Windows 程序（比如没有挂载 Windows 盘）也算验证不了。`/mnt/<盘符>` 下的项目要能正常读写。启动时“Windows 程序启动不了”的检查在不遮盘的挂载布局下进行（其余挂载相同）：盘被遮住后候选程序本身就不存在，那样检查会什么都没试就通过。
-- 非 Linux 平台的探测失败信息要说明：Windows 上请通过桌面应用或在 WSL2 里运行。
+- Linux 和 macOS 之外的平台的探测失败信息要说明：Windows 上请通过桌面应用或在 WSL2 里运行。
 
 ### tools/bash（后台命令，#124）
 
@@ -518,6 +518,25 @@ Gemini（`gemini.ts`）：
 - **上限**：同时运行 8 个；已结束的保留 16 个供读取；每个命令未读输出在内存里最多 256 000 字符（超出丢中间并说明丢了多少），单次读取不超过 `bash.maxOutputChars`；日志文件不超过前台溢出文件的上限（64 MiB），超出后不再写并说明。
 - **生命周期**：回合被中止（Ctrl-C、`turn/abort`）时结束该会话的后台命令；`app.close()` 结束全部（CLI 的 `/new`、`/resume`、切换权限模式、退出；桌面端关闭或重连会话）。回合正常结束不影响它们。harness 进程退出时还有一个 `exit` 钩子杀掉残留的进程组。不随会话恢复。
 - **网络**：每次 bash 调用有自己的网络命名空间，后台命令也是：之后的前台命令连不到后台命令监听的端口（`sandbox.network: true` 或没有沙箱时可以）。域名白名单代理在命令存活期间保留，结束时关闭。
+
+### tools/bash（macOS：Seatbelt 后端，#34）
+
+macOS 上 `selectSandboxBackend('darwin')` 返回 `createSeatbeltBackend()`（`src/tools/bash/seatbelt.ts`，后端名 `seatbelt`）：命令经系统自带的 `/usr/bin/sandbox-exec -p <profile> -D P0=… -- <命令>` 启动。固定用这个绝对路径，不查 `PATH`。bash 工具、后台命令和 stdio MCP 服务器走同一个后端，配置项和 Linux 完全一样，没有新增配置。
+
+- **profile**（`buildSeatbeltProfile`）每条命令现生成，`(deny default)` 起头，只放开进程创建、对同一沙箱内进程的信号和查询、`sysctl-read`、POSIX 信号量和下面列的文件、网络规则。不放开 `mach-lookup`：钥匙串、剪贴板、`open`、`launchctl`、`osascript` 都用不了。所有路径都作为 `-D` 参数传入、在 profile 里用 `(param "P0")` 引用，项目里的名字不会被当成 profile 文本；路径先解析符号链接和大小写（Seatbelt 按解析后的路径匹配，`/System/Volumes/Data/…` 这样的别名、硬链接、大小写不同的写法都实测挡住）。
+- **读**：整个文件系统可读，除了 harness `home`（`skills` 除外）、用户主目录下的凭据路径（`HIDDEN_HOME_PATHS`，和 Linux 同一份）、以及共享的临时目录（`/tmp`、`/var/tmp`、本用户的 `$TMPDIR` 所在目录）。项目、工作目录、`sandbox.readableRoots`、可写根位于这些目录之下时仍然可见；更深的路径优先。被藏的路径读、列目录都返回 `Operation not permitted`（Linux 上是空目录）。
+- **写**：`workspace-write` 下只有 `projectRoot`、`sandbox.writableRoots`（不存在的忽略）和本次命令的 `$TMPDIR` 可写；`read-only` 下只有 `$TMPDIR`。`<projectRoot>/.wanli`、harness `home`、`.git/hooks`、`.git/config`（含子模块的 git 目录）在可写根里保持只读，不存在时也不能被创建；可写根里被藏的凭据路径同样不可写。Seatbelt 按路径匹配，所以受保护路径上面的每一级目录（直到可写根）都不许被改名或删除：否则挪走之后里面的东西就不受保护了。可写根落在受保护路径里面、或受保护路径是可写根里的符号链接时拒绝执行（和 Linux 一样）。写被拒绝的报错是 `Operation not permitted`，结果里同样附上“可能是沙箱限制”的提示和 git 配置只读的说明。
+- **临时目录**：每条命令有自己的目录（宿主 `$TMPDIR` 下的 `wanli-sbx-*`，0700），作为 `TMPDIR` 传给命令，命令结束（含超时、后台命令停止、MCP 服务器退出）时删除。`/tmp` 本身**不可写也不可读**：macOS 没有挂载命名空间，做不出私有 `/tmp`，放开它就等于让命令读写别的程序留下的文件。工具描述告诉模型用 `$TMPDIR` 或 `mktemp`。npm 缓存默认指向 `$TMPDIR/.npm`。
+- **网络**：`sandbox.network: false` 时 profile 里没有任何网络规则：对外连接、`localhost`、监听端口、DNS（`mDNSResponder` 的套接字）、宿主上的 Unix 套接字都被拒绝。`sandbox.network: true` 时放开全部网络。白名单模式（`network: false` 且 `allowedDomains` 非空）复用同一个出口代理（`openEgressSession`）：macOS 没有网络命名空间，所以 harness 在 `127.0.0.1` 的随机端口上开一个只转发到代理套接字的中继，profile 只放行 `localhost:<该端口>` 这一个出站地址，命令的 `HTTP_PROXY` 等指向它；代理和中继随命令结束。
+- **探测**（fail closed）：每个工具实例首次使用时在同一份 profile 下真的启动一个进程，验证：自己的 `$TMPDIR` 可写；`$TMPDIR` 的上级目录（harness 自己能写）写不进去，证明 profile 确实生效；harness `home`（以及 `read-only` 下的项目）写不进去；每个被藏的路径读不到、列不出；宿主回环地址上现开的一个监听连不上（全网络模式除外）。白名单模式再验证：直连回环被拒、经中继到代理的隧道能通并带回随机数、不在名单上的主机得到 403、代理记录了这两次。任何一步失败、`sandbox-exec` 不存在或返回错误、检查被中断，命令都不运行。白名单验证失败时 bash 以断网方式运行并说明原因，MCP 服务器拒绝启动（和 Linux 一样）。
+- **和 Linux 的差别**（都写进了工具描述或「已知限制」）：
+  - 没有 PID、IPC、UTS 命名空间。命令看得到宿主的进程号，但不能给沙箱外的进程发信号或查询它们（`kill -0 <harness pid>` 实测被拒，`ps` 起不来）。
+  - 没有私有 `/tmp`，见上。把路径写死成 `/tmp/...` 的脚本会失败。
+  - 断网和白名单模式下没有回环网络：命令不能监听端口，也连不上 `localhost`，所以起一个本地服务再去访问它（开发服务器、测试里的本地 HTTP 服务）做不到，需要 `sandbox.network: true`。Linux 上每条命令有自己的回环。
+  - 白名单的中继监听在宿主的 `127.0.0.1` 上：命令存活期间，本机别的进程也能连上它，得到的只是同一份白名单代理（只到名单里的主机的 80/443），不是不受限的网络。
+  - 被藏的目录是“拒绝访问”而不是空目录；藏的目录之上到可见目录之间的各级目录只放开了元数据（`stat`），不能列目录。
+  - `sandbox-exec` 被 Apple 标为已弃用（仍随系统提供，也是别的 agent 工具在 macOS 上用的机制）；哪天不能用了，探测失败，命令拒绝执行。
+- 实测环境：macOS 26.6.2（arm64），`src/tools/bash/seatbelt.test.ts` 在真实的 `sandbox-exec` 下跑，不 mock；CI 的 `check-macos` 在 `macos-latest` 上跑 `src/tools/bash`、`src/mcp` 和 `src/app.test.ts`。Intel Mac 和更早的 macOS 版本没有测过。
 
 ### tools/bash（原生 Windows：MXC 后端）
 
@@ -579,6 +598,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 
 ## 已知限制
 
+- **macOS 沙箱（Seatbelt）比 Linux 的弱一些，用法也有不同。** 没有私有 `/tmp`（用 `$TMPDIR`；`/tmp` 不可读写）；`sandbox.network: false` 时连 `localhost` 也没有，命令不能监听端口；没有进程命名空间（看得到进程号，但碰不到沙箱外的进程）；白名单模式的中继在命令存活期间监听宿主的 `127.0.0.1`，本机其他进程可以借它访问名单里的主机。依赖已被 Apple 标为弃用的 `sandbox-exec`。只在 macOS 26（arm64）上实测过。详见「tools/bash（macOS：Seatbelt 后端，#34）」。
 - **后台命令的限制。** 原生 Windows 上不可用（MXC 沙箱自己执行命令，且 Windows 没有可整体终止的进程组）；不随会话恢复，换会话、切换权限模式、中止回合都会结束它们；没有 stdin；命令有新输出或退出时模型不会被主动告知，要它自己用 `bash_output` 读。沙箱关闭网络或使用域名白名单时，后台启动的服务只能在它自己那条命令里访问，别的命令和宿主机上的浏览器都连不到。
 
 - **Windows 原生沙箱（MXC）比 WSL2 弱，默认关闭。** 沙箱里的程序能截屏、能清空剪贴板、能按标题探知宿主窗口；MXC 向微软发送必需诊断数据。域名白名单不可用（设置了就是断网）。只在 Windows 11 25H2（ARM64，build 26200.9974）的 GitHub 托管机上实测过，x64 的 Windows 11 没有实测；`windows-latest`（Server 2025）没有进程容器。读取范围是逐路径授权，项目之外的工具链要用 `sandbox.readableRoots` 授权。
