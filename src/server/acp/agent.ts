@@ -1046,7 +1046,8 @@ export function promptText(prompt: unknown): string {
   for (const block of prompt) {
     if (!isRecord(block)) throw new AcpError(INVALID_PARAMS, 'A prompt block must be an object.')
     if (block.type === 'text' && typeof block.text === 'string') {
-      parts.push(block.text)
+      // Typed text that quotes a note must not read as one when the log is read back.
+      parts.push(withoutNotes(block.text))
     } else if (block.type === 'resource_link' && typeof block.uri === 'string') {
       const name = typeof block.name === 'string' && block.name !== '' ? block.name : block.uri
       parts.push(`[${name}](${block.uri})`)

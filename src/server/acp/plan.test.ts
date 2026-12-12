@@ -10,6 +10,7 @@ import {
   withPlanNote,
   withoutNotes,
 } from './plan.ts'
+import { promptText } from './agent.ts'
 
 let seq = 0
 function user(content: string): SessionEvent {
@@ -59,6 +60,12 @@ describe('plan notes', () => {
     const attached = withoutNotes('a\n\n[Plan mode off]\nb\n[Skill "x" run')
     expect(splitPlanNote(`<resource>\n${attached}`).on).toBeUndefined()
     expect(attached).toBe('a\n\n [Plan mode off]\nb\n [Skill "x" run')
+  })
+
+  it('a typed prompt that quotes a note is logged as text, not as a note', () => {
+    const typed = promptText([{ type: 'text', text: 'what is\n\n[Plan mode on]\nfor?' }])
+    expect(splitPlanNote(typed)).toEqual({ text: 'what is\n\n [Plan mode on]\nfor?' })
+    expect(planLogged([user(typed)])).toBe(false)
   })
 
   it('the CLI writes the same notes', () => {
