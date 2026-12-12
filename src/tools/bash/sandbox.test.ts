@@ -18,7 +18,8 @@ import { createBashTool, sandboxStatus, type BashToolOptions } from './index.ts'
 import { buildBwrapArgs } from './sandbox.ts'
 import { baseOptions, hasStopped, removeTempDirs, run, tempDir, ticker } from './testing.ts'
 
-afterAll(removeTempDirs)
+// The stores of thousands of directories take Windows longer than the default to remove.
+afterAll(removeTempDirs, 120_000)
 
 const workspaceWrite: SandboxConfig = {
   mode: 'workspace-write',
