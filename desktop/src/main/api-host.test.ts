@@ -10,6 +10,7 @@ const SETTINGS: Settings = {
   theme: 'system',
   provider: { api: '', baseUrl: '', model: '' },
   hasApiKey: false,
+  savedApiKeys: [],
   permissionMode: 'default',
   wslDistro: 'Ubuntu',
   sandboxEngine: 'wsl2',
@@ -189,6 +190,22 @@ describe('createApiHost', () => {
   })
 
   it.each([
+    'inputPerMillion',
+    'cachedInputPerMillion',
+    'outputPerMillion',
+    'cacheWriteInputPerMillion',
+  ])('refuses a negative %s from the renderer, for every model or for one', async (key) => {
+    const { options, host } = setup()
+    for (const pricing of [
+      { currency: 'USD', [key]: -0.5 },
+      { currency: 'USD', models: { m: { [key]: -0.5 } } },
+    ]) {
+      expect(await host('setPricing', [pricing, {}])).toMatchObject({ ok: false })
+    }
+    expect(options.launcher.pricing).not.toHaveBeenCalled()
+  })
+
+  it.each([
     ['no home', undefined],
     ['an unknown engine', { engine: 'docker' }],
     ['a distribution that reads as an option', { engine: 'wsl2', distro: '--user' }],
@@ -230,7 +247,9 @@ describe('createApiHost', () => {
     })
     expect(options.settingsChanged).toHaveBeenCalledWith(expect.objectContaining({ theme: 'dark' }))
     await host('setApiKey', ['k'])
-    expect(options.store.setApiKey).toHaveBeenCalledWith('k')
+    expect(options.store.setApiKey).toHaveBeenCalledWith('k', undefined)
+    await host('setApiKey', ['k', 'gemini'])
+    expect(options.store.setApiKey).toHaveBeenLastCalledWith('k', 'gemini')
     expect(await host('listProjects', [])).toEqual({ ok: true, value: [] })
     expect(await host('addProject', [])).toEqual({
       ok: true,

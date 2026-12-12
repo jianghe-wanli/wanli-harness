@@ -383,6 +383,63 @@ describe.runIf(macos)('seatbelt sandbox: workspace-write', () => {
     expect(third.content).toContain('is a symbolic link inside a writable directory')
   })
 
+  it('does not run a command when a git config, hooks or git directory is a link', async () => {
+    const project = (): { root: string; git: string; sub: string } => {
+      const root = tempDir()
+      const git = join(root, '.git')
+      const sub = join(git, 'modules', 'lib')
+      for (const dir of [git, sub]) {
+        mkdirSync(join(dir, 'hooks'), { recursive: true })
+        writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/main\n')
+        writeFileSync(join(dir, 'config'), '[core]\n')
+      }
+      return { root, git, sub }
+    }
+    const cases: Array<(made: ReturnType<typeof project>) => string> = [
+      ({ git }) => join(git, 'config'),
+      ({ git }) => join(git, 'hooks'),
+      ({ sub }) => join(sub, 'config'),
+      ({ sub }) => sub,
+      ({ git }) => git,
+    ]
+    for (const pick of cases) {
+      const made = project()
+      const link = pick(made)
+      const target = join(made.root, 'moved')
+      execFileSync('/bin/mv', [link, target])
+      symlinkSync(target, link)
+      const tool = createBashTool(baseOptions(made.root, { sandbox: workspaceWrite }))
+      const result = await run(tool, made.root, { command: 'echo ran > ran.txt' })
+      expect(result.isError, link).toBe(true)
+      expect(result.content).toContain('is a symbolic link inside a writable directory')
+      expect(existsSync(join(made.root, 'ran.txt'))).toBe(false)
+    }
+  })
+
+  it('refuses a git config that leads outside the project, and runs with it when the project is read-only', async () => {
+    const root = tempDir()
+    const elsewhere = outsideDir()
+    mkdirSync(join(root, '.git', 'hooks'), { recursive: true })
+    writeFileSync(join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(elsewhere, 'config'), '[core]\n')
+    symlinkSync(join(elsewhere, 'config'), join(root, '.git', 'config'))
+
+    const writable = createBashTool(baseOptions(root, { sandbox: workspaceWrite }))
+    const refused = await run(writable, root, { command: 'echo ran' })
+    expect(refused.isError).toBe(true)
+    expect(refused.content).toContain('is a symbolic link inside a writable directory')
+
+    const readOnly = createBashTool(
+      baseOptions(root, { sandbox: { ...workspaceWrite, mode: 'read-only' } }),
+    )
+    const result = await run(readOnly, root, {
+      command: `echo x >> .git/config; echo "link=$?"; echo x >> '${elsewhere}/config'; echo "target=$?"`,
+    })
+    expect(result.content).toContain('link=1')
+    expect(result.content).toContain('target=1')
+    expect(readFileSync(join(elsewhere, 'config'), 'utf8')).toBe('[core]\n')
+  })
+
   it('passes names from the project to the profile as data, never as rules', async () => {
     const parent = tempDir()
     const root = join(parent, 'a") (allow default) (deny file-read* (literal "x')

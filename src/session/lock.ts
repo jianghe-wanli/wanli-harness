@@ -275,8 +275,8 @@ function isStale(holder: LockHolder): boolean {
   if (
     holder.pidNamespace !== undefined &&
     holder.pidNamespace !== namespace &&
-    // Windows has no PID namespaces: a lock that names one was taken inside WSL, whose pids cannot be checked from here.
-    (namespace !== undefined || process.platform === 'win32')
+    // Windows and macOS have no PID namespaces: a lock that names one was taken inside WSL or a container, whose pids cannot be checked from here.
+    (namespace !== undefined || process.platform !== 'linux')
   ) {
     return false
   }

@@ -575,7 +575,12 @@ function applyRaw(
         warnings.push(`${where}.${key}: ignored, not settable from the project file`)
         continue
       }
-      target[key] = coerce(value, type, `${where}.${key}`)
+      const checked = coerce(value, type, `${where}.${key}`)
+      // A price below 0 would lower the cost `--max-cost` counts.
+      if (section === 'pricing' && typeof checked === 'number' && checked < 0) {
+        throw new HarnessError('config_invalid', `${where}.${key} must be a number, 0 or more`)
+      }
+      target[key] = checked
     }
   }
 }

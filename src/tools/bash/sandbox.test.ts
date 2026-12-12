@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -13,6 +14,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { SandboxConfig } from '../../core/config.ts'
 import { createBashTool, sandboxStatus, type BashToolOptions } from './index.ts'
+import { buildBwrapArgs } from './sandbox.ts'
 import { baseOptions, hasStopped, removeTempDirs, run, tempDir, ticker } from './testing.ts'
 
 afterAll(removeTempDirs)
@@ -446,6 +448,130 @@ describe.skipIf(!probe.active)('bubblewrap sandbox: workspace-write', () => {
     })
     expect(result.content).toContain('5000\n')
     expect(result.content).toContain('append=1')
+  })
+})
+
+/** A project with a git directory and a submodule's git directory, as git lays them out. */
+function gitProject(): { root: string; git: string; sub: string } {
+  const root = tempDir()
+  const git = join(root, '.git')
+  const sub = join(git, 'modules', 'lib')
+  for (const dir of [git, sub]) {
+    mkdirSync(join(dir, 'hooks'), { recursive: true })
+    writeFileSync(join(dir, 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(dir, 'config'), '[core]\n')
+  }
+  return { root, git, sub }
+}
+
+/** Puts a link to `target` where `path` was. */
+function relink(path: string, target: string): void {
+  execFileSync('rm', ['-rf', path])
+  symlinkSync(target, path)
+}
+
+// Decided before bubblewrap is started, so it holds on every platform.
+describe('bubblewrap sandbox: git targets that are links', () => {
+  const build = (root: string, sandbox: Partial<SandboxConfig> = {}, readOnly = false) =>
+    buildBwrapArgs(
+      {
+        sandbox: { ...workspaceWrite, ...sandbox },
+        projectRoot: root,
+        home: tempDir('wanli-home-'),
+        ...(readOnly ? { projectReadOnly: true } : {}),
+      },
+      root,
+    )
+  const refusal = /is a symbolic link inside a writable directory/
+
+  it('builds a sandbox for a plain git directory', () => {
+    expect(build(gitProject().root).ok).toBe(true)
+  })
+
+  it('refuses a config that is a link, whether it leads into the project or out of it', () => {
+    const inside = gitProject()
+    writeFileSync(join(inside.root, 'shared-config'), '[core]\n')
+    relink(join(inside.git, 'config'), join(inside.root, 'shared-config'))
+    expect(build(inside.root)).toMatchObject({ ok: false, reason: expect.stringMatching(refusal) })
+    expect(build(inside.root)).toMatchObject({
+      reason: expect.stringContaining(join('.git', 'config')),
+    })
+
+    const outside = gitProject()
+    const elsewhere = tempDir('wanli-elsewhere-')
+    writeFileSync(join(elsewhere, 'config'), '[core]\n')
+    relink(join(outside.git, 'config'), join(elsewhere, 'config'))
+    expect(build(outside.root)).toMatchObject({ ok: false, reason: expect.stringMatching(refusal) })
+
+    const dangling = gitProject()
+    relink(join(dangling.git, 'config'), join(dangling.root, 'not-yet'))
+    expect(build(dangling.root)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(refusal),
+    })
+  })
+
+  it('refuses hooks, a submodule config, a submodule directory and a git directory that are links', () => {
+    const cases: Array<(project: ReturnType<typeof gitProject>) => string> = [
+      ({ git }) => join(git, 'hooks'),
+      ({ sub }) => join(sub, 'config'),
+      ({ sub }) => join(sub, 'hooks'),
+      ({ sub }) => sub,
+      ({ git }) => join(git, 'modules'),
+      ({ git }) => git,
+    ]
+    for (const pick of cases) {
+      const project = gitProject()
+      const link = pick(project)
+      const target = join(project.root, 'moved')
+      execFileSync('mv', [link, target])
+      symlinkSync(target, link)
+      const built = build(project.root)
+      expect(built, link).toMatchObject({ ok: false, reason: expect.stringMatching(refusal) })
+    }
+  })
+
+  it('keeps the hooks and config of a submodule whose HEAD is a link to its branch', () => {
+    const project = gitProject()
+    relink(join(project.sub, 'HEAD'), 'refs/heads/main')
+    const built = build(project.root)
+    expect(built.ok).toBe(true)
+    const args = built.ok ? built.args.join(' ') : ''
+    const held = (name: string) => `${join('.git', 'modules', 'lib', name)} `
+    expect(args).toContain(held('hooks'))
+    expect(args).toContain(held('config'))
+  })
+
+  it('accepts the links where commands cannot write: a read-only project', () => {
+    const project = gitProject()
+    relink(join(project.git, 'config'), join(project.root, 'shared-config'))
+    expect(build(project.root, {}, true).ok).toBe(true)
+    expect(build(project.root, { mode: 'read-only' }).ok).toBe(true)
+  })
+
+  it('refuses a link in a read-only project when a writable root holds what it leads to', () => {
+    const project = gitProject()
+    const extra = tempDir('wanli-extra-')
+    writeFileSync(join(extra, 'config'), '[core]\n')
+    relink(join(project.git, 'config'), join(extra, 'config'))
+    expect(build(project.root, { writableRoots: [extra] }, true)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(refusal),
+    })
+  })
+})
+
+describe.skipIf(!probe.active)('bubblewrap sandbox: git targets that are links, for real', () => {
+  it('does not run a command when the git config is a link', async () => {
+    const project = gitProject()
+    writeFileSync(join(project.root, 'shared-config'), '[core]\n')
+    relink(join(project.git, 'config'), join(project.root, 'shared-config'))
+    const tool = createBashTool(baseOptions(project.root, { sandbox: workspaceWrite }))
+    const result = await run(tool, project.root, { command: 'echo ran > ran.txt' })
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain('is a symbolic link inside a writable directory')
+    expect(existsSync(join(project.root, 'ran.txt'))).toBe(false)
+    expect(readFileSync(join(project.root, 'shared-config'), 'utf8')).toBe('[core]\n')
   })
 })
 

@@ -234,7 +234,7 @@ export function buildSeatbeltProfile(
         // The command could replace the link, and the protected name would lead somewhere writable.
         return {
           ok: false,
-          reason: `${entry} is a symbolic link inside a writable directory, so it cannot be kept read-only; replace it with a real directory`,
+          reason: `${entry} is a symbolic link inside a writable directory, so it cannot be kept read-only; replace it with a real file or directory`,
         }
       }
       guarded.push(entry)

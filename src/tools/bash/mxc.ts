@@ -246,7 +246,7 @@ export function buildMxcPolicy(layout: SandboxLayout, cwd: string, places: MxcPl
         // A link inside a writable directory can be replaced by the command.
         return {
           ok: false,
-          reason: `${target} is a link inside a writable directory, so it cannot be kept read-only; replace it with a real directory`,
+          reason: `${target} is a link inside a writable directory, so it cannot be kept read-only; replace it with a real file or directory`,
         }
       }
       const kind = entryKind(target)

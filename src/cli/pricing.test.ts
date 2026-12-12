@@ -201,6 +201,22 @@ describe('wanli pricing', () => {
     expect(readdirSync(home)).toEqual([])
   })
 
+  it.each([
+    'inputPerMillion',
+    'cachedInputPerMillion',
+    'outputPerMillion',
+    'cacheWriteInputPerMillion',
+  ])('refuses a negative %s, for every model or for one, and writes nothing', async (key) => {
+    const { set, home } = setup()
+    for (const pricing of [{ [key]: -0.5 }, { models: { m: { [key]: -0.5 } } }]) {
+      const { code, err } = await set(pricing)
+      expect(code).toBe(1)
+      expect(err).toContain(`${key} must be a number from 0 to`)
+    }
+    expect(readdirSync(home)).toEqual([])
+    expect((await set({ [key]: 0, models: { m: { [key]: 0 } } })).code).toBe(0)
+  })
+
   it('keeps a model named __proto__ as an entry', async () => {
     const { call, cwd, env } = setup()
     const input = '{"models":{"__proto__":{"inputPerMillion":5}}}'

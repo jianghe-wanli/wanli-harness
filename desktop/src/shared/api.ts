@@ -51,8 +51,10 @@ export type ProviderApiChoice = '' | 'openai' | 'anthropic' | 'gemini'
 export interface Settings {
   theme: 'system' | 'light' | 'dark'
   provider: { api: ProviderApiChoice; baseUrl: string; model: string }
-  /** True when an API key is stored. The key itself never reaches the renderer. */
+  /** True when an API key is stored for `provider.api`. The key itself never reaches the renderer. */
   hasApiKey: boolean
+  /** The choices of `provider.api` an API key is stored for; each has its own. */
+  savedApiKeys: ProviderApiChoice[]
   /** Mode new connections start in. */
   permissionMode: PermissionMode
   /** WSL distribution harness processes run in; `undefined` uses the default one. Windows only. */
@@ -64,7 +66,7 @@ export interface Settings {
   sandboxEngine: SandboxEngine
 }
 
-export type SettingsPatch = Partial<Omit<Settings, 'hasApiKey'>>
+export type SettingsPatch = Partial<Omit<Settings, 'hasApiKey' | 'savedApiKeys'>>
 
 /** The native Windows sandbox as the main process and the kernel on Windows see it. */
 export interface NativeSandboxState {
@@ -148,8 +150,11 @@ export interface DesktopApi {
 
   getSettings(): Promise<Settings>
   setSettings(patch: SettingsPatch): Promise<Settings>
-  /** Stores the key encrypted for this OS user; an empty string removes it. */
-  setApiKey(key: string): Promise<void>
+  /**
+   * Stores the key encrypted for this OS user, as the key of `api` (without it, of the
+   * `provider.api` in the settings); an empty string removes that key.
+   */
+  setApiKey(key: string, api?: ProviderApiChoice): Promise<void>
 
   /** Reads the notice and whether it is acknowledged. Changes nothing. */
   nativeSandbox(): Promise<NativeSandboxState>
