@@ -466,6 +466,12 @@ export type SessionEventBody =
        * a later one says true. Absent in logs of versions that did not record it.
        */
       beforeTools?: boolean
+      /**
+       * True when a background command of the session was running at this
+       * checkpoint: what the files gain up to the next checkpoint may be its,
+       * so undo takes that back as well.
+       */
+      background?: true
     }
   | {
       /** The file changes of the turn that starts at checkpoint event `checkpointSeq` were undone. */
