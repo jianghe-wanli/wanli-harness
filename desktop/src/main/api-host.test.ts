@@ -10,6 +10,7 @@ const SETTINGS: Settings = {
   theme: 'system',
   provider: { api: '', baseUrl: '', model: '' },
   hasApiKey: false,
+  savedApiKeys: [],
   permissionMode: 'default',
   wslDistro: 'Ubuntu',
   sandboxEngine: 'wsl2',
@@ -246,7 +247,9 @@ describe('createApiHost', () => {
     })
     expect(options.settingsChanged).toHaveBeenCalledWith(expect.objectContaining({ theme: 'dark' }))
     await host('setApiKey', ['k'])
-    expect(options.store.setApiKey).toHaveBeenCalledWith('k')
+    expect(options.store.setApiKey).toHaveBeenCalledWith('k', undefined)
+    await host('setApiKey', ['k', 'gemini'])
+    expect(options.store.setApiKey).toHaveBeenLastCalledWith('k', 'gemini')
     expect(await host('listProjects', [])).toEqual({ ok: true, value: [] })
     expect(await host('addProject', [])).toEqual({
       ok: true,

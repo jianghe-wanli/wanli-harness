@@ -38,6 +38,7 @@ describe('SettingsStore', () => {
       theme: 'system',
       provider: { api: '', baseUrl: '', model: '' },
       hasApiKey: false,
+      savedApiKeys: [],
       permissionMode: 'default',
       sandboxEngine: 'wsl2',
     })
@@ -54,6 +55,7 @@ describe('SettingsStore', () => {
       theme: 'dark',
       provider: { api: 'anthropic', baseUrl: 'https://api.example.com/v1', model: 'm-1' },
       hasApiKey: false,
+      savedApiKeys: [],
       permissionMode: 'accept-edits',
       wslDistro: 'Ubuntu-22.04',
       sandboxEngine: 'wsl2',
@@ -104,7 +106,9 @@ describe('SettingsStore', () => {
     expect(JSON.stringify(store.settings())).not.toContain(SECRET)
     const onDisk = readFileSync(file, 'utf8')
     expect(onDisk).not.toContain(SECRET)
-    expect(Buffer.from(JSON.parse(onDisk).apiKey as string, 'base64').toString()).toMatch(/^enc:/)
+    expect(Buffer.from(JSON.parse(onDisk).apiKeys.config as string, 'base64').toString()).toMatch(
+      /^enc:/,
+    )
     expect(open().apiKey()).toBe(SECRET)
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
   })
@@ -116,6 +120,78 @@ describe('SettingsStore', () => {
     expect(store.settings().hasApiKey).toBe(false)
     expect(store.apiKey()).toBeUndefined()
     expect(readFileSync(file, 'utf8')).not.toContain('apiKey')
+  })
+
+  it('keeps one key per API choice and hands out only the key of the chosen one', () => {
+    const choose = (store: SettingsStore, api: string): void => {
+      store.update({ provider: { api, baseUrl: '', model: '' } })
+    }
+    const store = open()
+    store.setApiKey('key-for-config')
+    store.setApiKey('key-for-anthropic', 'anthropic')
+    expect(store.settings()).toMatchObject({ hasApiKey: true, savedApiKeys: ['', 'anthropic'] })
+    expect(store.apiKey()).toBe('key-for-config')
+
+    choose(store, 'anthropic')
+    expect(open().apiKey()).toBe('key-for-anthropic')
+    // No key for this choice: another one's key is never used in its place.
+    choose(store, 'gemini')
+    expect(store.settings().hasApiKey).toBe(false)
+    expect(open().apiKey()).toBeUndefined()
+
+    // Without an API the key is the chosen one's; removing it leaves the others.
+    store.setApiKey('key-for-gemini')
+    expect(store.apiKey()).toBe('key-for-gemini')
+    store.setApiKey('', 'anthropic')
+    expect(open().settings().savedApiKeys).toEqual(['', 'gemini'])
+    choose(store, '')
+    expect(open().apiKey()).toBe('key-for-config')
+
+    expect(() => store.setApiKey('k', 'azure')).toThrow()
+    expect(() => store.setApiKey('k', '__proto__')).toThrow()
+    const onDisk = readFileSync(file, 'utf8')
+    expect(onDisk).not.toContain('key-for-')
+    expect(JSON.stringify(store.settings())).not.toContain('key-for-')
+  })
+
+  it.each([
+    ['', 'config'],
+    ['anthropic', 'anthropic'],
+  ])(
+    'takes the single key of an older file as the key of the API chosen in it (%s)',
+    (api, slot) => {
+      const old = fakeCipher().encrypt(SECRET).toString('base64')
+      open().update({ theme: 'light' })
+      writeFileSync(
+        file,
+        JSON.stringify({
+          provider: api === '' ? { baseUrl: '', model: '' } : { api, baseUrl: '', model: '' },
+          apiKey: old,
+        }),
+      )
+      const store = open()
+      expect(store.settings()).toMatchObject({ hasApiKey: true, savedApiKeys: [api] })
+      expect(store.apiKey()).toBe(SECRET)
+      // Reading changes nothing on disk; the next save writes the new shape.
+      expect(JSON.parse(readFileSync(file, 'utf8')).apiKey).toBe(old)
+      store.update({ provider: { api: 'gemini', baseUrl: '', model: '' } })
+      const saved = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+      expect(saved.apiKey).toBeUndefined()
+      expect(saved.apiKeys).toEqual({ [slot]: old })
+      expect(store.apiKey()).toBeUndefined()
+    },
+  )
+
+  it('reads only well-formed keys of known API choices from the file', () => {
+    const good = fakeCipher().encrypt(SECRET).toString('base64')
+    open().update({ theme: 'light' })
+    writeFileSync(
+      file,
+      JSON.stringify({
+        apiKeys: { gemini: good, openai: 'not base64 !!', azure: good, config: 7 },
+      }),
+    )
+    expect(open().settings().savedApiKeys).toEqual(['gemini'])
   })
 
   it('refuses to store a key when no encryption is available', () => {
@@ -135,7 +211,7 @@ describe('SettingsStore', () => {
   it('reports a key that can no longer be decrypted instead of returning garbage', () => {
     open().setApiKey(SECRET)
     const data = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
-    data.apiKey = Buffer.from('tampered').toString('base64')
+    data.apiKeys = { config: Buffer.from('tampered').toString('base64') }
     writeFileSync(file, JSON.stringify(data))
     expect(() => open().apiKey()).toThrow(/解密失败/)
   })
@@ -189,6 +265,7 @@ describe('SettingsStore', () => {
       theme: 'system',
       provider: { api: '', baseUrl: '', model: 'ok-model' },
       hasApiKey: false,
+      savedApiKeys: [],
       permissionMode: 'yolo',
       sandboxEngine: 'wsl2',
     })

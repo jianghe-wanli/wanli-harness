@@ -96,6 +96,7 @@ describe.skipIf(!REAL)('native engine on a real MXC host', () => {
         model: 'stand-in',
       },
       hasApiKey: true,
+      savedApiKeys: [''],
       permissionMode: 'yolo',
       sandboxEngine: 'native',
     }

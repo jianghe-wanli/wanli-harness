@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, win32 } from 'node:path'
 import type { PermissionMode } from '../../../src/core/config.ts'
-import type { Project, Settings } from '../shared/api.ts'
+import type { Project, ProviderApiChoice, Settings } from '../shared/api.ts'
 import { DesktopError } from './errors.ts'
 import {
   checkApiKey,
@@ -33,12 +33,23 @@ interface Stored {
   /** Kept only when the user chose the native Windows sandbox; absent means WSL 2. */
   sandboxEngine?: 'native'
   projects: Project[]
-  /** Base64 of the encrypted key. */
-  apiKey?: string
+  /** Base64 of the encrypted key of each choice of `provider.api`; `config` is the empty choice. */
+  apiKeys?: Partial<Record<KeySlot, string>>
   window?: WindowState
 }
 
 const MAX_PROJECTS = 500
+
+const KEY_SLOTS = ['config', 'openai', 'anthropic', 'gemini'] as const
+type KeySlot = (typeof KEY_SLOTS)[number]
+
+function slotOf(api: ProviderApiChoice): KeySlot {
+  return api === '' ? 'config' : api
+}
+
+function isStoredKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9+/=]{1,20000}$/.test(value)
+}
 
 function defaults(): Stored {
   return {
@@ -50,7 +61,7 @@ function defaults(): Stored {
 }
 
 /**
- * Settings, projects and the encrypted API key, kept in one JSON file in the
+ * Settings, projects and the encrypted API keys, kept in one JSON file in the
  * user data directory. The file is read as untrusted: fields that do not
  * check out fall back to their defaults.
  */
@@ -68,11 +79,14 @@ export class SettingsStore {
   }
 
   settings(): Settings {
-    const { theme, provider, permissionMode, wslDistro, sandboxEngine, apiKey } = this.#data
+    const { theme, provider, permissionMode, wslDistro, sandboxEngine, apiKeys } = this.#data
     return {
       theme,
       provider: { ...provider },
-      hasApiKey: apiKey !== undefined,
+      hasApiKey: apiKeys?.[slotOf(provider.api)] !== undefined,
+      savedApiKeys: KEY_SLOTS.filter((slot) => apiKeys?.[slot] !== undefined).map((slot) =>
+        slot === 'config' ? '' : slot,
+      ),
       permissionMode,
       ...(wslDistro === undefined ? {} : { wslDistro }),
       // A settings file carried over from Windows does not turn anything on elsewhere.
@@ -108,11 +122,15 @@ export class SettingsStore {
     this.#save({ ...this.#data, window: sanitizeWindowState(state) })
   }
 
-  setApiKey(keyInput: unknown): void {
+  /** Sets or, with an empty string, removes the key of `api`; without `api`, of the one in the settings. */
+  setApiKey(keyInput: unknown, apiInput?: unknown): void {
     const key = checkApiKey(keyInput)
-    const next: Stored = { ...this.#data }
+    const slot = slotOf(
+      apiInput === undefined ? this.#data.provider.api : checkProviderApi(apiInput),
+    )
+    const keys = { ...this.#data.apiKeys }
     if (key === '') {
-      delete next.apiKey
+      delete keys[slot]
     } else {
       if (!this.#cipher.available()) {
         throw new DesktopError(
@@ -120,14 +138,19 @@ export class SettingsStore {
           '密钥没有保存：系统没有可用的安全存储来加密它（Linux 上需要正在运行的 GNOME Keyring 或 KWallet）。',
         )
       }
-      next.apiKey = this.#cipher.encrypt(key).toString('base64')
+      keys[slot] = this.#cipher.encrypt(key).toString('base64')
     }
-    this.#save(next)
+    const { apiKeys: _, ...rest } = this.#data
+    this.#save(Object.keys(keys).length === 0 ? rest : { ...rest, apiKeys: keys })
   }
 
-  /** The stored key in the clear, for the environment of a harness process only. */
+  /**
+   * The key stored for the `provider.api` in the settings, in the clear, for the environment of
+   * a harness process only. A key stored for another API is never the answer: it would be sent
+   * to a service it was not given for.
+   */
   apiKey(): string | undefined {
-    const stored = this.#data.apiKey
+    const stored = this.#data.apiKeys?.[slotOf(this.#data.provider.api)]
     if (stored === undefined) return undefined
     if (!this.#cipher.available()) {
       throw new DesktopError(
@@ -234,9 +257,18 @@ function sanitize(raw: unknown): Stored {
       model: orEmpty(() => checkModel(provider.model)),
     }
   }
-  if (typeof source.apiKey === 'string' && /^[A-Za-z0-9+/=]{1,20000}$/.test(source.apiKey)) {
-    data.apiKey = source.apiKey
+  const keys: Partial<Record<KeySlot, string>> = {}
+  if (typeof source.apiKeys === 'object' && source.apiKeys !== null) {
+    const stored = source.apiKeys as Record<string, unknown>
+    for (const slot of KEY_SLOTS) {
+      const key = Object.hasOwn(stored, slot) ? stored[slot] : undefined
+      if (isStoredKey(key)) keys[slot] = key
+    }
+  } else if (isStoredKey(source.apiKey)) {
+    // A file from when there was one key: it was in use with the API chosen in that file.
+    keys[slotOf(data.provider.api)] = source.apiKey
   }
+  if (Object.keys(keys).length > 0) data.apiKeys = keys
   if (Array.isArray(source.projects)) {
     for (const entry of source.projects.slice(0, MAX_PROJECTS)) {
       if (typeof entry !== 'object' || entry === null) continue

@@ -284,8 +284,26 @@ test('settings never hold the key; saving passes it on once', async () => {
   const { store, control } = await open()
   await store.saveSettings({ theme: 'light' }, 'not-a-real-key')
   expect(JSON.stringify(store.state)).not.toContain('not-a-real-key')
-  expect(control.calls.find((c) => c.method === 'setApiKey')?.params).toEqual({ length: 14 })
+  expect(control.calls.find((c) => c.method === 'setApiKey')?.params).toEqual({
+    length: 14,
+    api: '',
+  })
   expect(store.state.settings).toMatchObject({ theme: 'light', hasApiKey: true })
+})
+
+test('a key saved with another API choice is kept as the key of that choice', async () => {
+  const { store, control } = await open()
+  await store.saveSettings({ provider: { api: 'gemini', baseUrl: '', model: '' } }, 'gemini-key')
+  expect(control.calls.findLast((c) => c.method === 'setApiKey')?.params).toEqual({
+    length: 10,
+    api: 'gemini',
+  })
+  expect(store.state.settings).toMatchObject({ hasApiKey: true, savedApiKeys: ['', 'gemini'] })
+  // Switching without typing a key keeps both, and shows whether the new choice has one.
+  await store.saveSettings({ provider: { api: 'anthropic', baseUrl: '', model: '' } })
+  expect(store.state.settings).toMatchObject({ hasApiKey: false, savedApiKeys: ['', 'gemini'] })
+  await store.saveSettings({ provider: { api: 'gemini', baseUrl: '', model: '' } })
+  expect(store.state.settings?.hasApiKey).toBe(true)
 })
 
 test('a save that fails changes neither the key nor the settings', async () => {

@@ -77,6 +77,7 @@ describe('ConnectionManager', () => {
       theme: 'system',
       provider: { api: '', baseUrl: 'https://api.example.com/v1', model: 'model-x' },
       hasApiKey: true,
+      savedApiKeys: [''],
       permissionMode: 'default',
       sandboxEngine: 'wsl2',
     }

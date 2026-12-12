@@ -127,6 +127,7 @@ export function SettingsDialog() {
 
   // Empty means the address in the harness configuration, as the main process reads it.
   const apiHost = API_CHOICES.find((c) => c.value === api)?.host ?? ''
+  const hasKey = settings?.savedApiKeys.includes(api) === true
   const urlOk = baseUrl.trim() === '' || /^https?:\/\/\S+$/i.test(baseUrl.trim())
   const urlPlain = /^http:\/\/(?!(localhost|127\.0\.0\.1|\[::1\])([:/]|$))/i.test(baseUrl.trim())
   const save = async (): Promise<void> => {
@@ -166,9 +167,12 @@ export function SettingsDialog() {
               <span>接口类型</span>
               <select
                 value={api}
-                onChange={(e) =>
+                onChange={(e) => {
                   setApi(API_CHOICES.find((c) => c.value === e.target.value)?.value ?? '')
-                }
+                  // What was typed or marked for removal was meant for the other API's key.
+                  setKey('')
+                  setRemoveKey(false)
+                }}
               >
                 {API_CHOICES.map((choice) => (
                   <option key={choice.value} value={choice.value}>
@@ -221,12 +225,10 @@ export function SettingsDialog() {
                   value={key}
                   autoComplete="off"
                   disabled={removeKey}
-                  placeholder={
-                    settings?.hasApiKey ? '已保存；输入新密钥会替换它' : '还没有保存密钥'
-                  }
+                  placeholder={hasKey ? '已保存；输入新密钥会替换它' : '这种接口类型还没有保存密钥'}
                   onChange={(e) => setKey(e.target.value)}
                 />
-                {settings?.hasApiKey && (
+                {hasKey && (
                   <button
                     type="button"
                     className={removeKey ? 'btn danger' : 'btn'}
@@ -236,7 +238,9 @@ export function SettingsDialog() {
                   </button>
                 )}
               </div>
-              <small>密钥由系统加密保存，只交给主进程；界面读不到已保存的密钥。</small>
+              <small>
+                每种接口类型各存一个密钥，切换接口类型不用重新填写，也不会把一种接口的密钥发给另一种。密钥由系统加密保存，只交给主进程；界面读不到已保存的密钥。
+              </small>
             </label>
           </div>
           <div className="set-sec">
