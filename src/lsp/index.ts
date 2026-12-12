@@ -323,7 +323,10 @@ class Server {
       redact,
       onClose: (reason) => {
         const gone = connection
-        if (gone === undefined || this.#connection !== gone) return
+        if (gone === undefined) return
+        // Forgotten once its process is gone, so that a server that keeps crashing does not pile up.
+        queueMicrotask(() => void gone.close().then(() => this.#live.delete(gone)))
+        if (this.#connection !== gone) return
         this.#connection = undefined
         if (!this.#closed) this.#failed(withStderr(reason, gone))
       },
