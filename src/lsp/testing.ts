@@ -42,6 +42,8 @@ interface Scenario {
   ask?: string
   /** Sends a header announcing a message of this many bytes instead of the first publication. */
   announceBytes?: number
+  /** Like vscode-languageserver: looks this often for the process named in `initialize` and exits with 1 once it is not there. */
+  watchParentMs?: number
   stderr?: string
   ignoreSigterm?: boolean
 }
@@ -160,6 +162,15 @@ function receive(message: unknown): void {
       if (scenario.initialize === 'error') {
         send({ jsonrpc: '2.0', id, error: { code: -32603, message: 'no thanks' } })
         return
+      }
+      if (scenario.watchParentMs !== undefined && typeof params?.processId === 'number') {
+        setInterval(() => {
+          try {
+            process.kill(params.processId, 0)
+          } catch {
+            process.exit(1)
+          }
+        }, scenario.watchParentMs)
       }
       reply(id, {
         capabilities: {

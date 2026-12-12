@@ -315,6 +315,8 @@ class Server {
     connection = new Connection({
       running,
       projectRoot: options.projectRoot,
+      // A sandbox may hide our pid: a server that watches for it there finds it gone and exits.
+      processId: config.sandbox.enabled ? null : process.pid,
       settings: config.settings,
       graces: {
         stdinMs: STDIN_GRACE_MS,
