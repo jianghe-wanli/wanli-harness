@@ -1,5 +1,5 @@
-import { lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { lstat, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { errorMessage } from '../core/errors.ts'
 import { realpathExisting, samePath } from '../core/paths.ts'
 import {
@@ -282,21 +282,20 @@ async function unrecorded(
       await need(run, ['rev-parse', '--git-common-dir']),
     )
     // Listing changes nothing: what `git add` writes goes to a throwaway object directory beside the repository's.
-    const scratch = `${indexPath(dir, id)}.objects`
     const objects = resolve(
       resolve(host.projectRoot),
       await need(run, ['rev-parse', '--git-path', 'objects']),
     )
+    const scratch = await mkdtemp(join(dir, `${id}.objects-`))
     const location = {
       GIT_DIR: gitDir,
       GIT_WORK_TREE: join(dir, id),
       GIT_OBJECT_DIRECTORY: scratch,
-      GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate(objects),
     }
     let tree: string
     let staged: boolean
     try {
-      await mkdir(scratch, { recursive: true, mode: 0o700 })
       tree = await treeOf(run, `${indexPath(dir, id)}.prune`, head, location)
       // What was staged and then deleted or changed on disk is in the worktree's own index only.
       const index = await ownIndex(gitDir, join(dir, id), id)
@@ -330,6 +329,13 @@ async function unrecorded(
   }
 }
 
+/** One entry of GIT_ALTERNATE_OBJECT_DIRECTORIES: quoted when git would otherwise split or unquote it. */
+function alternate(path: string): string {
+  if (!path.includes(delimiter) && !path.startsWith('"') && !path.includes('\n')) return path
+  const escaped = path.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')
+  return `"${escaped}"`
+}
+
 /** Where git keeps the index of the worktree at `root`, found without reading the worktree's `.git` file. */
 async function ownIndex(
   gitDir: string,
@@ -338,7 +344,8 @@ async function ownIndex(
 ): Promise<Record<string, string> | undefined> {
   const admin = join(gitDir, 'worktrees', id)
   try {
-    const points = (await readFile(join(admin, 'gitdir'), 'utf8')).trim()
+    // Relative with `worktree.useRelativePaths`.
+    const points = resolve(admin, (await readFile(join(admin, 'gitdir'), 'utf8')).trim())
     if (!samePath(realpathExisting(dirname(points)), realpathExisting(root))) return undefined
   } catch {
     return undefined

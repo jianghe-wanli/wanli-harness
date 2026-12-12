@@ -10,7 +10,7 @@ import {
 } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { removeTempDir } from '../testing/temp.ts'
 import { createWorktreeJanitor, type WorktreeJanitor } from './leftovers.ts'
@@ -289,6 +289,31 @@ describe('worktree leftovers', () => {
     expect((await janitor.prune()).removed).toEqual([])
     expect(existsSync(root)).toBe(true)
     expect((await janitor.prune({ force: true })).removed).toContain(root)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'compares a worktree of a project whose path holds a colon',
+    async () => {
+      const odd = join(base, 'pro:ject')
+      mkdirSync(odd)
+      git(odd, ['init', '-q', '-b', 'main'])
+      writeFileSync(join(odd, 'a.txt'), 'first\n')
+      git(odd, ['add', '-A'])
+      git(odd, ['commit', '-q', '-m', 'first'])
+      const oddHost = { ...host, projectRoot: odd, dir: join(base, 'odd-worktrees') }
+      await createWorktree(oddHost)
+      for (const path of holders.keys()) holders.set(path, 'gone')
+      const found = await createWorktreeJanitor(oddHost).list()
+      expect(found.worktrees[0]).toMatchObject({ fate: 'remove' })
+    },
+  )
+
+  it('reads the index of a worktree that git links by relative path', async () => {
+    const { id } = await abandoned()
+    const pointer = join(project, '.git', 'worktrees', id, 'gitdir')
+    const admin = join(project, '.git', 'worktrees', id)
+    writeFileSync(pointer, `${relative(admin, readFileSync(pointer, 'utf8').trim())}\n`)
+    expect((await janitor.list()).worktrees[0]).toMatchObject({ fate: 'remove' })
   })
 
   it('does not count a stash made on the branch as elsewhere', async () => {
