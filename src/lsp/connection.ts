@@ -78,6 +78,8 @@ interface OpenFile {
 export interface ConnectionOptions {
   running: Running
   projectRoot: string
+  /** The process the server may watch to end itself when it is gone, or `null` where it cannot see ours. */
+  processId: number | null
   settings: Record<string, unknown> | undefined
   graces: { stdinMs: number; termMs: number }
   redact: (text: string) => string
@@ -148,7 +150,7 @@ export class Connection {
     const result = await this.request(
       'initialize',
       {
-        processId: process.pid,
+        processId: this.#options.processId,
         clientInfo: input.client,
         rootUri: root,
         rootPath: this.#options.projectRoot,

@@ -452,7 +452,7 @@ describe('a language server that is not marked as trusted', () => {
     { text: 'done' },
   ]
 
-  async function configure(): Promise<string> {
+  async function configure(scenario: Record<string, unknown> = {}): Promise<string> {
     const envFile = join(root, 'home', 'lsp', 'fake', 'env')
     await writeFile(
       join(root, 'home', 'config.yaml'),
@@ -461,7 +461,7 @@ describe('a language server that is not marked as trusted', () => {
           servers: {
             fake: {
               command: process.execPath,
-              args: [FAKE_LSP_SERVER, JSON.stringify({ envFile })],
+              args: [FAKE_LSP_SERVER, JSON.stringify({ envFile, ...scenario })],
               extensions: ['.fk'],
               diagnosticsTimeoutMs: 20_000,
             },
@@ -487,6 +487,25 @@ describe('a language server that is not marked as trusted', () => {
       expect(app.lspStatus()).toMatchObject([{ state: 'ready', sandbox: 'sandboxed' }])
       const inside = JSON.parse(readFileSync(envFile, 'utf8')) as Record<string, string>
       expect(inside.WANLI_LSP_DATA).toBe(join(root, 'home', 'lsp', 'fake'))
+      await session.close()
+      await app.close()
+    },
+  )
+
+  it.runIf(sandboxWorks)(
+    'keeps running after a restart, also when it watches for a parent process the sandbox hides',
+    async () => {
+      await configure({ watchParentMs: 20 })
+      const app = await createApp(options(writeBroken))
+      const session = await app.newSession()
+      await app.run(session, 'write a.fk')
+      const pause = (): Promise<void> => new Promise((done) => setTimeout(done, 300))
+
+      await pause()
+      expect(app.lspStatus()).toMatchObject([{ state: 'ready' }])
+      expect(await app.restartLsp('fake')).toMatchObject([{ state: 'ready' }])
+      await pause()
+      expect(app.lspStatus()).toMatchObject([{ state: 'ready' }])
       await session.close()
       await app.close()
     },
