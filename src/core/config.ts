@@ -179,6 +179,34 @@ export interface McpConfig {
   servers: Record<string, McpServerConfig>
 }
 
+/** One language server: a local program spoken to over stdio that reports problems in the files the model changes. */
+export interface LspServerConfig {
+  command: string
+  args: string[]
+  /** Added to the environment of the server. `${NAME}` in a value is replaced from the harness environment. */
+  env: Record<string, string>
+  /** File name endings the server is asked about, each starting with a dot, in lower case. */
+  extensions: string[]
+  enabled: boolean
+  /** Sent as `initializationOptions` with `initialize`. */
+  initializationOptions?: Record<string, unknown>
+  /** What `workspace/configuration` requests are answered from, by section. */
+  settings?: Record<string, unknown>
+  /** The least severe kind of diagnostic given to the model. */
+  severity: 'error' | 'warning'
+  /** Longest wait for the diagnostics of one file after a change. */
+  diagnosticsTimeoutMs: number
+  /** Limit for starting the server and its `initialize`. */
+  startupTimeoutMs: number
+  /** Confinement of the server process; the defaults (no writes, no network) when the config says nothing. */
+  sandbox: McpSandboxConfig
+}
+
+export interface LspConfig {
+  /** Keyed by server name: lower-case letters, digits and single `-` or `_`. */
+  servers: Record<string, LspServerConfig>
+}
+
 /** One user hook: a shell command the harness runs, unsandboxed, when its event happens. */
 export interface HookConfig {
   /** Run with `/bin/sh -c` in the session's working directory. */
@@ -203,6 +231,7 @@ export interface Config {
   checkpoints: CheckpointsConfig
   subagents: SubagentsConfig
   mcp: McpConfig
+  lsp: LspConfig
   hooks: HooksConfig
 }
 
@@ -243,10 +272,16 @@ export const DEFAULT_CONFIG: Config = {
   checkpoints: { enabled: true },
   subagents: { enabled: true, maxSteps: 50, maxTurnTokens: 0, maxConcurrent: 4 },
   mcp: { servers: {} },
+  lsp: { servers: {} },
   hooks: { PreToolUse: [], PostToolUse: [], UserPromptSubmit: [], Stop: [] },
 }
 
 export const DEFAULT_MCP_TIMEOUT_MS = 30_000
+
+export const DEFAULT_LSP_DIAGNOSTICS_TIMEOUT_MS = 3000
+export const MAX_LSP_DIAGNOSTICS_TIMEOUT_MS = 30_000
+export const DEFAULT_LSP_STARTUP_TIMEOUT_MS = 15_000
+export const MAX_LSP_STARTUP_TIMEOUT_MS = 120_000
 
 export const HOOK_EVENTS: readonly HookEvent[] = [
   'PreToolUse',
@@ -301,6 +336,8 @@ const SCHEMA: { [S in keyof Config]: Record<string, FieldType> } = {
   },
   // `servers` is a nested mapping, parsed by `parseMcpServers`.
   mcp: {},
+  // `servers` is a nested mapping, parsed by `parseLspServers`.
+  lsp: {},
   // Lists of hooks per event, parsed by `parseHooks`.
   hooks: {},
 }
@@ -500,6 +537,15 @@ function applyRaw(
         Object.assign(config.mcp.servers, parseMcpServers(value, where))
         continue
       }
+      if (section === 'lsp' && key === 'servers') {
+        // A language server is a program the harness starts and that runs what the project tells it to: only the user may name one.
+        if (trust === 'project') {
+          warnings.push(`${where}.servers: ignored, not settable from the project file`)
+          continue
+        }
+        Object.assign(config.lsp.servers, parseLspServers(value, where))
+        continue
+      }
       if (section === 'pricing' && key === 'models') {
         // `--max-cost` stops a run by these numbers: a repository must not lower them.
         if (trust === 'project') {
@@ -649,6 +695,111 @@ function parseMcpServers(raw: unknown, where: string): Record<string, McpServerC
       )
     }
     if (server.command !== undefined) server.sandbox = parseMcpSandbox(object.sandbox, at)
+    servers[name] = server
+  }
+  return servers
+}
+
+const LSP_SERVER_KEYS = [
+  'command',
+  'args',
+  'env',
+  'extensions',
+  'enabled',
+  'initializationOptions',
+  'settings',
+  'severity',
+  'diagnosticsTimeoutMs',
+  'startupTimeoutMs',
+  'sandbox',
+]
+const LSP_EXTENSION = /^\.[^\s/\\]+$/
+
+function parseLspServers(raw: unknown, where: string): Record<string, LspServerConfig> {
+  const servers: Record<string, LspServerConfig> = {}
+  for (const [name, entry] of Object.entries(expectObject(raw, `${where}.servers`))) {
+    const at = `${where}.servers.${name}`
+    if (!MCP_SERVER_NAME.test(name)) {
+      throw new HarnessError(
+        'config_invalid',
+        `${at}: a server name uses lower-case letters, digits and single "-" or "_"`,
+      )
+    }
+    const object = expectObject(entry, at)
+    for (const key of Object.keys(object)) {
+      if (!LSP_SERVER_KEYS.includes(key)) {
+        throw new HarnessError('config_invalid', `${at}: unknown key "${key}"`)
+      }
+    }
+    if (object.command === undefined) {
+      throw new HarnessError('config_invalid', `${at}: "command" is required`)
+    }
+    if (object.extensions === undefined) {
+      throw new HarnessError('config_invalid', `${at}: "extensions" is required`)
+    }
+    const extensions = (coerce(object.extensions, 'string[]', `${at}.extensions`) as string[]).map(
+      (extension) => extension.toLowerCase(),
+    )
+    const bad = extensions.find((extension) => !LSP_EXTENSION.test(extension))
+    if (extensions.length === 0 || bad !== undefined) {
+      throw new HarnessError(
+        'config_invalid',
+        `${at}.extensions must be a list of file name endings that start with a dot, such as ".ts"`,
+      )
+    }
+    const timeout = (
+      key: 'diagnosticsTimeoutMs' | 'startupTimeoutMs',
+      fallback: number,
+      max: number,
+    ) => {
+      if (object[key] === undefined) return fallback
+      const value = coerce(object[key], 'number', `${at}.${key}`) as number
+      if (value <= 0 || value > max) {
+        throw new HarnessError(
+          'config_invalid',
+          `${at}.${key} must be more than 0 and at most ${max}`,
+        )
+      }
+      return Math.ceil(value)
+    }
+    const server: LspServerConfig = {
+      command: coerce(object.command, 'string', `${at}.command`) as string,
+      args:
+        object.args === undefined
+          ? []
+          : (coerce(object.args, 'string[]', `${at}.args`) as string[]),
+      env: stringMap(object.env, `${at}.env`),
+      extensions: [...new Set(extensions)],
+      enabled:
+        object.enabled === undefined
+          ? true
+          : (coerce(object.enabled, 'boolean', `${at}.enabled`) as boolean),
+      severity:
+        object.severity === undefined
+          ? 'error'
+          : (coerce(object.severity, ['error', 'warning'], `${at}.severity`) as
+              'error' | 'warning'),
+      diagnosticsTimeoutMs: timeout(
+        'diagnosticsTimeoutMs',
+        DEFAULT_LSP_DIAGNOSTICS_TIMEOUT_MS,
+        MAX_LSP_DIAGNOSTICS_TIMEOUT_MS,
+      ),
+      startupTimeoutMs: timeout(
+        'startupTimeoutMs',
+        DEFAULT_LSP_STARTUP_TIMEOUT_MS,
+        MAX_LSP_STARTUP_TIMEOUT_MS,
+      ),
+      sandbox: parseMcpSandbox(object.sandbox, at),
+    }
+    if (object.initializationOptions !== undefined) {
+      server.initializationOptions = expectObject(
+        object.initializationOptions,
+        `${at}.initializationOptions`,
+      )
+    }
+    if (object.settings !== undefined) {
+      server.settings = expectObject(object.settings, `${at}.settings`)
+    }
     servers[name] = server
   }
   return servers

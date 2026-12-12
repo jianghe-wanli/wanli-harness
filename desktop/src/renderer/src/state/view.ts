@@ -3,6 +3,7 @@ import type {
   AgentEvent,
   ApprovalAnswer,
   ApprovalOrigin,
+  DiagnosticsRun,
   PermissionRequest,
   PermissionVerdict,
   SessionEvent,
@@ -46,6 +47,8 @@ export interface ToolRow {
   /** Arguments as the model wrote them, pretty-printed when they are JSON. */
   args: string
   output?: string
+  /** What language servers said about the file after this write or edit, as the log records it. */
+  diagnostics?: DiagnosticsRun[]
   sub?: SubView
 }
 
@@ -310,6 +313,29 @@ function testCounts(output: string): { pass?: number; fail?: number } {
   return {
     ...(pass ? { pass: Number(pass[1]) } : {}),
     ...(fail ? { fail: Number(fail[1]) } : {}),
+  }
+}
+
+/** The result without what language servers added after it, which is not part of the diff. */
+function withoutFeedback(content: string, row: ToolRow): string {
+  const first = row.diagnostics?.find((run) => run.feedback !== undefined && run.feedback !== '')
+  const at = first?.feedback === undefined ? -1 : content.indexOf(`\n\n${first.feedback}`)
+  return at < 0 ? content : content.slice(0, at)
+}
+
+/** Errors and warnings of the runs of one call, and whether a server could not say. */
+export function diagnosticsTotals(runs: readonly DiagnosticsRun[]): {
+  errors: number
+  warnings: number
+  unavailable: boolean
+} {
+  return {
+    errors: runs.reduce((sum, run) => sum + run.errors, 0),
+    warnings: runs.reduce(
+      (sum, run) => sum + run.shown.filter((d) => d.severity === 'warning').length,
+      0,
+    ),
+    unavailable: runs.some((run) => run.outcome !== 'ok'),
   }
 }
 
@@ -606,6 +632,12 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
     if (turn && !undoing && event.ts > turn.lastTs) turn.lastTs = event.ts
     if (!undoing) restored = undefined
     switch (event.type) {
+      case 'diagnostics': {
+        // Logged just before the result of the call it belongs to.
+        const row = turn?.rows.get(event.toolCallId)
+        if (row) row.diagnostics = [...(row.diagnostics ?? []), event.run]
+        break
+      }
       case 'checkpoint':
         if (event.turnStart) checkpoint = { seq: event.seq, ts: event.ts }
         break
@@ -692,7 +724,7 @@ export function buildView(info: ServerInfo, log: readonly SessionEvent[], live: 
             const at = message.content.indexOf('\n')
             const diff =
               row.kind === 'edit'
-                ? parseDiff(at < 0 ? '' : message.content.slice(at + 1))
+                ? parseDiff(at < 0 ? '' : withoutFeedback(message.content.slice(at + 1), row))
                 : parseDiff(asked?.request.kind === 'write' ? (asked.request.preview ?? '') : '')
             mergeFile(t.files, {
               path: row.code,

@@ -25,6 +25,7 @@ src/checkpoint/   工作区快照与恢复
 src/subagent/     task 工具（子 agent）
 src/mcp/          MCP 客户端与工具
 src/hooks/        用户级生命周期钩子
+src/lsp/          语言服务器客户端：write/edit 之后的诊断
 src/memory/       长期记忆：纯文件存储与 memory 工具
 src/cli/          命令行界面
 src/server/       `wanli serve`：给界面进程用的协议服务
@@ -81,6 +82,8 @@ src/testing/      测试用内存替身
 
 钩子反馈：`ToolResult.hooks`（`HookRun[]`）是工具执行期间运行过的钩子。循环在追加 tool 消息之前为每一项追加一条 `hook` 事件（带 `toolCallId`），并把各项的 `feedback` 按顺序追加到工具结果后面（在截断之后，不会被截掉）。所以模型在工具结果里看到的钩子文字，逐字等于日志里对应 `hook` 事件的 `run.feedback`。循环本身不运行钩子，也不知道钩子的配置。
 
+诊断反馈（#157，增量）：`ToolResult.diagnostics`（`DiagnosticsRun[]`）是工具执行之后语言服务器对被改文件的报告，每个服务器一项。循环的处理和钩子反馈相同，只多这几行：在 `hook` 事件之前为每一项追加一条 `diagnostics` 事件（`{ type: 'diagnostics', run, toolCallId }`），并把各项的 `feedback` 追加到工具结果后面，诊断在前、钩子在后，同样在截断之后。所以模型在工具结果里看到的诊断文字，逐字等于日志里对应 `diagnostics` 事件的 `run.feedback`；没有 `feedback` 的运行（文件没有问题）只记事件，模型什么也看不到。循环不启动语言服务器，也不知道它们的配置。这是对内核契约的全部改动：`types.ts` 新增 `Diagnostic`、`DiagnosticsRun`、`LspServerStatus`、`ToolResult.diagnostics` 和 `diagnostics` 事件，`config.ts` 新增 `lsp` 一节，`protocol.ts` 新增 `ServerInfo.lsp`、`lsp/restart`、`lsp/changed`；都是新增的可选项，已有字段和行为不变，会话格式版本和 `PROTOCOL_VERSION` 不提升。投影（`projectMessages`）不读 `diagnostics` 事件：反馈文字已经在 tool 消息里。和其他新增事件一样，旧版本打不开含有 `diagnostics` 事件的会话。
+
 ### 投影（`src/core/projection.ts`）
 
 `projectMessages(events)` 是「模型看到什么」的唯一定义：无压缩时是全部 message 事件；有压缩时是保留区之前的 system 消息 + 最新摘要（作为一条 user 消息）+ `seq >= firstKeptSeq` 的 message 事件。
@@ -93,7 +96,7 @@ src/testing/      测试用内存替身
 
 项目级文件只能设置 `provider.model/contextWindow/maxOutputTokens/temperature`（`provider.api`、`thinking`、`thinkingBudgetTokens`、地址和密钥变量名都不行）、`limits`、`compaction`、`bash`、`subagents.maxSteps/maxTurnTokens`（`subagents.maxConcurrent` 只有用户级文件能设置），以及 `ask`/`deny` 规则；其余键被忽略并给出警告。未知键、类型错误直接报错。
 
-其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用；负数是配置错误（`config_invalid`），顶层和 `pricing.models` 里都一样；`pricing.models` 按模型名给出各自的价格，没列出的模型用顶层的价格；可选的 `cacheWriteInputPerMillion` 是写入缓存的输入的价格，不填表示未知而不是 0：这部分 token 按输入价计入费用（下限），费用显示为约数（CLI 加 `~`，桌面应用加 `≈` 和一行说明），`--max-cost` 按这个下限计并在 stderr 提示一次；填 0 表示免费；只有用户级文件能配置，`wanli pricing show|set --json` 读写用户级文件的这一节，桌面应用的“模型单价”设置通过它保存）、`checkpoints.enabled`、`subagents`、`mcp.servers`（只有用户级文件能配置，项目级文件里的整节被忽略并给出警告；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`；stdio 服务器另有 `sandbox`：`enabled`（默认 true，false 表示信任该服务器、不受限运行）、`projectWritable`、`network`、`allowedDomains`、`writableRoots`、`readableRoots`，默认全部关闭，见 mcp 一节）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）。
+其他配置节：`pricing`（每百万 token 的价格和币种，全为 0 表示未知、不显示费用；负数是配置错误（`config_invalid`），顶层和 `pricing.models` 里都一样；`pricing.models` 按模型名给出各自的价格，没列出的模型用顶层的价格；可选的 `cacheWriteInputPerMillion` 是写入缓存的输入的价格，不填表示未知而不是 0：这部分 token 按输入价计入费用（下限），费用显示为约数（CLI 加 `~`，桌面应用加 `≈` 和一行说明），`--max-cost` 按这个下限计并在 stderr 提示一次；填 0 表示免费；只有用户级文件能配置，`wanli pricing show|set --json` 读写用户级文件的这一节，桌面应用的“模型单价”设置通过它保存）、`checkpoints.enabled`、`subagents`、`mcp.servers`（只有用户级文件能配置，项目级文件里的整节被忽略并给出警告；每个服务器要么给 `command`/`args`/`env`，要么给 `url`/`headers`；stdio 服务器另有 `sandbox`：`enabled`（默认 true，false 表示信任该服务器、不受限运行）、`projectWritable`、`network`、`allowedDomains`、`writableRoots`、`readableRoots`，默认全部关闭，见 mcp 一节）、`hooks`（四个事件各一个列表，每项 `command`、可选 `tools` 和 `timeoutMs`；钩子在沙箱外以用户身份运行，只有用户级文件能配置，项目级文件里的 `hooks` 被忽略并给出警告）、`lsp.servers`（只有用户级文件能配置，项目级文件里的被忽略并给出警告；每个服务器 `command`、`args`、`env`、必填的 `extensions`（以 `.` 开头）、`enabled`、`severity`（`error` 或 `warning`，默认 `error`）、`diagnosticsTimeoutMs`（默认 3000，上限 30000）、`startupTimeoutMs`（默认 15000，上限 120000）、`initializationOptions`、`settings`，以及和 MCP 服务器相同的 `sandbox`，见 lsp 一节）。
 
 路径（`Paths`）：`home` = `$WANLI_HOME` 或 `~/.wanli`；`projectRoot` = 最近的含 `.git` 的祖先目录，否则 cwd；`projectStateDir` = `<home>/projects/<哈希>`；`sessionsDir` = `<home>/sessions`。
 
@@ -417,6 +420,22 @@ Gemini（`gemini.ts`）：
 - 给模型的文字里用「事件 + 配置里的序号」（如 `PostToolUse hook #1`）指代钩子，不带命令本身：命令里可能有凭据，它只留在本地日志的 `run.command` 里。
 - 日志：每次运行都是一条 `hook` 事件（`HookRun`：事件、命令、工具、退出码、耗时、`outcome`、`reason`、给模型的 `feedback`）。工具事件的由循环追加，另外两个由 `App.run` 追加。子 agent 用的是同一批包装过的工具，它的钩子运行记在子会话的日志里。
 
+### lsp
+
+语言服务器客户端（`src/lsp/`，#157）。`createLsp({ config, projectRoot, env, hiddenEnv, launch })` 返回 `wrapTool`、`status`、`restart`、`onChange`、`close`；`config` 必须来自用户级配置文件（`loadConfig` 保证 `config.lsp` 不含项目文件的内容）。没有内置服务器，不探测、不下载。模型没有可调用的 LSP 工具（v1）。
+
+- 触发：`wrapTool` 只包 `read`、`write`、`edit`，其他工具原样返回。`write`/`edit` 成功（不是 `isError`）之后，对扩展名匹配的每个服务器取一次诊断，放进 `ToolResult.diagnostics`。`read` 只启动服务器并 `didOpen`，不等待、不产生运行记录。路径取自 `ctx.granted`（循环已经授权的请求），不重新解析工具参数。组装根把它包在钩子外面（`lsp.wrapTool(hooks.wrapTool(tool))`），所以服务器看到的是 `PostToolUse` 钩子（比如格式化）处理之后的文件。扩展名按文件名结尾匹配（可以写 `.d.ts`）。读文件之前确认路径没有变成符号链接（`realpathExisting(path)` 仍是它自己），变了就不读、并从服务器里关掉：否则沙箱里的命令可以把一个已打开的文件换成指向项目外的链接，让 harness 把那个文件的内容交给服务器。bash、MCP、memory、撤销不触发。
+- 沙箱：经组装根注入的 `launch`（`createServerLauncher`，`kind: 'lsp'`）启动，和 bash、MCP 服务器是同一条路径。默认项目只读、断网、凭据目录和模型 key 不可见，可写的只有 `<home>/lsp/<server>/`（`WANLI_LSP_DATA`）和私有 `/tmp`。fail closed：没有 `launch`、平台没有后端、探测失败、名单代理起不来、启动器抛错，服务器都记为 `failed`，不会不受限启动；全局 `sandbox.mode: off` 不算。唯一不受限的路径是用户级配置里该服务器的 `sandbox.enabled: false`，这时 `warnings` 里有一条。
+- 进程：每个服务器在一个项目根上一个进程，第一次用到时启动（`initialize` 受 `startupTimeoutMs` 限制），`close()` 时结束（`shutdown`/`exit`，然后对进程组 SIGTERM、SIGKILL）。进程管理是从 `src/mcp` 复制过来的（模块互不引用）。退出或启动失败后记为 `failed`，下次用到时重启，失败的间隔从 1 秒起翻倍到 60 秒；`restart(server?)` 是用户发起的，无视退避。
+- 文件同步：每个文件 `didOpen` 一次，之后每次改动发全文 `didChange` 和 `didSave`（rust-analyzer 的 cargo check 只在保存时运行）。同时打开的文件最多 100 个，超出时先 `didClose` 最久没碰的；磁盘上被别人改过的文件在下次用到时重新同步，被删掉的关闭。
+- 等待：服务器声明了 `diagnosticProvider` 就发 `textDocument/diagnostic`（pull），否则等 `publishDiagnostics`；两种来源的结果去重合并。收到这次改动之后的结果、之后 200 ms 没有新的、并且服务器没有进行中的 `$/progress` 时结束，最长 `diagnosticsTimeoutMs`；`ctx.signal` 中止时立即结束。超时、没启动、崩溃都不让工具调用失败：运行记为 `timeout` 或 `unavailable`，`feedback` 是一行说明。
+- 内容：报的是被改文件当前的全部问题，不比较改动前后。默认只取 error，`severity: warning` 加上 warning，hint 和 information 丢弃。每个文件最多 20 条，每条消息最多 300 个字符，整块最多 4000 个字符，超出的只说还有几条。`DiagnosticsRun.errors`/`warnings` 是服务器报告的总数，`shown` 是给了模型的那些。
+- 服务器的内容不可信：消息最大 4 MB，超过即断开；诊断文字压成一行、去掉控制字符和不可见字符，不能闭合包住它的 `<diagnostics>` 块，块里说明这是数据不是指令；不是这个项目里已打开文件的 URI 的诊断丢弃。服务器发来的请求只答 `workspace/configuration`（用 `settings`）、`workspace/workspaceFolders`、`client/registerCapability`、`client/unregisterCapability`、`window/workDoneProgress/create`；`workspace/applyEdit` 回 `applied: false`，其余回 method not found。客户端不执行服务器要求的任何修改或命令。
+- 子 agent：共享工作区的子 agent 用的是同一批包装过的工具，诊断记在子会话的日志里；git worktree 里的子 agent 的文件工具是另外构造的，没有诊断（v1）。
+- 密钥：`env` 里的 `${NAME}` 取自 harness 的环境；状态和错误信息里不出现 `env` 的值。
+- 界面：`App.lspStatus()`、`restartLsp(server?)`、`onLspChange`；CLI 的 `/lsp`、`/lsp restart [name]`，工具结果下面显示错误数和明细；协议的 `ServerInfo.lsp`、`status/get` 的 `lsp`、`lsp/restart`、`lsp/changed`。
+- 测试：用仓库内的假语言服务器脚本（`src/lsp/testing.ts`，stdio）和临时目录，不联网。README 里五个服务器的配置在 Linux 上经真实沙箱跑过，见 README 的「服务器配置示例及验证情况」；macOS、原生 Windows 没有验证。
+
 ### memory
 
 长期记忆的 CLI 阶段（#35 Phase 1）。`createMemoryStore({ home, projectStateDir }): MemoryStore`、`createMemoryTool(store): Tool`。桌面端的记忆管理（Phase 2）通过协议的 `memory/*` 请求用同一个 store，见「server」和「desktop-renderer」。
@@ -486,6 +505,7 @@ Gemini（`gemini.ts`）：
 - `session/list` 的标题取第一条用户消息的首行；读日志不得拿写锁。
 - `memory/list`、`memory/read`、`memory/write`、`memory/delete`（`src/server/memory.ts`）：界面替用户查看和修改长期记忆，等同于 CLI 的 `/memory`，是用户自己的动作，所以不经过模型的审批。只需要 `initialize`，不需要打开会话；参数只有 `scope`（`user`/`project`）和可选的 `topic`，没有路径，未知字段一律拒绝；读写全部交给 `MemoryStore`（主题名校验、预算、凭据检查、不跟随符号链接都在那里）。`memory/read` 带回内容的 SHA-256 作为 `revision`，写和删可以带 `ifRevision`，对不上就回 `memory_conflict`、不动文件。这些请求不往任何会话日志里写东西，也不改变已打开会话的系统提示：改动只对之后新开的会话生效，而新会话看到的记忆照旧记在它自己的系统消息里（模型可见 ⟺ 已记录不变）。
 - `mcp/reconnect`：用户发起的 MCP 重连（`app.reconnectMcp(server?)`），可指定一个服务器，回重连之后的 `mcp` 状态和 `warnings`。只需要 `initialize`，回合进行中也可以发；服务器仍然连不上不算错误，体现在状态里。桌面端 MCP 列表里失败服务器的「重试」发的就是它，不再重启整个进程。
+- `lsp/restart`、`lsp/changed`（#157，增量，不提升协议版本）：`ServerInfo.lsp` 和 `status/get` 的 `lsp` 是语言服务器列表（名称、状态、扩展名、是否在沙箱里、错误）；状态变化时发 `lsp/changed`（整个列表）；`lsp/restart {server?}` 是用户发起的重启，回新列表和 `warnings`，只需要 `initialize`，回合进行中也可以发。工具结果里的诊断随 `tool_end` 的 `result.diagnostics` 和日志的 `diagnostics` 事件到达界面。
 - `background/stop`、`background/changed`（#124，增量，不提升协议版本）：`ServerInfo.background` 和 `status/get` 的 `background` 是模型启动的后台命令列表；列表变化时发 `background/changed`（整个列表）；`background/stop {id}` 是用户发起的停止，回 `stopped` 和新列表，只需要 `initialize`，回合进行中也可以发。
 - `skill/list`、`skill/expand`（#105）：界面列出可以当命令运行的 skill（名称、描述、`scope`、`SKILL.md` 路径、参数提示），以及把 `{ name, arguments? }` 展开成一回合的输入 `{ input, skill }`。和 `memory/*` 一样只需要 `initialize`、不需要打开会话，不往任何日志里写东西；`name` 只能是 skill 名（不是路径），未知字段拒绝。界面随后用 `turn/run` 把 `input` 原样发出去，所以模型看到的就是日志里的那条用户消息。这是协议的增量扩展，`PROTOCOL_VERSION` 不变；旧内核回 `unknown_method`，界面就不提供 skill 命令。
 - `session/fork`：把已打开的会话 `seq <= uptoSeq` 的事件（`sessions.fork`，切点不会落在工具调用和它的结果之间）复制成带 `parentId` 的新会话，回它的摘要；本进程继续服务原会话，界面另开一个进程打开新会话。原会话的日志不截断、不改写。带 `restoreFiles` 时先把 `uptoSeq` 之后开始的回合逐个 `app.undo`（记在原会话里，和 `session/undo` 一样），再分叉；这些回合里有一个没有回合开始的快照、或快照没有开启时，在动任何文件之前以 `rewind_unavailable` 拒绝，界面可以不带 `restoreFiles` 再请求一次。撤销到一半失败（包括某个回合的改动和之后的修改合并不了）时不建新会话。回合的划分在 `rewind.ts`（CLI 在 `src/cli/rewind.ts` 有同样的规则，模块互不引用）。
@@ -596,6 +616,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - 计划模式：输入区的模式选择器和 Shift+Tab 里多一项「计划」（`/plan` 也可以）。它以 `read-only` 重新连接会话并记住原来的模式，说明文字和 CLI 用同一份（`desktop/src/renderer/src/state/plan.ts`，CLI 的测试核对两边一字不差），同样拼在下一条用户消息末尾；对话里只显示用户输入的部分和一行模式变化的标记。模型给出计划后输入区上方出现「批准计划并执行」（`/go`），它以原来的模式重新连接并发出批准的一回合；「退出计划模式」不批准直接回到原来的模式。打开一个日志停在计划模式的会话时，界面以 `read-only` 重新连接它。
 - 长期记忆：侧栏的「记忆」打开一个对话框，列出用户级和当前项目的项目级记忆（`MEMORY.md` 和主题文件），可以查看、编辑、新建主题、删除。渲染进程只调用 `window.wanli.memory(projectId, method, params)`；主进程校验参数后为这个项目起一个只做 `initialize` 的内核进程转发请求，渲染进程和主进程都不直接读写记忆文件。内容只放在文本框里，不当作 Markdown 渲染；保存和删除带上读到时的 `revision`，文件在此期间被改过就不覆盖并说明原因。模型的 `memory` 工具要写记忆时仍然走原有的审批卡片，卡片标明是用户级还是项目级记忆；用户级记忆的卡片没有「本会话/本项目始终允许」，因为内核不接受对它的长期许可。
 - 模型输出和工具输出是不可信内容：Markdown 渲染不得执行脚本或加载远程资源，链接不在应用内打开。
+- 语言服务器（#157）：状态面板列出 `ServerInfo.lsp`（状态、扩展名、是否在沙箱里、错误）和「重启」/「重试」按钮（`lsp/restart`）；改文件的工具行上显示诊断的错误数，展开后是各服务器的明细。明细来自日志的 `diagnostics` 事件（运行中的回合先用 `tool_end` 带来的同一份），附在工具结果后面的诊断文字不算进改动的 diff。主进程校验 `lsp` 列表（数量、状态取值、长度），不合法的整份丢弃。
 - 浏览器预览：`npm run dev:web` 之类的方式用一个假的 `window.wanli`（内置与设计稿相同的场景数据）在普通浏览器里跑起整个界面，供开发和截图比对。
 
 ### packaging（`desktop/build/`、`desktop/scripts/`、`desktop/electron-builder.yml`、`.github/workflows/desktop.yml`）
@@ -615,6 +636,7 @@ Windows 上默认仍然是 WSL2 + bubblewrap。`MxcSandboxBackend`（`src/tools/
 - **记忆不回退、不加密、不去重。** `/undo`、`/rewind` 不还原记忆文件；文件是明文，凭据检查只认常见形状；`write` 是整文件替换，两个会话同时改同一个文件时后写的覆盖先写的（审批里的 diff 以写入前一刻的内容为准）。
 - **第一轮的版本打不开第二轮写过的会话。** 新事件类型（`compaction_part`、`checkpoint`、`restore`、`tools`）不提升格式版本，而读取方遇到不认识的事件类型会报错并指出行号，不会猜着读。新版本读旧会话没有问题。
 - **会话锁只在同一台机器上能判断持有者是否还活着。** 锁文件记录的主机名不同，或无法判断时，一律当作仍被持有；网络文件系统上的行为没有测过。
+- **语言服务器诊断是最小实现。** 只在 `write`/`edit` 之后报被改的那个文件，不报因此出错的其他文件；bash 改的文件不触发；git worktree 里的子 agent 没有；模型不能主动查询诊断、定义或引用。默认最多等 3 秒，大项目上服务器还在索引时模型只会得到「not available」。macOS 没有沙箱后端，语言服务器只能以 `sandbox.enabled: false` 运行；原生 Windows（MXC）没有验证过。沙箱里项目只读、断网，要写缓存或下载依赖的服务器需要按 README 调整。
 - **stdio MCP 服务器在沙箱里，HTTP 服务器不在。** stdio 服务器默认只能读项目、只能写自己的数据目录和私有 `/tmp`、没有网络；沙箱用不了就不启动。用户在用户级配置里写 `sandbox.enabled: false` 的服务器以你的身份不受限运行（环境里不带模型密钥），启动时有警告。全局的 `sandbox.mode: off` 不会让 MCP 服务器不受限。原生 MXC 引擎只能直接启动 `.exe`/`.com`，`npx` 这类脚本启动器要写成 `node.exe` 加脚本路径。HTTP 服务器由 harness 进程直接访问，约束它的只有 `mcp` 权限审批。服务器只能在用户级配置里添加。连接断开后不在后台重连，而是在下一次调用或用户执行 `/mcp`（桌面端点「重试」）时重连；连接断开时已经发出的调用不会重发，服务器可能已经执行过它。工具列表会在重连或服务器通知后变化，系统提示里的工具说明不随之更新。配置里直接写的 `env`、`headers` 值短于 8 个字符时不做脱敏（否则 `1`、`info` 这类值会把输出改得面目全非）；密钥请用 `${环境变量}` 引用，引用的值 3 个字符起就脱敏。
 - **快照不含被忽略的文件。** `.gitignore` 忽略的文件、`.git/`、`.wanli/`、超过 10 MB 或读不了的文件不记录也不恢复；空目录记录不了；权限位只保留可执行位。恢复会覆盖未记录内容时拒绝执行，不会强行覆盖。
 - **`/undo` 的合并按行、不问人。** 被撤销的回合改过的文件，之后别人又改了同一个文件时做三方合并；改到了同样的行、文件是二进制或符号链接、或者文件是这个回合新建/删除的，就拒绝撤销并列出文件，由人自己处理后再撤销，没有逐个文件选择或强行覆盖的办法。合并干净不代表语义正确（撤销前的状态记在 `restore` 事件的 `before` 快照里）。别的会话在这个回合的工具调用运行期间改的内容会算作这个回合的改动。

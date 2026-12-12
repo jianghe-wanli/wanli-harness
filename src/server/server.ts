@@ -239,6 +239,8 @@ export class ProtocolServer {
         return this.#status(params)
       case 'mcp/reconnect':
         return this.#reconnectMcp(params)
+      case 'lsp/restart':
+        return this.#restartLsp(params)
       case 'background/stop':
         return this.#stopBackground(params)
       case 'memory/list':
@@ -311,6 +313,7 @@ export class ProtocolServer {
         app.onBackgroundChange(() =>
           this.#notify('background/changed', { background: app.background() }),
         )
+        app.onLspChange(() => this.#notify('lsp/changed', { lsp: app.lspStatus() }))
       } finally {
         this.#initializing = false
         this.#starting = undefined
@@ -507,6 +510,7 @@ export class ProtocolServer {
     return {
       sandbox: await sandboxInfo(app),
       mcp: app.mcpStatus(),
+      lsp: app.lspStatus(),
       background: app.background(),
       warnings: this.#allWarnings(app),
     }
@@ -533,6 +537,22 @@ export class ProtocolServer {
     }
     const mcp = await app.reconnectMcp(server)
     return { mcp, warnings: this.#allWarnings(app) }
+  }
+
+  async #restartLsp(params: unknown): Promise<Result<'lsp/restart'>> {
+    const app = this.#requireApp()
+    const { server } = objectParams(params)
+    if (server !== undefined && typeof server !== 'string') {
+      throw new ProtocolFailure('invalid_params', '"server" must be the name of a language server.')
+    }
+    if (server !== undefined && !app.lspStatus().some((entry) => entry.name === server)) {
+      throw new ProtocolFailure(
+        'invalid_params',
+        'No language server with that name is configured.',
+      )
+    }
+    const lsp = await app.restartLsp(server)
+    return { lsp, warnings: this.#allWarnings(app) }
   }
 
   /** The user's own memory requests: no session, no approval, nothing appended to a log. */
@@ -618,6 +638,7 @@ export class ProtocolServer {
       permissionMode: app.config.permissions.mode,
       sandbox: await sandboxInfo(app),
       mcp: app.mcpStatus(),
+      lsp: app.lspStatus(),
       background: app.background(),
       pricing: { ...app.config.pricing },
       checkpoints: app.config.checkpoints.enabled,

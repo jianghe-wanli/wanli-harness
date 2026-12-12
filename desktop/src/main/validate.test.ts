@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { checkBackground, checkRequest } from './validate.ts'
+import { checkBackground, checkRequest, checkLsp } from './validate.ts'
 
 test('session/fork from the interface carries only a fork point and the restore flag', () => {
   expect(checkRequest('session/fork', {})).toEqual({ method: 'session/fork', params: {} })
@@ -32,6 +32,42 @@ test('mcp/reconnect from the interface names at most one server', () => {
     { server: 'files', command: 'other' },
   ]) {
     expect(() => checkRequest('mcp/reconnect', params)).toThrow()
+  }
+})
+
+test('lsp/restart from the interface names at most one server', () => {
+  expect(checkRequest('lsp/restart', {})).toEqual({ method: 'lsp/restart', params: {} })
+  expect(checkRequest('lsp/restart', { server: 'typescript' })).toEqual({
+    method: 'lsp/restart',
+    params: { server: 'typescript' },
+  })
+  for (const params of [{ server: '' }, { server: 7 }, { server: 'ts', command: 'other' }]) {
+    expect(() => checkRequest('lsp/restart', params)).toThrow()
+  }
+})
+
+test('a language server list is rebuilt from checked fields or dropped', () => {
+  expect(
+    checkLsp([
+      {
+        name: 'ts',
+        state: 'failed',
+        extensions: ['.ts'],
+        error: 'gone',
+        sandbox: 'sandboxed',
+        x: 1,
+      },
+    ]),
+  ).toEqual([
+    { name: 'ts', state: 'failed', extensions: ['.ts'], error: 'gone', sandbox: 'sandboxed' },
+  ])
+  for (const bad of [
+    undefined,
+    [{ name: 'ts', state: 'odd', extensions: [], sandbox: 'sandboxed' }],
+    [{ name: 'ts', state: 'ready', extensions: [1], sandbox: 'sandboxed' }],
+    [{ name: 'ts', state: 'ready', extensions: [], sandbox: 'none' }],
+  ]) {
+    expect(checkLsp(bad)).toBeUndefined()
   }
 })
 

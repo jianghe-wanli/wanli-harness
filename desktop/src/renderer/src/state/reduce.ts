@@ -48,7 +48,7 @@ export type Action =
   | { type: 'question_closed'; requestId: number }
   | {
       type: 'status'
-      status: Partial<Pick<ServerInfo, 'sandbox' | 'mcp' | 'background' | 'warnings'>>
+      status: Partial<Pick<ServerInfo, 'sandbox' | 'mcp' | 'lsp' | 'background' | 'warnings'>>
     }
   /** The user saved other prices; what the log says was used is priced again. */
   | { type: 'pricing'; pricing: ServerInfo['pricing'] }
@@ -93,6 +93,8 @@ function echoKey(body: SessionEventBody): string | undefined {
       return `usage:${body.source ?? ''}:${body.usage.inputTokens}:${body.usage.outputTokens}`
     case 'permission':
       return `p:${JSON.stringify(body.request)}`
+    case 'diagnostics':
+      return `d:${body.toolCallId}:${body.run.server}:${body.run.file}`
     default:
       return undefined
   }
@@ -146,6 +148,12 @@ function foldTurnEvent(state: SessionState, event: AgentEvent, at: string): Part
         ...announce(
           state,
           [
+            // In the order the log has them: what language servers said, then the result.
+            ...(event.result.diagnostics ?? []).map((run): SessionEventBody => ({
+              type: 'diagnostics',
+              run,
+              toolCallId: event.call.id,
+            })),
             {
               type: 'message',
               message: {
@@ -342,6 +350,8 @@ export function messageAction(message: ConnectionMessage, at: string): Action {
       return { type: 'approval_cancelled', id: message.params.id }
     case 'background/changed':
       return { type: 'status', status: { background: message.params.background } }
+    case 'lsp/changed':
+      return { type: 'status', status: { lsp: message.params.lsp } }
     case 'question/cancelled':
       return { type: 'question_closed', requestId: message.params.id }
   }

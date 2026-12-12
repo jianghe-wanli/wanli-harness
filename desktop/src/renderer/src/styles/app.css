@@ -424,6 +424,13 @@ button.row:hover code {
   margin-bottom: 10px;
   color: var(--text);
 }
+.out .diag {
+  margin-top: 10px;
+}
+.out .diag .bad,
+.row .stt.bad {
+  color: var(--red);
+}
 .think {
   color: var(--text2);
   font-size: 13px;

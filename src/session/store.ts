@@ -441,6 +441,32 @@ function eventProblem(value: unknown, expectedSeq: number): string | undefined {
         return 'malformed hook event'
       }
       return undefined
+    case 'diagnostics':
+      if (
+        !isRecord(value.run) ||
+        typeof value.run.server !== 'string' ||
+        typeof value.run.file !== 'string' ||
+        !['ok', 'timeout', 'unavailable'].includes(value.run.outcome as string) ||
+        typeof value.run.durationMs !== 'number' ||
+        typeof value.run.errors !== 'number' ||
+        typeof value.run.warnings !== 'number' ||
+        !Array.isArray(value.run.shown) ||
+        !value.run.shown.every(
+          (entry) =>
+            isRecord(entry) &&
+            (entry.severity === 'error' || entry.severity === 'warning') &&
+            typeof entry.line === 'number' &&
+            typeof entry.column === 'number' &&
+            typeof entry.message === 'string' &&
+            (entry.code === undefined || typeof entry.code === 'string'),
+        ) ||
+        (value.run.reason !== undefined && typeof value.run.reason !== 'string') ||
+        (value.run.feedback !== undefined && typeof value.run.feedback !== 'string') ||
+        typeof value.toolCallId !== 'string'
+      ) {
+        return 'malformed diagnostics event'
+      }
+      return undefined
     default:
       // Guessing what an unknown event means could change what the model sees, so it is refused.
       return `unknown event type ${JSON.stringify(value.type)} (written by a newer wanli version?)`

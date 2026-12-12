@@ -22,6 +22,7 @@ import type {
   Compactor,
   Decision,
   BackgroundCommandStatus,
+  LspServerStatus,
   McpServerStatus,
   PermissionEngine,
   PermissionRequest,
@@ -146,6 +147,8 @@ export interface FakeAppSpec {
   compactor?: Compactor
   /** What `app.background()` reports; `stopBackground` marks a running one as stopped by the user. */
   background?: BackgroundCommandStatus[]
+  /** What `app.lspStatus()` reports. */
+  lsp?: LspServerStatus[]
   /** What `app.mcpStatus()` reports. */
   mcp?: McpServerStatus[]
   /** What `app.reconnectMcp()` turns the status into; it is left as it is when absent. */
@@ -405,6 +408,11 @@ export function fakeWorld(spec: FakeAppSpec = {}): FakeWorld {
         return true
       },
       onBackgroundChange: () => () => undefined,
+      lspStatus: () => spec.lsp ?? [],
+      async restartLsp() {
+        return spec.lsp ?? []
+      },
+      onLspChange: () => () => undefined,
       mcpStatus: () => spec.mcp ?? [],
       async reconnectMcp() {
         if (spec.reconnectMcp !== undefined) spec.mcp = spec.reconnectMcp()

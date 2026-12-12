@@ -20,6 +20,7 @@ import type {
   ApprovalAnswer,
   ApprovalOrigin,
   BackgroundCommandStatus,
+  LspServerStatus,
   McpServerStatus,
   PermissionRequest,
   PermissionVerdict,
@@ -107,6 +108,8 @@ export interface ServerInfo {
   permissionMode: PermissionMode
   sandbox: SandboxInfo
   mcp: McpServerStatus[]
+  /** The configured language servers, in configuration order. */
+  lsp: LspServerStatus[]
   /** The background commands the model started, running and recently ended, oldest first. */
   background: BackgroundCommandStatus[]
   /** All zero means unknown: show token counts, no cost. */
@@ -218,10 +221,10 @@ export interface ClientMethods {
   }
   /** `App.compact`. */
   'session/compact': { params: Record<string, never>; result: { compacted: boolean } }
-  /** Sandbox, MCP, background commands and warnings as they are now. */
+  /** Sandbox, MCP, language servers, background commands and warnings as they are now. */
   'status/get': {
     params: Record<string, never>
-    result: Pick<ServerInfo, 'sandbox' | 'mcp' | 'background' | 'warnings'>
+    result: Pick<ServerInfo, 'sandbox' | 'mcp' | 'lsp' | 'background' | 'warnings'>
   }
   /**
    * Asked for by the user: stops background command `id` and everything it
@@ -244,6 +247,16 @@ export interface ClientMethods {
   'mcp/reconnect': {
     params: { server?: string }
     result: Pick<ServerInfo, 'mcp' | 'warnings'>
+  }
+  /**
+   * Asked for by the user: stops the language servers, all of them or only
+   * `server`, and starts those again that were running or had failed. May be
+   * sent while a turn runs; needs no open session. A server that still fails
+   * is reported in `lsp`, not as an error.
+   */
+  'lsp/restart': {
+    params: { server?: string }
+    result: Pick<ServerInfo, 'lsp' | 'warnings'>
   }
   /**
    * The `memory/*` requests are the user's own view of long-term memory, as
@@ -326,6 +339,8 @@ export interface ServerNotifications {
   'approval/cancelled': { id: number }
   /** A background command started or ended: the whole list as it is now. */
   'background/changed': Pick<ServerInfo, 'background'>
+  /** A language server started, became ready or went away: the whole list as it is now. */
+  'lsp/changed': Pick<ServerInfo, 'lsp'>
   /** The `question/ask` request with this id no longer needs an answer: the turn was aborted. */
   'question/cancelled': { id: number }
 }

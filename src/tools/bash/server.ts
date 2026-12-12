@@ -43,6 +43,8 @@ export interface ServerStart {
   env: Record<string, string>
   cwd: string
   sandbox: McpSandboxConfig
+  /** What kind of server it is, which names its data directory. Defaults to `mcp`. */
+  kind?: 'mcp' | 'lsp'
 }
 
 export type ServerLaunch =
@@ -58,8 +60,10 @@ export type ServerLaunch =
 
 export type ServerLauncher = (start: ServerStart) => Promise<ServerLaunch>
 
-/** The variable that tells a server where its own writable directory is. */
+/** The variable that tells an MCP server where its own writable directory is. */
 export const SERVER_DATA_ENV = 'WANLI_MCP_DATA'
+/** The same for a language server, which keeps its directory apart from an MCP server of the same name. */
+export const LSP_DATA_ENV = 'WANLI_LSP_DATA'
 
 const LOADER_VARIABLE = /^LD_/
 const SERVER_NAME = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
@@ -105,7 +109,8 @@ export function createServerLauncher(options: ServerLauncherOptions): ServerLaun
         if (bad !== undefined)
           return refuse(`sandbox.${key} entry "${bad}" is not an absolute path`)
       }
-      const dataDir = join(home, 'mcp', start.name)
+      const kind = start.kind ?? 'mcp'
+      const dataDir = join(home, kind, start.name)
       try {
         // What a server keeps is the user's alone, also where the harness home can be entered by others.
         mkdirSync(dataDir, { recursive: true, mode: 0o700 })
@@ -150,7 +155,7 @@ export function createServerLauncher(options: ServerLauncherOptions): ServerLaun
       const command = {
         file: start.command,
         args: start.args,
-        env: { ...start.env, [SERVER_DATA_ENV]: dataDir },
+        env: { ...start.env, [kind === 'lsp' ? LSP_DATA_ENV : SERVER_DATA_ENV]: dataDir },
       }
       if (backend.serve !== undefined) return await backend.serve(request, start.cwd, command)
 
