@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -595,6 +596,59 @@ describe('a server that fails', () => {
     expect(result.diagnostics?.[0]?.outcome).toBe('unavailable')
     await until(() => lsp.status()[0]?.state === 'failed')
     expect(lsp.status()[0]?.error).toContain('longer than')
+  })
+})
+
+describe('files and paths', () => {
+  it('goes by the ending of the name, so a server can be given .d.ts', async () => {
+    const lsp = lspOf({ fake: server({}, { extensions: ['.d.fk'] }) })
+    expect((await write(lsp, 'a.fk', 'ERROR x\n')).diagnostics).toBeUndefined()
+    expect((await write(lsp, 'a.d.fk', 'ERROR x\n')).diagnostics?.[0]?.errors).toBe(1)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'reports files of a project that was opened through a link',
+    async () => {
+      const link = join(state, 'link')
+      symlinkSync(dir, link)
+      const lsp = lspOf({ fake: server() }, { projectRoot: link })
+      const run = (await write(lsp, 'a.fk', 'ERROR x\n')).diagnostics?.[0]
+      expect(run).toMatchObject({ outcome: 'ok', errors: 1 })
+      expect(run?.feedback).toContain('file="a.fk"')
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'does not hand a server what an open file was turned into a link to',
+    async () => {
+      const secret = join(state, 'secret')
+      writeFileSync(secret, 'ERROR the secret\n')
+      const lsp = lspOf({ fake: server() })
+      await write(lsp, 'a.fk', 'fine\n')
+      rmSync(join(dir, 'a.fk'))
+      symlinkSync(secret, join(dir, 'a.fk'))
+      await write(lsp, 'b.fk', 'fine\n')
+      expect(readFileSync(log(), 'utf8')).not.toContain('the secret')
+      expect(methods()).toContain('textDocument/didClose')
+    },
+  )
+
+  it('ends quietly when the turn was stopped while the server may not be started again yet', async () => {
+    const lsp = lspOf({ fake: server({ initialize: 'exit' }) }, { restartDelayMs: 60_000 })
+    await write(lsp, 'a.fk', 'ERROR x\n')
+    const stopped = new AbortController()
+    stopped.abort()
+    const unheard: unknown[] = []
+    const hear = (reason: unknown): void => void unheard.push(reason)
+    process.on('unhandledRejection', hear)
+    try {
+      const result = await write(lsp, 'a.fk', 'ERROR y\n', stopped.signal)
+      expect(result.diagnostics?.[0]?.outcome).toBe('unavailable')
+      await new Promise((done) => setTimeout(done, 20))
+      expect(unheard).toEqual([])
+    } finally {
+      process.off('unhandledRejection', hear)
+    }
   })
 })
 

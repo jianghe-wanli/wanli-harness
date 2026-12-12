@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises'
-import { extname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { basename, extname, relative, resolve, sep } from 'node:path'
 import type { LspConfig, LspServerConfig, McpSandboxConfig } from '../core/config.ts'
 import { errorMessage } from '../core/errors.ts'
+import { isPathUnder, realpathExisting, samePath } from '../core/paths.ts'
 import type { DiagnosticsRun, LspServerStatus, Tool, ToolContext } from '../core/types.ts'
 import { Connection } from './connection.ts'
 import { notAvailable, oneLine, report } from './format.ts'
@@ -94,6 +95,8 @@ class Server {
   #starting: Promise<Connection> | undefined
   /** The server of a start still under way, so that stopping need not wait for its answer. */
   #opening: Connection | undefined
+  /** Every server process not yet known to be gone, so that closing waits for all of them. */
+  readonly #live = new Set<Connection>()
   /** Checks take their turn: a server is told about one change at a time. */
   #turn: Promise<unknown> = Promise.resolve()
   #failures = 0
@@ -111,7 +114,9 @@ class Server {
   }
 
   handles(path: string): boolean {
-    return this.#config.enabled && this.#config.extensions.includes(extname(path).toLowerCase())
+    // By ending, not by `extname`: a server may be given `.d.ts`.
+    const name = basename(path).toLowerCase()
+    return this.#config.enabled && this.#config.extensions.some((ending) => name.endsWith(ending))
   }
 
   status(): LspServerStatus {
@@ -325,6 +330,7 @@ class Server {
     })
     const opened = connection
     this.#opening = opened
+    this.#live.add(opened)
     if (early !== undefined) opened.fail(early)
     try {
       if (this.#closed || generation !== this.#generation) throw new Error('the server was stopped')
@@ -403,6 +409,10 @@ class Server {
       () => undefined,
     )
     await connection?.shutdown(SHUTDOWN_WAIT_MS)
+    // Also the ones that failed on their own: their processes may still be on their way out.
+    await Promise.all(
+      [...this.#live].map((left) => left.close().then(() => this.#live.delete(left))),
+    )
   }
 
   async restart(): Promise<void> {
@@ -412,7 +422,8 @@ class Server {
     this.#failures = 0
     this.#retryAt = 0
     if (!wasUsed) return
-    await this.#start().catch(() => undefined)
+    // A file tool may have started it again while the old one was shutting down.
+    await this.#ready().catch(() => undefined)
   }
 
   async close(): Promise<void> {
@@ -438,6 +449,8 @@ function within<T>(
   deadline: number,
   signal: AbortSignal,
 ): Promise<T | 'late' | 'aborted'> {
+  // Whoever stops waiting leaves nobody to hear that it failed.
+  promise.catch(() => undefined)
   return new Promise((resolve, reject) => {
     if (signal.aborted) return resolve('aborted')
     const done = (): void => {
@@ -469,9 +482,13 @@ function within<T>(
   })
 }
 
-/** The text of a file, or `undefined` when it is gone, too large or not text. */
+/**
+ * The text of a file, or `undefined` when it is gone, too large, not text, or no longer the file
+ * that was allowed: a path that has become a link since leads wherever its author likes.
+ */
 async function readText(path: string): Promise<string | undefined> {
   try {
+    if (!samePath(realpathExisting(path), path)) return undefined
     const bytes = await readFile(path)
     if (bytes.length > MAX_FILE_BYTES || bytes.includes(0)) return undefined
     return bytes.toString('utf8')
@@ -480,8 +497,17 @@ async function readText(path: string): Promise<string | undefined> {
   }
 }
 
+function withoutLinks(path: string): string {
+  try {
+    return realpathExisting(path)
+  } catch {
+    return path
+  }
+}
+
 export function createLsp(options: LspOptions): Lsp {
-  const projectRoot = resolve(options.projectRoot)
+  // Spelled the way the paths of granted requests are: without links.
+  const projectRoot = withoutLinks(resolve(options.projectRoot))
   const listeners = new Set<() => void>()
   const changed = (): void => {
     for (const listener of [...listeners]) listener()
@@ -495,8 +521,7 @@ export function createLsp(options: LspOptions): Lsp {
     const paths = new Set<string>()
     for (const request of ctx.granted ?? []) {
       if (request.kind !== kind) continue
-      const inside = relative(projectRoot, request.path)
-      if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) continue
+      if (samePath(request.path, projectRoot) || !isPathUnder(request.path, projectRoot)) continue
       paths.add(request.path)
     }
     return [...paths]
