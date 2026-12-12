@@ -1713,6 +1713,68 @@ describe.skipIf(process.platform === 'win32')('background commands', () => {
     await app.close()
   })
 
+  it('a write is followed by the note, then diagnostics, then hook feedback, each as logged', async () => {
+    await writeFile(
+      join(root, 'home', 'config.yaml'),
+      JSON.stringify({
+        hooks: {
+          // Long enough for the background command to end before the write is done.
+          PreToolUse: [{ command: 'sleep 1', tools: ['write'] }],
+          PostToolUse: [{ command: `echo '{"feedback":"lint: 1 error"}'`, tools: ['write'] }],
+        },
+        lsp: {
+          servers: {
+            fake: {
+              command: process.execPath,
+              args: [FAKE_LSP_SERVER, '{}'],
+              extensions: ['.fk'],
+              diagnosticsTimeoutMs: 20_000,
+              sandbox: { enabled: false },
+            },
+          },
+        },
+      }),
+    )
+    const llm = new ScriptedLLM([
+      bash('b1', 'bash', { command: 'sleep 0.3; exit 3', background: true }),
+      bash('b2', 'write', { path: 'a.fk', content: 'ERROR bad thing\n' }),
+      { text: 'done' },
+    ])
+    const app = await createApp({ ...options([]), llm })
+    const session = await app.newSession()
+    await app.run(session, 'go')
+
+    const result = toolResults(session).at(-1) ?? ''
+    const events = session.events()
+    const diagnostics = events.flatMap((event) => (event.type === 'diagnostics' ? [event] : []))
+    const hook = events.flatMap((event) =>
+      event.type === 'hook' && event.run.event === 'PostToolUse' ? [event] : [],
+    )
+    expect(diagnostics.map((event) => event.toolCallId)).toEqual(['b2'])
+    expect(hook.map((event) => event.toolCallId)).toEqual(['b2'])
+    const parts = [diagnostics[0]?.run.feedback ?? '', hook[0]?.run.feedback ?? '']
+    expect(parts[0]).toContain('bad thing')
+    expect(parts[1]).toContain('lint: 1 error')
+    expect(result.endsWith(`\n\n${parts.join('\n\n')}`)).toBe(true)
+    const own = result.slice(0, -`\n\n${parts.join('\n\n')}`.length)
+    expect(own.split('\n\n').at(-1)).toMatch(
+      /^\[Background commands: bg-1 ended by itself, exit code 3/,
+    )
+    expect(result.match(/Background commands/g)).toHaveLength(1)
+
+    // In the log: the diagnostics, the hook, then the message that carries all three.
+    const at = (found: unknown): number => events.indexOf(found as (typeof events)[number])
+    const message = events.findLastIndex(
+      (event) => event.type === 'message' && event.message.role === 'tool',
+    )
+    expect(at(diagnostics[0])).toBeLessThan(at(hook[0]))
+    expect(at(hook[0])).toBeLessThan(message)
+    const sent = JSON.stringify(llm.requests.at(-1)?.messages)
+    expect(sent).toContain(JSON.stringify(result).slice(1, -1))
+    await session.close()
+    await app.close()
+  })
+
   it('the next user message says what happened to a background command between turns', async () => {
     const llm = new ScriptedLLM([
       bash('b1', 'bash', { command: 'sleep 60', background: true }),
