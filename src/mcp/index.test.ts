@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultMcpSandbox, type McpServerConfig } from '../core/config.ts'
 import { runTurn } from '../core/loop.ts'
 import { ToolRegistry } from '../core/tool.ts'
@@ -18,6 +18,19 @@ import {
 import type { Tool, ToolContext, ToolResult } from '../core/types.ts'
 import { connectMcp, type McpHub, type McpOptions } from './index.ts'
 
+/** Every process started in this file, in order. */
+const spawned = vi.hoisted(() => [] as Array<{ args: readonly string[]; pid: number | undefined }>)
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:child_process')>()
+  const spawn = ((...args: Parameters<typeof real.spawn>) => {
+    const child = real.spawn(...args)
+    spawned.push({ args: args[1] ?? [], pid: child.pid })
+    return child
+  }) as typeof real.spawn
+  return { ...real, spawn }
+})
+
 const SERVER = fileURLToPath(new URL('./testing.ts', import.meta.url))
 
 let dir: string
@@ -25,6 +38,7 @@ let hubs: McpHub[]
 
 beforeEach(() => {
   dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'wanli-mcp-')))
+  spawned.length = 0
   hubs = []
 })
 
@@ -108,6 +122,16 @@ async function waitFor(condition: () => boolean, withinMs = 5000): Promise<void>
 }
 
 const pidIn = (file: string): number => Number(readFileSync(file, 'utf8'))
+
+/**
+ * The pid of the server started with `part` in its arguments. Known from the moment it is
+ * started, unlike a pid the server writes itself: one stopped early may never get to write it.
+ */
+function pidStarted(part: string): number {
+  const pid = spawned.find((each) => each.args.some((arg) => arg.includes(part)))?.pid
+  if (pid === undefined) throw new Error(`no server was started with ${part}`)
+  return pid
+}
 
 /** Tools named after what the fake server does when they are called. */
 const tools = (...names: string[]): unknown[][] => [
@@ -196,12 +220,11 @@ describe('handshake', () => {
 
 describe('start-up failures', () => {
   it('reports each broken server as failed and keeps the others working', async () => {
-    const hangPid = join(dir, 'hang-pid')
     const started = Date.now()
     const hub = await connect({
       good: fake(),
       missing: fake({}, { command: join(dir, 'no-such-program'), args: [] }),
-      hangs: fake({ initialize: 'hang', pidFile: hangPid }, { timeoutMs: 400 }),
+      hangs: fake({ initialize: 'hang' }, { timeoutMs: 400 }),
       refuses: fake({ initialize: 'error' }),
       dies: fake({ initialize: 'exit', stderr: 'cannot open database\n' }),
       garbage: fake({ initialize: 'garbage' }),
@@ -240,7 +263,7 @@ describe('start-up failures', () => {
     expect(await call(hub, 'mcp__good__echo', { text: 'hi' })).toEqual({
       content: '{"text":"hi"}',
     })
-    await waitFor(() => !alive(pidIn(hangPid)))
+    await waitFor(() => !alive(pidStarted('"initialize":"hang"')))
   })
 
   it('resolves with nothing to do when no server is configured', async () => {

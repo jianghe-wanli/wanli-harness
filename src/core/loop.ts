@@ -148,16 +148,27 @@ export async function runTurn(
 
   const checkpoint = async (kind: 'turnStart' | 'before' | 'after'): Promise<void> => {
     if (deps.checkpointer === undefined) return
+    const background = (): boolean => deps.backgroundRunning?.(session.meta.id) === true
+    // Asked before the save as well: a command that ends while the files are saved may have
+    // written after they were read, and only a marked checkpoint puts that in a span.
+    const runningBefore = background()
     // Checkpoints are a convenience: a turn must not fail because one could not be taken.
     const id = await deps.checkpointer.save().catch(() => undefined)
     if (id === undefined) return
+    const runningAfter = background()
     await session.append({
       type: 'checkpoint',
       id,
       ...(kind === 'turnStart' ? { turnStart: true } : {}),
       beforeTools: kind === 'before',
-      ...(deps.backgroundRunning?.(session.meta.id) === true ? { background: true } : {}),
+      ...(runningBefore || runningAfter ? { background: true } : {}),
     })
+    if (!runningBefore || runningAfter || kind === 'before') return
+    // The last command ended during the save: the span is ended at once, so that what somebody
+    // else changes from here on, while a person is asked or the model answers, is not in it.
+    // Tool calls about to run keep theirs open. A failed save leaves it to whoever closes spans.
+    const end = await deps.checkpointer.save().catch(() => undefined)
+    if (end !== undefined) await session.append({ type: 'checkpoint', id: end, beforeTools: false })
   }
   /**
    * Tool calls are running since the last checkpoint. Undo takes back what
